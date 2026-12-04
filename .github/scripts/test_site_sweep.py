@@ -102,18 +102,20 @@ class Cloudflare:
         code, body = self.http("DELETE", f"{CF}/accounts/{self.a}/{path}", self.t)
         return code in (200, 204, 404), code, body
 
-def inventory(cf, prefix, now=None, workers_only=False):
+def inventory(cf, prefix, now=None, scope="all"):
     """All ts- resources: list of dicts kind/name/id/time."""
     items = []
     for w in cf.get_all("workers/scripts"):
         if w["id"].startswith(prefix):
             items.append({"kind": "worker", "name": w["id"], "id": w["id"],
                           "created": ts(w.get("created_on")), "modified": ts(w.get("modified_on"))})
-    if workers_only:
+    if scope == "workers":
         return items
     for d in cf.get_all("d1/database"):
         if d["name"].startswith(prefix):
             items.append({"kind": "d1", "name": d["name"], "id": d["uuid"], "created": ts(d.get("created_at")), "modified": None})
+    if scope == "workers-d1":
+        return items
     for b in cf.get_all("r2/buckets"):
         if b["name"].startswith(prefix):
             items.append({"kind": "r2", "name": b["name"], "id": b["name"], "created": ts(b.get("creation_date")), "modified": None})
@@ -194,7 +196,12 @@ def main(argv=None, cf=None, now=None, pr_lookup=None):
     ap = argparse.ArgumentParser()
     ap.add_argument("--project", required=True)
     ap.add_argument("--apply", action="store_true")
-    ap.add_argument("--workers-only", action="store_true", help="scope inventory to stateless test sites")
+    scope = ap.add_mutually_exclusive_group()
+    scope.add_argument("--workers-only", dest="scope", action="store_const", const="workers",
+                       help="inventory Workers only")
+    scope.add_argument("--workers-and-d1", dest="scope", action="store_const", const="workers-d1",
+                       help="inventory Workers and D1 without querying other services")
+    ap.set_defaults(scope="all")
     ap.add_argument("--idle-hours", type=float, default=24)
     ap.add_argument("--max-hours", type=float, default=72)
     ap.add_argument("--only", help="limit to one site key or resource name")
@@ -203,8 +210,14 @@ def main(argv=None, cf=None, now=None, pr_lookup=None):
     if not re.fullmatch(r"[a-z0-9]{2,20}", a.project):
         raise SystemExit("project must be 2-20 lower-case letters/digits")
     prefix = f"ts-{a.project}-"
-    if a.delete_site and (not a.apply or not re.fullmatch(re.escape(prefix) + r"[a-z0-9]{1,32}", a.only or "")):
+    exact_key = re.fullmatch(re.escape(prefix) + r"[a-z0-9]{1,32}", a.only or "")
+    if a.delete_site and (not a.apply or not exact_key):
         ap.error("--delete-site requires --apply and an exact site key in --only")
+    stateful_site = None
+    if a.scope == "workers-d1":
+        if not exact_key:
+            ap.error("--workers-and-d1 requires an exact site key in --only")
+        stateful_site = re.compile(re.escape(a.only) + r"(?:-[a-z0-9]+)?")
     cf = cf or Cloudflare(os.environ["CLOUDFLARE_API_TOKEN"], os.environ["CLOUDFLARE_ACCOUNT_ID"])
     now = now or dt.datetime.now(dt.timezone.utc)
     if pr_lookup is None:
@@ -212,15 +225,20 @@ def main(argv=None, cf=None, now=None, pr_lookup=None):
         pr_lookup = (lambda n: pr_state(repo, n, gh)) if repo and gh else (lambda n: None)
     rc = 0
     for d in custom_domain_breaches(cf, prefix):
-        if a.only and site_key(str(d.get("service")), prefix) != site_key(a.only, prefix):
+        name = str(d.get("service"))
+        if stateful_site and not stateful_site.fullmatch(name):
+            continue
+        if a.only and site_key(name, prefix) != site_key(a.only, prefix):
             continue
         print(f"BREACH workers.dev-only: {d.get('service')} has custom domain {d.get('hostname')}; detaching")
         if a.apply:
             cf.delete(f"workers/domains/{d['id']}")
         rc = 2
-    items = inventory(cf, prefix, now, workers_only=a.workers_only)
+    items = inventory(cf, prefix, now, scope=a.scope)
     groups = {}
     for i in items:
+        if stateful_site and not stateful_site.fullmatch(i["name"]):
+            continue
         groups.setdefault(site_key(i["name"], prefix), []).append(i)
     if a.delete_site:
         doomed = {key: "proof recorded" for key in groups if key == a.only}

@@ -5,12 +5,13 @@
 > Ground truth for measuring, optimizing or changing infra in this repo. Read this before any climb, cost/perf work or deploy change. Each fact cites the file and line on `main` it comes from; `t3-prodfacts` (server, hourly + before every climb/codepass) fails when a cited snippet no longer matches. If you change a cited config, update the fact in the same PR.
 
 - **Hosting/runtime:** a Rust Cloudflare API Worker (workers-rs, wasm32) built with worker-build and a SvelteKit Cloudflare web Worker. [`wrangler.toml:2`] `main = "workers/web/index.js"` [`workers/api/wrangler.toml:2`] `main = "build/worker/shim.mjs"` [`workers/api/wrangler.toml:16`] `command = "worker-build --release"`
-- **No containers, no SQL database yet:** pure Workers only. [`workers/api/wrangler.toml`] !`containers` [`workers/api/wrangler.toml`] !`d1_databases`
+- **Production API data bindings:** pure Workers with no containers or SQL database. [`workers/api/wrangler.toml`] !`containers` [`workers/api/wrangler.toml`] !`d1_databases`
 - **Branding:** the product name lives only in the APP_NAME var. [`workers/api/wrangler.toml:12`] `APP_NAME = "Riaklo"`
 - **API environment:** one workers.dev deployment configuration with preview URLs off and no custom domain. [`workers/api/wrangler.toml:4`] `workers_dev = true` [`workers/api/wrangler.toml:5`] `preview_urls = false`
 - **Observability:** Workers Logs on at full sampling. [`workers/api/wrangler.toml:8`] `enabled = true`
 - **Web environments:** staging uses workers.dev and production uses a custom domain through the release gate. [`wrangler.toml:20`] `[env.staging]` [`wrangler.toml:25`] `[env.production]`
 - **Web test sites:** stateless per-PR or per-row Workers live on workers.dev, with an hourly sweeper. [`wrangler.toml:30`] `[env.test]` [`.github/workflows/test-site-sweep.yml:9`] `- cron: "17 * * * *"`
+- **Account test sites:** the isolated workers.dev configuration binds the site’s D1 database. [`workers/api/wrangler.auth-staging.toml:4`] `workers_dev = true` [`workers/api/wrangler.auth-staging.toml:42`] `binding = "ACCOUNTS_DB"`
 - **Deploy path:** CI checks Rust and web on PRs and main pushes, then deploys and smoke-tests the web build on main. The production web job is manually dispatched through the release gate. [`.github/workflows/ci.yml:6`] `branches: [main]`
 
 ## What this project is

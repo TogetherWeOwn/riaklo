@@ -148,6 +148,32 @@ class Stateless(unittest.TestCase):
         self.assertEqual(rc, 0)
         self.assertEqual(cf.deleted, ["workers/scripts/ts-sonari-pr8-web?force=true"])
 
+    def test_workers_and_d1_cleanup_is_scoped_to_tagged_resources(self):
+        class AuthTestCF(FakeCF):
+            def get_all(self, path, key=None):
+                if path not in {"workers/scripts", "workers/domains", "d1/database"}:
+                    raise AssertionError(f"unneeded account permission: {path}")
+                return super().get_all(path, key)
+
+        cf = AuthTestCF(
+            scripts=[
+                {"id": "ts-sonari-accounts-api", "created_on": iso(30)},
+                {"id": "ts-sonari-accounts-pr9-api", "created_on": iso(100)},
+            ],
+            d1=[
+                {"name": "ts-sonari-accounts-db", "uuid": "fixture", "created_at": iso(30)},
+                {"name": "sonari-accounts-db", "uuid": "production", "created_at": iso(100)},
+                {"name": "ts-sonari-accounts-pr9-db", "uuid": "other-project", "created_at": iso(100)},
+            ],
+            domains=[{"id": "other", "service": "ts-sonari-accounts-pr9-api", "hostname": "test.example.com"}],
+        )
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            run(cf, "--workers-and-d1", "--apply")
+        self.assertEqual(cf.deleted, [])
+        rc, _ = run(cf, "--workers-and-d1", "--apply", "--only", "ts-sonari-accounts")
+        self.assertEqual(rc, 0)
+        self.assertEqual(cf.deleted, ["workers/scripts/ts-sonari-accounts-api?force=true", "d1/database/fixture"])
+
     def test_completed_site_cleanup_does_not_wait_for_pr_close(self):
         cf = FakeCF(scripts=[
             {"id": "ts-sonari-pr8-web", "created_on": iso(1)},

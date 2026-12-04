@@ -1,0 +1,55 @@
+name = "ts-riaklo-coreauth-api"
+main = "build/worker/shim.mjs"
+compatibility_date = "2026-11-01"
+workers_dev = true
+preview_urls = false
+routes = []
+
+[observability]
+enabled = true
+head_sampling_rate = 1
+
+[observability.logs]
+enabled = true
+invocation_logs = false
+
+[observability.traces]
+enabled = true
+
+[build]
+command = "worker-build --release"
+
+[triggers]
+crons = ["*/15 * * * *"]
+
+[vars]
+APP_NAME = "Account"
+AUTH_ENABLED = "true"
+# The local defaults fail closed on a hosted Worker. Supply that lane's values
+# at staging deployment and bind its distinct D1 database.
+AUTH_ISSUER = "https://localhost"
+AUTH_EMAIL_FROM = "signin@example.test"
+AUTH_STAGING_RECIPIENT = "fixture@example.test"
+CF_RUM_TOKEN = "00000000000000000000000000000000"
+OIDC_CLIENTS = '''
+[{"id":"staging-client","name":"Staging client","redirect_uris":["http://localhost:4173/callback"],"post_logout_redirect_uris":["http://localhost:4173/signed-out"]}]
+'''
+
+[secrets]
+required = ["OIDC_SIGNING_KEY"]
+
+[[d1_databases]]
+binding = "ACCOUNTS_DB"
+database_name = "ts-riaklo-coreauth-db"
+database_id = "00000000-0000-0000-0000-000000000000"
+migrations_dir = "migrations"
+
+[[send_email]]
+name = "AUTH_EMAIL"
+allowed_destination_addresses = ["fixture@example.test"]
+allowed_sender_addresses = ["signin@example.test"]
+
+[[ratelimits]]
+name = "AUTH_RATE"
+namespace_id = "1001"
+simple = { limit = 60, period = 60 }

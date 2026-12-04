@@ -245,3 +245,29 @@ jobs:
           WEB_URL: ${{ vars.WEB_URL }}
           WRANGLER_SEND_METRICS: 'false'
         run: bash scripts/deploy-web.sh production
+
+  auth:
+    if: github.event_name != 'workflow_dispatch'
+    name: Worker sign-in
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: workers/api/package-lock.json
+      - name: Install Worker tools
+        run: |
+          rustup toolchain install stable --profile minimal --target wasm32-unknown-unknown
+          cargo +stable install worker-build --version 0.9.0 --locked
+      - name: Install browser harness
+        working-directory: workers/api
+        run: |
+          npm ci --ignore-scripts
+          npx playwright install --with-deps chromium
+      - name: Exercise sign-in on the local Worker
+        working-directory: workers/api
+        run: npm run test:auth

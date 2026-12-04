@@ -11,3 +11,5 @@ dist/
 /workers/*/build/
 
 /.svelte-kit/
+
+/workers/api/.auth-staging-*.json

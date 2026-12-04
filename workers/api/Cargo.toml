@@ -9,4 +9,15 @@ crate-type = ["cdylib"]
 
 [dependencies]
 suite-core = { path = "../../crates/core" }
-worker = "0.9"
+base64 = "0.22"
+futures-util = "0.3"
+getrandom = { version = "0.3", features = ["wasm_js"] }
+js-sys = "0.3"
+p256 = { version = "0.13", default-features = false, features = ["ecdsa"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+url = "2"
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"
+worker = { version = "0.9", features = ["d1"] }

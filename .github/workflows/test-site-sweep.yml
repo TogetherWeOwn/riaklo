@@ -35,5 +35,14 @@ jobs:
           persist-credentials: false
       - name: Unit tests
         run: PYTHONPATH=.github/scripts python3 -B -m unittest discover -s .github/scripts/tests -p 'test_test_site_sweep.py'
-      - name: Sweep
+      - name: Sweep web test sites
         run: python3 .github/scripts/test_site_sweep.py --project riaklo --workers-only --apply
+      - name: Sweep the account test Worker and database
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_AUTH_SWEEP_TOKEN }}
+        run: |
+          if [[ -z "$CLOUDFLARE_API_TOKEN" ]]; then
+            exit 0
+          fi
+          site="$(python3 -c 'import tomllib; print(tomllib.load(open("workers/api/wrangler.auth-staging.toml", "rb"))["name"].rsplit("-", 1)[0])')"
+          python3 .github/scripts/test_site_sweep.py --project riaklo --workers-and-d1 --only "$site" --apply

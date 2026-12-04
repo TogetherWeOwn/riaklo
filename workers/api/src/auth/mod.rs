@@ -1,0 +1,315 @@
+mod browser;
+mod oidc;
+mod passkeys;
+mod protocol;
+mod store;
+
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+use futures_util::StreamExt;
+use serde_json::json;
+use url::Url;
+use worker::{console_error, Env, Error, Method, Request, Response, Result};
+
+use protocol::{digest, token_shape, Client, Params, Signing};
+use store::{Store, SESSION_TTL};
+
+const FLOW_COOKIE: &str = "__Host-signin";
+const SESSION_COOKIE: &str = "__Host-session";
+
+struct Settings {
+    issuer: String,
+    origin: Url,
+    name: String,
+    rum: String,
+    sender: String,
+    recipient: String,
+    clients: Vec<Client>,
+    signing: Signing,
+}
+
+impl Settings {
+    fn load(env: &Env) -> Result<Self> {
+        let issuer = env.var("AUTH_ISSUER")?.to_string();
+        let origin = protocol::issuer(&issuer).ok_or_else(config_error)?;
+        let clients = serde_json::from_str::<Vec<Client>>(&env.var("OIDC_CLIENTS")?.to_string())?;
+        if !protocol::valid_clients(&clients) {
+            return Err(config_error());
+        }
+        let signing = Signing::from_secret(&env.secret("OIDC_SIGNING_KEY")?.to_string())
+            .ok_or_else(config_error)?;
+        let name = env.var("APP_NAME")?.to_string();
+        let rum = env.var("CF_RUM_TOKEN")?.to_string();
+        if !protocol::bounded(&name)
+            || rum.len() != 32
+            || !rum.bytes().all(|b| b.is_ascii_hexdigit())
+        {
+            return Err(config_error());
+        }
+        // A staging mailbox is mandatory. Enabling unrestricted outbound sign-in
+        // belongs to the reviewed production rollout.
+        let sender = email(&env.var("AUTH_EMAIL_FROM")?.to_string()).ok_or_else(config_error)?;
+        let recipient =
+            email(&env.var("AUTH_STAGING_RECIPIENT")?.to_string()).ok_or_else(config_error)?;
+        Ok(Self {
+            issuer,
+            origin,
+            name,
+            rum,
+            sender,
+            recipient,
+            clients,
+            signing,
+        })
+    }
+
+    fn client(&self, id: &str) -> Option<&Client> {
+        self.clients.iter().find(|client| client.id == id)
+    }
+
+    fn rp_id(&self) -> &str {
+        self.origin.host_str().expect("validated issuer hostname")
+    }
+}
+
+struct Auth<'a> {
+    env: &'a Env,
+    settings: Settings,
+    db: Store,
+    request_id: &'a str,
+}
+
+pub(super) async fn serve(req: Request, env: &Env, request_id: &str) -> Result<Response> {
+    let path = req.path();
+    if !env
+        .var("AUTH_ENABLED")
+        .is_ok_and(|var| var.to_string() == "true")
+    {
+        return plain_error("Page not found.", 404, request_id);
+    }
+
+    let result = async {
+        let auth = Auth {
+            env,
+            settings: Settings::load(env)?,
+            db: Store(env.d1("ACCOUNTS_DB")?),
+            request_id,
+        };
+        auth.route(req, &path).await
+    }
+    .await;
+    match result {
+        Ok(response) => Ok(response),
+        Err(_) => {
+            console_error!("authentication request failed ({request_id})");
+            plain_error(
+                "The account service is temporarily unavailable.",
+                503,
+                request_id,
+            )
+        }
+    }
+}
+
+pub(super) async fn prune(env: Env) {
+    if env
+        .var("AUTH_ENABLED")
+        .is_ok_and(|var| var.to_string() == "true")
+    {
+        let result = match env.d1("ACCOUNTS_DB") {
+            Ok(db) => Store(db).prune().await,
+            Err(error) => Err(error),
+        };
+        if result.is_err() {
+            console_error!("expired authentication record cleanup failed");
+        }
+    }
+}
+
+impl Auth<'_> {
+    async fn route(&self, mut req: Request, path: &str) -> Result<Response> {
+        if req.url()?.origin() != self.settings.origin.origin() {
+            return plain_error("Page not found.", 404, self.request_id);
+        }
+        let method = req.method();
+        if method == Method::Post
+            && !matches!(path, "/token" | "/userinfo")
+            && req.headers().get("origin")?.as_deref() != Some(&self.settings.issuer)
+        {
+            return self.api_error("invalid_origin", 403);
+        }
+        if matches!(
+            path,
+            "/authorize" | "/token" | "/signin" | "/signin/email" | "/signin/confirm"
+        ) || path.starts_with("/passkeys/")
+        {
+            let ip = req
+                .headers()
+                .get("CF-Connecting-IP")?
+                .unwrap_or_else(|| "local".into());
+            if !self.env.rate_limiter("AUTH_RATE")?.limit(ip).await?.success {
+                return plain_error(
+                    "Too many requests. Try again shortly.",
+                    429,
+                    self.request_id,
+                );
+            }
+        }
+
+        match (method, path) {
+            (Method::Get, "/.well-known/openid-configuration") => {
+                Response::from_json(&protocol::discovery(&self.settings.issuer))
+            }
+            (Method::Get, "/jwks.json") => Response::from_json(&self.settings.signing.jwks()),
+            (Method::Get, "/authorize") => self.authorize(&req).await,
+            (Method::Post, "/token") => self.token(&mut req).await,
+            (Method::Get | Method::Post, "/userinfo") => self.userinfo(&req).await,
+            (Method::Get, "/") => self.account(&req).await,
+            (Method::Get, "/signin") => self.signin(&req).await,
+            (Method::Post, "/signin/email") => self.send_magic_link(&mut req).await,
+            (Method::Get, "/signin/confirm") => self.confirm_page(),
+            (Method::Post, "/signin/confirm") => self.redeem_magic_link(&mut req).await,
+            (Method::Post, "/signin/continue") => self.continue_signin(&req).await,
+            (Method::Get, "/logout") => self.logout_page(&req).await,
+            (Method::Post, "/logout") => self.logout(&mut req).await,
+            (Method::Get, "/account.js") => {
+                let mut response = Response::ok(include_str!("account.js"))?;
+                response
+                    .headers_mut()
+                    .set("Content-Type", "text/javascript; charset=utf-8")?;
+                Ok(response)
+            }
+            (Method::Post, "/passkeys/register/options") => self.registration_options(&req).await,
+            (Method::Post, "/passkeys/register/verify") => self.register(&mut req).await,
+            (Method::Post, "/passkeys/authenticate/options") => {
+                self.authentication_options(&req).await
+            }
+            (Method::Post, "/passkeys/authenticate/verify") => self.authenticate(&mut req).await,
+            _ => self.page_error("Page not found.", 404),
+        }
+    }
+
+    fn redirect(&self, path: &str) -> Result<Response> {
+        redirect_to(self.settings.origin.join(path)?)
+    }
+
+    fn api_error(&self, error: &str, status: u16) -> Result<Response> {
+        Ok(Response::from_json(&json!({
+            "error": error, "request_id": self.request_id
+        }))?
+        .with_status(status))
+    }
+
+    async fn signed_in(&self, req: &Request, sub: &str, flow_hash: &str) -> Result<Response> {
+        let old = cookie_hash(req, SESSION_COOKIE)?;
+        let Some(token) = self
+            .db
+            .start_session(sub, old.as_deref(), flow_hash)
+            .await?
+        else {
+            return self.api_error("expired_signin", 400);
+        };
+        let mut response = Response::from_json(&json!({ "next": "/" }))?;
+        set_cookie(&mut response, SESSION_COOKIE, &token, SESSION_TTL)?;
+        Ok(response)
+    }
+}
+
+fn config_error() -> Error {
+    Error::RustError("invalid auth configuration".into())
+}
+
+pub(super) fn random_token() -> Result<String> {
+    let mut bytes = [0; 32];
+    getrandom::fill(&mut bytes).map_err(|_| Error::RustError("randomness unavailable".into()))?;
+    Ok(URL_SAFE_NO_PAD.encode(bytes))
+}
+
+fn now() -> u64 {
+    worker::Date::now().as_millis() / 1000
+}
+
+fn cookie_hash(req: &Request, name: &str) -> Result<Option<String>> {
+    let Some(cookies) = req.headers().get("cookie")? else {
+        return Ok(None);
+    };
+    let mut matching = cookies.split(';').filter_map(|cookie| {
+        let (key, value) = cookie.trim().split_once('=')?;
+        (key == name).then_some(value)
+    });
+    let token = matching.next().filter(|value| token_shape(value));
+    Ok(token.filter(|_| matching.next().is_none()).map(digest))
+}
+
+fn set_cookie(response: &mut Response, name: &str, token: &str, age: u64) -> Result<()> {
+    response.headers_mut().append(
+        "Set-Cookie",
+        &format!("{name}={token}; Path=/; Max-Age={age}; Secure; HttpOnly; SameSite=Lax"),
+    )
+}
+
+fn redirect_to(url: Url) -> Result<Response> {
+    // Construct the response ourselves so its headers stay mutable for cookies.
+    let mut response = Response::empty()?.with_status(303);
+    response.headers_mut().set("Location", url.as_str())?;
+    Ok(response)
+}
+
+fn plain_error(message: &str, status: u16, request_id: &str) -> Result<Response> {
+    Ok(Response::ok(format!("{message}\nRequest ID {request_id}"))?.with_status(status))
+}
+
+async fn read_body(req: &mut Request, mime: &str, limit: usize) -> Result<Option<String>> {
+    let content_type = req.headers().get("content-type")?;
+    if content_type
+        .as_deref()
+        .and_then(|value| value.split(';').next())
+        .map(str::trim)
+        != Some(mime)
+    {
+        return Ok(None);
+    }
+    let mut stream = req.stream()?;
+    let mut bytes = Vec::new();
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk?;
+        if chunk.len() > limit - bytes.len() {
+            return Ok(None);
+        }
+        bytes.extend(chunk);
+    }
+    Ok(String::from_utf8(bytes).ok())
+}
+
+async fn form(req: &mut Request) -> Result<Option<Params>> {
+    Ok(read_body(req, "application/x-www-form-urlencoded", 8192)
+        .await?
+        .and_then(|body| protocol::parameters(&body)))
+}
+
+fn email(value: &str) -> Option<String> {
+    let address = value.trim();
+    let (local, domain) = address.split_once('@')?;
+    if address.len() > 254
+        || local.is_empty()
+        || local.len() > 64
+        || local.starts_with('.')
+        || local.ends_with('.')
+        || local.contains("..")
+        || !local
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b".!#$%&'*+-/=?^_`{|}~".contains(&b))
+        || !domain.contains('.')
+        || !domain.split('.').all(|label| {
+            !label.is_empty()
+                && label.len() <= 63
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+                && label
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        })
+    {
+        return None;
+    }
+    Some(format!("{local}@{}", domain.to_ascii_lowercase()))
+}
