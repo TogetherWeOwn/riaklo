@@ -210,19 +210,13 @@ pub(super) async fn deliver(
     let events = db
         .statement(
             "UPDATE mail_logout_events
-         SET next_attempt_at = ? + MIN(3600, 60 * (1 << MIN(attempts, 6))), attempts = attempts + 1
+         SET next_attempt_at = unixepoch() + MIN(3600, 60 * (1 << MIN(attempts, 6))), attempts = attempts + 1
          WHERE sid IN (
-           SELECT sid FROM mail_logout_events WHERE next_attempt_at <= ? AND discard_at > ?
+           SELECT sid FROM mail_logout_events WHERE next_attempt_at <= unixepoch() AND discard_at > unixepoch()
              AND (? OR attempts = 0)
            ORDER BY next_attempt_at, sid LIMIT ?
          ) RETURNING sid, sub",
-            &[
-                epoch(time),
-                epoch(time),
-                epoch(time),
-                epoch(u64::from(retries)),
-                epoch(BATCH_SIZE),
-            ],
+            &[epoch(u64::from(retries)), epoch(BATCH_SIZE)],
         )?
         .all()
         .await?
