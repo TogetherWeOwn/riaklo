@@ -44,7 +44,7 @@ jobs:
           if [[ -z "$CLOUDFLARE_API_TOKEN" ]]; then
             exit 0
           fi
-          for config in workers/api/wrangler.{auth,billing}-staging.toml; do
+          for config in workers/api/wrangler.{auth,billing,reconciliation}-staging.toml; do
             site="$(python3 -c 'import sys,tomllib; print(tomllib.load(open(sys.argv[1], "rb"))["name"].rsplit("-", 1)[0])' "$config")"
             python3 .github/scripts/test_site_sweep.py --project riaklo --workers-and-d1 --only "$site" --apply
           done

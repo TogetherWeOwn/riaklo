@@ -20,6 +20,7 @@ pub(super) struct Event {
     #[serde(rename = "type")]
     pub kind: String,
     pub livemode: bool,
+    pub created: Option<u64>,
     pub data: Envelope,
 }
 
@@ -218,7 +219,7 @@ impl Stripe {
             .ok_or_else(unavailable)
     }
 
-    async fn request<T: serde::de::DeserializeOwned>(
+    pub(super) async fn request<T: serde::de::DeserializeOwned>(
         &self,
         path: &str,
         form: Option<(&str, &str)>,

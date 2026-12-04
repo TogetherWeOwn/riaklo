@@ -81,3 +81,32 @@ test("duplicate events and racing snapshots leave one receipt and preserve expor
     assert.equal(db.prepare("SELECT COUNT(*) AS count FROM billing_entitlement_events").get().count, 0);
     db.close();
 });
+
+test("the signed delivery audit counts retries and keeps the first arrival order per object", () => {
+    const db = billingDatabase();
+    const record = db.prepare(sql("../src/billing/reconciliation/record_delivery.sql"));
+    const deliver = (id, object, created, received, subscription = "sub_fixture") =>
+        record.run(id, "https://issuer.example.test", subscription, object, "invoice.paid", created, received);
+    const all = db.prepare("SELECT id, deliveries, out_of_order, last_received FROM billing_recon_events ORDER BY id");
+
+    assert.equal(deliver("evt_unlinked", "in_fixture", 100, 101).changes, 0);
+    db.prepare(sql("../src/billing/sql/fulfill.sql"))
+        .get("sub_fixture", "checkout", "cs_test_fixture", "sub_fixture");
+    deliver("evt_latest", "in_fixture", 200, 201);
+    deliver("evt_old", "in_fixture", 100, 202);
+    deliver("evt_old", "in_fixture", 100, 203);
+    deliver("evt_latest", "in_fixture", 200, 204);
+    deliver("evt_same_second", "in_fixture", 200, 205);
+    deliver("evt_other_object", "in_other", 50, 206);
+    assert.equal(deliver("evt_old", "in_other", 100, 207).changes, 0);
+    assert.equal(deliver("evt_foreign", "in_fixture", 100, 208, "sub_other").changes, 0);
+    assert.deepEqual(all.all().map(row => ({ ...row })), [
+        { id: "evt_latest", deliveries: 2, out_of_order: 0, last_received: 204 },
+        { id: "evt_old", deliveries: 2, out_of_order: 1, last_received: 203 },
+        { id: "evt_other_object", deliveries: 1, out_of_order: 0, last_received: 206 },
+        { id: "evt_same_second", deliveries: 1, out_of_order: 0, last_received: 205 },
+    ]);
+    db.exec("DELETE FROM accounts WHERE sub = 'subject'");
+    assert.equal(all.all().length, 0);
+    db.close();
+});

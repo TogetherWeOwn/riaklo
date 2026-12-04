@@ -110,6 +110,18 @@ async fn scheduled(event: ScheduledEvent, env: Env, _ctx: ScheduleContext) {
         }
         return;
     }
+    if billing::reconciliation_cron(&env, &event.cron()) {
+        if let Ok(request_id) = request_id() {
+            let checked_at = (event.schedule() / 1000.0) as u64;
+            if billing::run_reconciliation(&env, checked_at, &request_id)
+                .await
+                .is_err()
+            {
+                console_error!("billing_reconciliation_failed {request_id}");
+            }
+        }
+        return;
+    }
     if auth::prune(env).await.is_err() {
         if let Ok(request_id) = request_id() {
             console_error!("{request_id}");
