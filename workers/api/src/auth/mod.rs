@@ -247,6 +247,29 @@ fn now() -> u64 {
     worker::Date::now().as_millis() / 1000
 }
 
+pub(super) fn account_issuer(env: &Env) -> Result<Option<Url>> {
+    if !env
+        .var("AUTH_ENABLED")
+        .is_ok_and(|value| value.to_string() == "true")
+    {
+        return Ok(None);
+    }
+    let issuer = env.var("AUTH_ISSUER")?.to_string();
+    protocol::issuer(&issuer).map(Some).ok_or_else(config_error)
+}
+
+pub(super) async fn bearer_subject(req: &Request, env: &Env) -> Result<Option<String>> {
+    let Some(header) = req.headers().get("authorization")? else {
+        return Ok(None);
+    };
+    match header.split_once(' ') {
+        Some((scheme, token)) if scheme.eq_ignore_ascii_case("Bearer") && token_shape(token) => {
+            Store(env.d1("ACCOUNTS_DB")?).userinfo(token).await
+        }
+        _ => Ok(None),
+    }
+}
+
 fn cookie_hash(req: &Request, name: &str) -> Result<Option<String>> {
     let Some(cookies) = req.headers().get("cookie")? else {
         return Ok(None);
@@ -277,7 +300,11 @@ fn plain_error(message: &str, status: u16, request_id: &str) -> Result<Response>
     Ok(Response::ok(format!("{message}\nRequest ID {request_id}"))?.with_status(status))
 }
 
-async fn read_body(req: &mut Request, mime: &str, limit: usize) -> Result<Option<String>> {
+pub(super) async fn read_body(
+    req: &mut Request,
+    mime: &str,
+    limit: usize,
+) -> Result<Option<String>> {
     let content_type = req.headers().get("content-type")?;
     if content_type
         .as_deref()

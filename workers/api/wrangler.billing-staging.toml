@@ -1,0 +1,49 @@
+name = "ts-riaklo-corebillings2-api"
+main = "build/index.js"
+compatibility_date = "2026-11-01"
+workers_dev = true
+preview_urls = false
+routes = []
+compatibility_flags = ["enable_ctx_exports"]
+
+[observability]
+enabled = true
+head_sampling_rate = 1
+redact_query_string = true
+
+[observability.logs]
+enabled = true
+invocation_logs = false
+
+[observability.traces]
+enabled = true
+
+[build]
+command = "worker-build --release . --locked"
+
+[vars]
+APP_NAME = "Account"
+AUTH_ENABLED = "true"
+BILLING_TEST_ENABLED = "true"
+# Supply the test site's actual issuer, registered beacon, and test catalog.
+AUTH_ISSUER = "https://localhost"
+AUTH_EMAIL_FROM = "fixture@example.test"
+AUTH_STAGING_RECIPIENT = "fixture@example.test"
+CF_RUM_TOKEN = "00000000000000000000000000000000"
+OIDC_CLIENTS = '''
+[{"id":"staging-client","name":"Staging client","redirect_uris":["http://localhost:4173/callback"],"post_logout_redirect_uris":[]}]
+'''
+
+[secrets]
+required = ["OIDC_SIGNING_KEY", "STRIPE_TEST_SECRET_KEY", "STRIPE_WEBHOOK_SECRET"]
+
+[[d1_databases]]
+binding = "ACCOUNTS_DB"
+database_name = "ts-riaklo-corebillings2-db"
+database_id = "00000000-0000-0000-0000-000000000000"
+migrations_dir = "migrations"
+
+[[ratelimits]]
+name = "AUTH_RATE"
+namespace_id = "1002"
+simple = { limit = 60, period = 60 }

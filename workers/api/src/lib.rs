@@ -1,4 +1,5 @@
 mod auth;
+mod billing;
 
 use worker::{
     js_sys::{futures::JsFuture, Promise},
@@ -61,6 +62,9 @@ async fn fetch(req: Request, env: Env, ctx: Context) -> Result<Response> {
 }
 
 async fn serve(req: Request, env: &Env, request_id: &str) -> Result<Response> {
+    if req.path().starts_with("/billing/") {
+        return billing::serve(req, env, request_id).await;
+    }
     if req.path() != "/health" {
         return auth::serve(req, env, request_id).await;
     }
