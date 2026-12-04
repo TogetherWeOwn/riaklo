@@ -16,6 +16,7 @@ pub(super) struct Stripe(pub String);
 
 #[derive(Deserialize)]
 pub(super) struct Event {
+    pub id: String,
     #[serde(rename = "type")]
     pub kind: String,
     pub livemode: bool,
@@ -70,16 +71,86 @@ impl Session {
 }
 
 #[derive(Deserialize)]
-struct Subscription {
-    id: String,
-    livemode: bool,
+pub(super) struct Subscription {
+    pub id: String,
+    pub livemode: bool,
     status: String,
+    items: Items<SubscriptionItem>,
 }
 
+#[derive(Deserialize)]
+struct Items<T> {
+    data: Vec<T>,
+    has_more: bool,
+}
+
+impl<T> Items<T> {
+    fn one(&self) -> Option<&T> {
+        match self.data.as_slice() {
+            [item] if !self.has_more => Some(item),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct SubscriptionItem {
+    quantity: Option<u64>,
+    price: Price,
+}
+
+#[derive(Deserialize)]
+struct CheckoutItem {
+    price: Option<Price>,
+}
+
+#[derive(Deserialize)]
+pub(super) struct Price {
+    pub id: String,
+    pub lookup_key: Option<String>,
+    pub unit_amount: Option<u64>,
+    livemode: bool,
+    currency: String,
+    recurring: Option<Recurring>,
+}
+
+#[derive(Deserialize)]
+struct Recurring {
+    interval: String,
+    interval_count: u64,
+}
+
+#[derive(PartialEq, Eq)]
 pub(super) enum SubscriptionStatus {
     Active,
     Terminal,
     Inactive,
+}
+
+impl Subscription {
+    pub fn status(&self) -> SubscriptionStatus {
+        match self.status.as_str() {
+            "active" => SubscriptionStatus::Active,
+            "canceled" | "incomplete_expired" => SubscriptionStatus::Terminal,
+            _ => SubscriptionStatus::Inactive,
+        }
+    }
+
+    pub fn active_price(&self) -> Option<&Price> {
+        if self.status() != SubscriptionStatus::Active {
+            return None;
+        }
+        let item = self.items.one()?;
+        let price = &item.price;
+        (item.quantity == Some(1)
+            && stripe_id(&price.id, "price_")
+            && !price.livemode
+            && price.currency == "usd"
+            && price.recurring.as_ref().is_some_and(|recurring| {
+                recurring.interval == "month" && recurring.interval_count == 1
+            }))
+        .then_some(price)
+    }
 }
 
 impl Stripe {
@@ -121,7 +192,7 @@ impl Stripe {
         Ok(session)
     }
 
-    pub async fn subscription_status(&self, id: &str) -> Result<SubscriptionStatus> {
+    pub async fn subscription(&self, id: &str) -> Result<Subscription> {
         if !stripe_id(id, "sub_") {
             return Err(unavailable());
         }
@@ -129,11 +200,22 @@ impl Stripe {
         if sub.id != id || sub.livemode {
             return Err(unavailable());
         }
-        Ok(match sub.status.as_str() {
-            "active" => SubscriptionStatus::Active,
-            "canceled" | "incomplete_expired" => SubscriptionStatus::Terminal,
-            _ => SubscriptionStatus::Inactive,
-        })
+        Ok(sub)
+    }
+
+    pub async fn checkout_price(&self, id: &str) -> Result<String> {
+        if !stripe_id(id, "cs_test_") {
+            return Err(unavailable());
+        }
+        let items: Items<CheckoutItem> = self
+            .request(&format!("/checkout/sessions/{id}/line_items?limit=2"), None)
+            .await?;
+        items
+            .one()
+            .and_then(|item| item.price.as_ref())
+            .filter(|price| !price.livemode && stripe_id(&price.id, "price_"))
+            .map(|price| price.id.clone())
+            .ok_or_else(unavailable)
     }
 
     async fn request<T: serde::de::DeserializeOwned>(

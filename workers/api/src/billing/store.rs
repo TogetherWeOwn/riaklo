@@ -1,7 +1,7 @@
 use serde::Deserialize;
 use worker::{wasm_bindgen::JsValue, D1Database, D1PreparedStatement, Result};
 
-use super::Plan;
+use super::{entitlements::Grant, Plan};
 
 #[derive(Deserialize)]
 pub(super) struct Checkout {
@@ -13,6 +13,15 @@ pub(super) struct Checkout {
     pub stripe_subscription: Option<String>,
 }
 
+#[derive(Deserialize)]
+pub(super) struct EntitlementRow {
+    #[serde(flatten)]
+    pub checkout: Checkout,
+    pub entitlement_revision: u32,
+    pub active_plan: Option<Plan>,
+    pub export_apps: u8,
+}
+
 pub(super) struct Store(pub D1Database);
 
 impl Store {
@@ -20,15 +29,77 @@ impl Store {
         self.0.prepare(sql).bind(values)
     }
 
-    pub async fn checkouts(&self, issuer: &str, sub: &str) -> Result<Vec<Checkout>> {
+    pub async fn entitlements(&self, issuer: &str, sub: &str) -> Result<Vec<EntitlementRow>> {
         self.bind(
-            "SELECT id, plan, monthly_cents, expires_at, stripe_session, stripe_subscription
-             FROM billing_checkouts WHERE issuer = ? AND sub = ? AND state != 'closed'",
+            "SELECT id, plan, monthly_cents, expires_at, stripe_session, stripe_subscription,
+                    entitlement_revision, active_plan, export_apps
+             FROM billing_checkouts
+             WHERE issuer = ? AND sub = ? AND (state != 'closed' OR stripe_subscription IS NOT NULL)",
             &[issuer.into(), sub.into()],
         )?
         .all()
         .await?
         .results()
+    }
+
+    pub async fn subscription(&self, issuer: &str, id: &str) -> Result<Option<EntitlementRow>> {
+        self.bind(
+            "SELECT id, plan, monthly_cents, expires_at, stripe_session, stripe_subscription,
+                    entitlement_revision, active_plan, export_apps
+             FROM billing_checkouts WHERE issuer = ? AND stripe_subscription = ?",
+            &[issuer.into(), id.into()],
+        )?
+        .first(None)
+        .await
+    }
+
+    pub async fn received(&self, id: &str) -> Result<bool> {
+        Ok(self
+            .bind(
+                "SELECT id FROM billing_entitlement_events WHERE id = ?",
+                &[id.into()],
+            )?
+            .first::<String>(Some("id"))
+            .await?
+            .is_some())
+    }
+
+    pub async fn apply_entitlement(
+        &self,
+        row: &EntitlementRow,
+        event: Option<&str>,
+        grant: Grant,
+    ) -> Result<bool> {
+        let revision = JsValue::from_f64(f64::from(row.entitlement_revision));
+        let mut statements = Vec::with_capacity(2);
+        if let Some(event) = event {
+            statements.push(self.bind(
+                include_str!("sql/record_entitlement_event.sql"),
+                &[
+                    event.into(),
+                    row.checkout.id.as_str().into(),
+                    revision.clone(),
+                ],
+            )?);
+        }
+        statements.push(self.bind(
+            include_str!("sql/update_entitlement.sql"),
+            &[
+                nullable(event),
+                row.checkout.id.as_str().into(),
+                revision,
+                JsValue::from_f64(if grant.terminal { 1.0 } else { 0.0 }),
+                nullable(grant.plan.map(Plan::key)),
+                JsValue::from_f64(f64::from(grant.export_apps)),
+            ],
+        )?);
+        let results = self.0.batch(statements).await?;
+        Ok(results
+            .last()
+            .ok_or_else(super::unavailable)?
+            .meta()?
+            .and_then(|meta| meta.changes)
+            == Some(1))
     }
 
     pub async fn checkout(&self, id: &str, issuer: &str) -> Result<Option<Checkout>> {
@@ -56,7 +127,8 @@ impl Store {
              SELECT ?, ?, ?, ?, ?, ?
              WHERE NOT EXISTS (
                  SELECT 1 FROM billing_checkouts WHERE issuer = ? AND sub = ?
-                   AND (state = 'pending' OR (state = 'paid' AND instr(?, '|' || plan || '|') > 0))
+                   AND (state = 'pending' OR (state = 'paid'
+                     AND instr(?, '|' || COALESCE(active_plan, plan) || '|') > 0))
              ) RETURNING id, plan, monthly_cents, expires_at, stripe_session, stripe_subscription",
             &[
                 crate::auth::random_token()?.into(),
