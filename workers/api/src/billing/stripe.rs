@@ -142,7 +142,9 @@ impl Stripe {
         form: Option<(&str, &str)>,
     ) -> Result<T> {
         let mut init = RequestInit::new();
-        init.with_redirect(RequestRedirect::Error);
+        // The Worker compatibility date supports manual redirects. The status
+        // check below rejects redirect responses without forwarding credentials.
+        init.with_redirect(RequestRedirect::Manual);
         let headers = Headers::new();
         headers.set("Authorization", &format!("Bearer {}", self.0))?;
         headers.set("Stripe-Version", VERSION)?;
