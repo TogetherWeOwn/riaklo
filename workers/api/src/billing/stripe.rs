@@ -3,8 +3,7 @@ use serde::Deserialize;
 use sha2::Sha256;
 use url::{form_urlencoded::Serializer, Url};
 use worker::{
-    console_error, wasm_bindgen::JsValue, Fetch, Headers, Method, Request, RequestInit,
-    RequestRedirect, Result,
+    wasm_bindgen::JsValue, Fetch, Headers, Method, Request, RequestInit, RequestRedirect, Result,
 };
 
 use super::{unavailable, Checkout};
@@ -157,19 +156,11 @@ impl Stripe {
         }
         init.with_headers(headers);
         let request = Request::new_with_init(&format!("{API}{path}"), &init)?;
-        let mut response = Fetch::Request(request).send().await.inspect_err(|_| {
-            console_error!("Stripe billing API connection failed");
-        })?;
+        let mut response = Fetch::Request(request).send().await?;
         if !(200..300).contains(&response.status_code()) {
-            console_error!(
-                "Stripe billing API returned HTTP {}",
-                response.status_code()
-            );
             return Err(unavailable());
         }
-        response.json().await.inspect_err(|_| {
-            console_error!("Stripe billing API response could not be decoded");
-        })
+        response.json().await
     }
 }
 

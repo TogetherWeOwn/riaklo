@@ -1,13 +1,15 @@
 name = "ts-riaklo-corebillings2-api"
-main = "build/worker/shim.mjs"
+main = "build/index.js"
 compatibility_date = "2026-11-01"
 workers_dev = true
 preview_urls = false
 routes = []
+compatibility_flags = ["enable_ctx_exports"]
 
 [observability]
 enabled = true
 head_sampling_rate = 1
+redact_query_string = true
 
 [observability.logs]
 enabled = true
@@ -17,7 +19,7 @@ invocation_logs = false
 enabled = true
 
 [build]
-command = "worker-build --release"
+command = "worker-build --release . --locked"
 
 [vars]
 APP_NAME = "Account"

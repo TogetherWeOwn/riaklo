@@ -4,7 +4,7 @@ mod stripe;
 use serde::Deserialize;
 use serde_json::json;
 use suite_core::billing::{AccountId, App, Catalog, Entitlements, Subscriptions};
-use worker::{console_error, Env, Error, Method, Request, Response, Result};
+use worker::{Env, Error, Method, Request, Response, Result};
 
 use crate::auth;
 use store::{Checkout, Store};
@@ -139,10 +139,7 @@ pub(super) async fn serve(req: Request, env: &Env, request_id: &str) -> Result<R
         api_error("not_found", 404, request_id)
     }
     .await;
-    result.or_else(|_| {
-        console_error!("billing request failed ({request_id})");
-        api_error("billing_unavailable", 503, request_id)
-    })
+    result.or_else(|_| api_error("billing_unavailable", 503, request_id))
 }
 
 fn test_host(host: &str) -> bool {
@@ -255,8 +252,7 @@ impl Billing<'_> {
         let Some(checkout) = self
             .db
             .reserve(&self.issuer, sub, plan, cents, &conflicts, expires_at)
-            .await
-            .inspect_err(|_| console_error!("billing reservation failed ({})", self.request_id))?
+            .await?
         else {
             return self.error("plan_or_checkout_exists", 409);
         };
@@ -266,13 +262,7 @@ impl Billing<'_> {
     async fn checkout_url(&self, checkout: Checkout, session: Option<Session>) -> Result<Response> {
         let session = match session {
             Some(session) => session,
-            None => self
-                .stripe
-                .start(&self.issuer, &checkout)
-                .await
-                .inspect_err(|_| {
-                    console_error!("Stripe checkout creation failed ({})", self.request_id)
-                })?,
+            None => self.stripe.start(&self.issuer, &checkout).await?,
         };
         if !session.matches(&checkout) {
             return Err(unavailable());
