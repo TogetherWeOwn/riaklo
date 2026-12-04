@@ -5,13 +5,14 @@
   let { children, data }: LayoutProps = $props();
 </script>
 
-<Shell appName={data.appName}>
-  {#snippet footer()}
-    <nav aria-label="Legal">
-      <a href="/legal/privacy">Privacy Policy</a>
-      <a href="/legal/terms">Terms of Service</a>
-    </nav>
-  {/snippet}
+{#snippet legalFooter()}
+  <nav aria-label="Legal">
+    <a href="/legal/privacy">Privacy Policy</a>
+    <a href="/legal/terms">Terms of Service</a>
+  </nav>
+{/snippet}
+
+<Shell appName={data.appName} footer={data.memberSessionsPage ? undefined : legalFooter}>
   {@render children()}
 </Shell>
 

@@ -49,8 +49,12 @@ impl Auth<'_> {
         }
         content.push_str(
             r#"<button type="button" data-action="register" hidden>Add a passkey</button>
-            <p role="status" id="status"></p><a href="/logout">Sign out</a>"#,
+            <p role="status" id="status"></p>"#,
         );
+        if self.env.service("ACCOUNT_SHELL").is_ok() {
+            content.push_str(r#"<p><a href="/account/sessions">Manage sessions</a></p>"#);
+        }
+        content.push_str(r#"<a href="/logout">Sign out</a>"#);
         self.page("Your account", &content)
     }
 

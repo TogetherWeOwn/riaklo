@@ -1,0 +1,212 @@
+import assert from "node:assert/strict";
+import { createHash, randomBytes } from "node:crypto";
+
+const token = () => randomBytes(32).toString("base64url");
+const digest = (value) => createHash("sha256").update(value).digest("base64url");
+const redirect = "https://fixture.example.test/callback";
+const client = "staging-client";
+const otherClient = "other-fixture";
+
+export function sessionFixture() {
+  const sub = token();
+  const otherSub = token();
+  const cookies = Array.from({ length: 5 }, token);
+  const keys = { publisher: token(), consumers: { [client]: token(), [otherClient]: token() } };
+  const time = Math.floor(Date.now() / 1000);
+  const sql = [
+    `INSERT INTO accounts VALUES ('${sub}', 'member@example.test', ${time}),
+       ('${otherSub}', 'other@example.test', ${time});`,
+    ...cookies.map((cookie, index) => {
+      const expiration = time + (index === 4 ? -1 : 7200);
+      const owner = index === 3 ? otherSub : sub;
+      const hash = digest(cookie);
+      const session = `INSERT INTO auth_sessions VALUES ('${hash}', '${owner}', ${time - 300}, ${expiration});`;
+      if (index === 2) return session; // Sign-in on the previous Worker during a rollout.
+      return `${session}
+        INSERT INTO session_details VALUES ('${hash}', lower(hex(randomblob(16))),
+          'Browser ${index + 1}', ${time - 300});`;
+    }),
+  ].join("\n");
+  const clients = [client, otherClient].map((id) => ({
+    id, name: "Synthetic client", redirect_uris: [redirect], allow_refresh: true,
+  }));
+  return { sub, otherSub, cookies, keys, time, sql, clients };
+}
+
+export async function assertSessions(request, issuer, fixture, page) {
+  const { cookies, keys, sub, otherSub, time } = fixture;
+  const [current, revoked, remaining, stranger, expired] = cookies;
+  const cookie = (value) => ({ Cookie: `__Host-session=${value}` });
+  const auth = (value) => ({ Authorization: `Bearer ${value}` });
+  const origin = { Origin: issuer };
+  const get = (path, session) => request.get(issuer + path, { headers: session ? cookie(session) : {} });
+  const post = (path, form, headers = {}) => request.post(issuer + path, { form, headers });
+  const status = (response, expected) => assert.equal(response.status(), expected);
+  async function error(response, expected, code) {
+    status(response, expected);
+    const body = await response.json();
+    assert.equal(body.error, code);
+    assert.ok(body.request_id);
+    assert.equal(body.request_id, response.headers()["x-request-id"]);
+  }
+  async function list(session) {
+    const response = await get("/api/sessions", session);
+    status(response, 200);
+    assert.equal(response.headers()["cache-control"], "no-store");
+    return response.json();
+  }
+  async function authorize(session) {
+    const verifier = token();
+    const params = new URLSearchParams({
+      client_id: client, redirect_uri: redirect, response_type: "code",
+      scope: "openid", prompt: "none", code_challenge_method: "S256",
+      code_challenge: digest(verifier),
+    });
+    const response = await request.get(`${issuer}/authorize?${params}`, {
+      headers: cookie(session), maxRedirects: 0,
+    });
+    status(response, 303);
+    return { params: new URL(response.headers().location).searchParams, verifier };
+  }
+  const exchange = ({ params, verifier }) => post("/token", {
+    client_id: client, grant_type: "authorization_code", redirect_uri: redirect,
+    code: params.get("code"), code_verifier: verifier,
+  });
+  const refresh = (value, id = client) => post("/token", {
+    client_id: id, grant_type: "refresh_token", refresh_token: value,
+  });
+  const userinfo = (access) => request.get(issuer + "/userinfo", { headers: auth(access) });
+  const withSession = { ...cookie(current), ...origin };
+
+  await error(await get("/api/sessions"), 401, "session_required");
+  await error(await get("/api/sessions", expired), 401, "session_required");
+  const { csrf_token, sessions } = await list(current);
+  const [here] = sessions;
+  const target = sessions.find((session) => session.device === "Browser 2");
+  assert.deepEqual(sessions.map(({ device }) => device).sort(), ["Browser 1", "Browser 2", "Unknown browser"]);
+  assert.equal(here.device, "Browser 1");
+  assert.equal(here.created_at, time - 300);
+  assert.ok(here.last_seen_at >= time);
+  assert.equal(here.current, true);
+  assert.ok(sessions.slice(1).every((session) => !session.current));
+  assert.deepEqual(Object.keys(here).sort(), ["created_at", "current", "device", "id", "last_seen_at"]);
+  const unrelated = (await list(stranger)).sessions[0];
+
+  await error(await post("/api/sessions/revoke", { session_id: target.id, csrf_token }, {
+    ...cookie(current), Origin: "https://unregistered.example.test",
+  }), 403, "invalid_origin");
+  await error(await post("/api/sessions/revoke", { session_id: target.id }, withSession), 403, "invalid_csrf");
+  await error(await post("/api/sessions/revoke", { session_id: unrelated.id, csrf_token }, withSession), 404, "session_not_found");
+
+  const redeemed = await exchange(await authorize(revoked));
+  status(redeemed, 200);
+  const tokens = await redeemed.json();
+  assert.ok(tokens.refresh_token);
+  await error(await refresh(tokens.refresh_token, otherClient), 400, "invalid_grant");
+  const rotation = await refresh(tokens.refresh_token);
+  status(rotation, 200);
+  const rotated = await rotation.json();
+  assert.notEqual(rotated.refresh_token, tokens.refresh_token);
+  assert.deepEqual(await (await userinfo(rotated.access_token)).json(), { sub });
+  const outstanding = await authorize(revoked);
+
+  await page.revoke(current, target.device);
+
+  await error(await get("/api/sessions", revoked), 401, "session_required");
+  await error(await exchange(outstanding), 400, "invalid_grant");
+  await error(await userinfo(rotated.access_token), 401, "invalid_token");
+  await error(await refresh(rotated.refresh_token), 400, "invalid_grant");
+  assert.equal((await authorize(revoked)).params.get("error"), "login_required");
+  assert.equal((await list(current)).sessions.length, 2);
+
+  const firstFamily = await (await exchange(await authorize(remaining))).json();
+  const secondFamily = await (await exchange(await authorize(remaining))).json();
+  const replacement = await (await refresh(firstFamily.refresh_token)).json();
+  await error(await refresh(firstFamily.refresh_token), 400, "invalid_grant");
+  await error(await refresh(replacement.refresh_token), 400, "invalid_grant");
+  const active = await refresh(secondFamily.refresh_token);
+  status(active, 200);
+  const otherDevice = await active.json();
+  const thisDevice = await (await exchange(await authorize(current))).json();
+  await page.revokeAll();
+  for (const [session, tok] of [[current, thisDevice], [remaining, otherDevice]]) {
+    await error(await get("/api/sessions", session), 401, "session_required");
+    await error(await refresh(tok.refresh_token), 400, "invalid_grant");
+    await error(await userinfo(tok.access_token), 401, "invalid_token");
+  }
+  assert.equal((await list(stranger)).sessions.length, 1);
+
+  const closurePath = "/api/account-closures";
+  const publish = (key = keys.publisher) => post(closurePath, { sub: otherSub }, auth(key));
+  const pending = async (id) => {
+    const response = await request.get(issuer + closurePath, { headers: auth(keys.consumers[id]) });
+    status(response, 200);
+    return (await response.json()).closures;
+  };
+  const ack = (id, key) => post(closurePath + "/ack", { id }, auth(keys.consumers[key]));
+  await error(await publish(keys.consumers[client]), 401, "invalid_token");
+  await error(await request.get(issuer + closurePath, { headers: auth(keys.publisher) }), 401, "invalid_token");
+  const strangerTokens = await (await exchange(await authorize(stranger))).json();
+  const published = await publish();
+  status(published, 202);
+  const event = await published.json();
+  assert.equal(event.sub, otherSub);
+  assert.deepEqual(await (await publish()).json(), event);
+  await error(await get("/api/sessions", stranger), 401, "session_required");
+  await error(await userinfo(strangerTokens.access_token), 401, "invalid_token");
+  await error(await refresh(strangerTokens.refresh_token), 400, "invalid_grant");
+  assert.deepEqual(await pending(client), [event]);
+  assert.deepEqual(await pending(otherClient), [event]);
+  status(await ack(event.id, client), 204);
+  status(await ack(event.id, client), 204);
+  assert.deepEqual(await (await publish()).json(), event);
+  assert.deepEqual(await pending(client), []);
+  assert.deepEqual(await pending(otherClient), [event]);
+  status(await ack(event.id, otherClient), 204);
+  assert.deepEqual(await pending(otherClient), []);
+}
+
+export function sessionPageChecks(browser, issuer, ignoreHTTPSErrors = false) {
+  let context;
+  let page;
+  return {
+    async revoke(current, target) {
+      context = await browser.newContext({ ignoreHTTPSErrors, javaScriptEnabled: false });
+      await context.addCookies([{
+        name: "__Host-session", value: current, url: issuer,
+        secure: true, httpOnly: true, sameSite: "Lax",
+      }]);
+      page = await context.newPage();
+      await page.route("https://static.cloudflareinsights.com/**", (route) => route.abort());
+      const account = await page.goto(issuer);
+      assert.equal(account.status(), 200);
+      await page.getByRole("link", { name: "Manage sessions" }).click();
+      await page.getByRole("heading", { name: "Active sessions" }).waitFor();
+      assert.equal(page.url(), issuer + "/account/sessions");
+      assert.equal(await page.locator("[data-cf-beacon]").count(), 1);
+      assert.ok(await page.locator("style").count());
+      assert.equal(await page.locator("time[datetime]").count(), 6);
+      await page.getByRole("button", { name: "Sign out this session " + target }).click();
+      await page.getByRole("heading", { name: "Active sessions" }).waitFor();
+      assert.equal(await page.getByRole("heading", { name: target }).count(), 0);
+
+      const invalid = await context.request.post(issuer + "/account/sessions/revoke", {
+        headers: { Origin: issuer }, form: { session_id: "invalid" },
+      });
+      assert.equal(invalid.status(), 403);
+      const ref = invalid.headers()["x-request-id"];
+      assert.ok(ref);
+      assert.ok((await invalid.text()).includes("Request ID " + ref));
+    },
+    async revokeAll() {
+      const [response] = await Promise.all([
+        page.waitForResponse((response) => response.url() === issuer + "/account/sessions/revoke-all"),
+        page.getByRole("button", { name: "Sign out everywhere" }).click(),
+      ]);
+      assert.equal(response.status(), 303);
+      assert.match(await response.headerValue("set-cookie"), /__Host-session=;.*Max-Age=0/);
+      await page.waitForURL(issuer + "/signin");
+      await context.close();
+    },
+  };
+}
