@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/core", "workers/api"]
+members = ["crates/core", "crates/kofra-s3", "workers/api"]
 resolver = "2"
 
 [profile.release]
