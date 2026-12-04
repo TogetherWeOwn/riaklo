@@ -44,6 +44,27 @@ def wait_for_issuer(issuer, *, mail_enabled):
     raise RuntimeError("The issuer did not advertise the expected Mail flag state")
 
 
+def wait_for_cron(database_id):
+    endpoint = f"d1/database/{database_id}/query"
+    marker = secrets.token_hex(32)
+    cloudflare("POST", endpoint, {
+        "sql": "INSERT INTO signin_flows (token_hash, expires_at) VALUES (?, 0)",
+        "params": [marker],
+    })
+    # Cloudflare can take up to 15 minutes to propagate a new schedule.
+    deadline = time.monotonic() + 16 * 60
+    while time.monotonic() < deadline:
+        _, statements = cloudflare("POST", endpoint, {
+            "sql": "SELECT 1 FROM signin_flows WHERE token_hash = ?",
+            "params": [marker],
+        })
+        if not statements[0]["results"]:
+            print("Observed the scheduled Worker prune the expired synthetic flow.", flush=True)
+            return
+        time.sleep(10)
+    raise RuntimeError("The scheduled Worker did not prune the expired synthetic flow")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("lane", help="A lowercase, hyphen-free row slug or pr<N>")
@@ -125,6 +146,7 @@ def main():
             write_json(core_config, core)
             run(*core_deploy)
             wait_for_issuer(issuer, mail_enabled=True)
+            wait_for_cron(db["database_id"])
             run("node", "--test", "tests/mail-issuer.test.mjs", env=os.environ | {
                 "MAIL_TEST_ISSUER": issuer, "MAIL_TEST_CLIENT": client, "MAIL_TEST_SHA": sha,
                 "MAIL_TEST_CONFIG": str(core_config), "MAIL_TEST_KEY": test_key,
