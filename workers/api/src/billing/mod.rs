@@ -1,5 +1,6 @@
 mod entitlements;
 mod metering;
+mod reconciliation;
 mod store;
 mod stripe;
 
@@ -112,31 +113,9 @@ struct Billing<'a> {
 
 pub(super) async fn serve(req: Request, env: &Env, request_id: &str) -> Result<Response> {
     let result = async {
-        if env
-            .var("BILLING_TEST_ENABLED")
-            .is_ok_and(|value| value.to_string() == "true")
-        {
-            if let Some(issuer) = auth::account_issuer(env)? {
-                let origin = issuer.origin();
-                if issuer.host_str().is_some_and(test_host)
-                    && issuer.port().is_none()
-                    && req.url()?.origin() == origin
-                {
-                    let key = env.secret("STRIPE_TEST_SECRET_KEY")?.to_string();
-                    if !stripe::stripe_id(&key, "sk_test_") && !stripe::stripe_id(&key, "rk_test_")
-                    {
-                        return Err(unavailable());
-                    }
-                    return Billing {
-                        env,
-                        issuer: origin.ascii_serialization(),
-                        stripe: Stripe(key),
-                        db: Store(env.d1("ACCOUNTS_DB")?),
-                        request_id,
-                    }
-                    .route(req)
-                    .await;
-                }
+        if let Some(issuer) = test_issuer(env)? {
+            if req.url()?.origin() == issuer.origin() {
+                return Billing::new(env, &issuer, request_id)?.route(req).await;
             }
         }
         api_error("not_found", 404, request_id)
@@ -145,12 +124,46 @@ pub(super) async fn serve(req: Request, env: &Env, request_id: &str) -> Result<R
     result.or_else(|_| api_error("billing_unavailable", 503, request_id))
 }
 
+fn test_issuer(env: &Env) -> Result<Option<url::Url>> {
+    if env
+        .var("BILLING_TEST_ENABLED")
+        .is_ok_and(|value| value.to_string() == "true")
+    {
+        return Ok(auth::account_issuer(env)?
+            .filter(|issuer| issuer.host_str().is_some_and(test_host) && issuer.port().is_none()));
+    }
+    Ok(None)
+}
+
+pub(super) fn reconciliation_cron(env: &Env, cron: &str) -> bool {
+    env.var("BILLING_RECON_TEST_CRON")
+        .is_ok_and(|value| value.to_string() == cron)
+}
+
+pub(super) async fn run_reconciliation(env: &Env, checked_at: u64, request_id: &str) -> Result<()> {
+    reconciliation::run(env, checked_at, request_id).await
+}
+
 fn test_host(host: &str) -> bool {
     let labels: Vec<_> = host.split('.').collect();
     matches!(labels.as_slice(), [name, _, "workers", "dev"] if name.starts_with("ts-"))
 }
 
-impl Billing<'_> {
+impl<'a> Billing<'a> {
+    fn new(env: &'a Env, issuer: &url::Url, request_id: &'a str) -> Result<Self> {
+        let key = env.secret("STRIPE_TEST_SECRET_KEY")?.to_string();
+        if !stripe::stripe_id(&key, "sk_test_") && !stripe::stripe_id(&key, "rk_test_") {
+            return Err(unavailable());
+        }
+        Ok(Self {
+            env,
+            issuer: issuer.origin().ascii_serialization(),
+            stripe: Stripe(key),
+            db: Store(env.d1("ACCOUNTS_DB")?),
+            request_id,
+        })
+    }
+
     async fn route(&self, mut req: Request) -> Result<Response> {
         let path = req.path();
         if req.method() == Method::Post && path == "/billing/webhook" {
@@ -341,7 +354,7 @@ impl Billing<'_> {
                 | "customer.subscription.paused"
                 | "customer.subscription.resumed"
         ) {
-            let object = event.data.object;
+            let object = &event.data.object;
             let Some(id) = object["id"]
                 .as_str()
                 .filter(|id| stripe::stripe_id(id, "sub_"))
@@ -351,15 +364,42 @@ impl Billing<'_> {
             if object["livemode"].as_bool() != Some(false) {
                 return self.error("test_mode_required", 400);
             }
+            self.audit_delivery(&event, id, id).await?;
             self.reconcile(id, Some(&event.id), &self.catalog()?)
                 .await?;
             return Response::ok("received");
         }
+        if reconciliation::enabled(self.env)
+            && matches!(
+                event.kind.as_str(),
+                "invoice.finalized" | "invoice.paid" | "invoice.payment_failed" | "invoice.voided"
+            )
+        {
+            let object = &event.data.object;
+            if object["livemode"].as_bool() != Some(false) {
+                return self.error("test_mode_required", 400);
+            }
+            // Standalone invoices have no subscription in the pinned Stripe version.
+            if !object["subscription"].is_null() {
+                let (Some(subscription), Some(invoice)) = (
+                    object["subscription"]
+                        .as_str()
+                        .filter(|id| stripe::stripe_id(id, "sub_")),
+                    object["id"]
+                        .as_str()
+                        .filter(|id| stripe::stripe_id(id, "in_")),
+                ) else {
+                    return self.error("invalid_invoice_event", 400);
+                };
+                self.audit_delivery(&event, subscription, invoice).await?;
+            }
+            return Response::ok("received");
+        }
         if event.kind == "checkout.session.completed" {
-            let object = event.data.object;
+            let object = &event.data.object;
             if let Some(id) = object["client_reference_id"].as_str() {
                 if let Some(checkout) = self.db.checkout(id, &self.issuer).await? {
-                    let Ok(session) = serde_json::from_value::<Session>(object) else {
+                    let Ok(session) = Session::deserialize(object) else {
                         return self.error("invalid_event", 400);
                     };
                     let subscription = session
@@ -378,6 +418,8 @@ impl Billing<'_> {
                             {
                                 return self.error("checkout_conflict", 409);
                             }
+                            self.audit_delivery(&event, subscription, &session.id)
+                                .await?;
                             self.reconcile(subscription, Some(&event.id), &self.catalog()?)
                                 .await?;
                             return Response::ok("received");
