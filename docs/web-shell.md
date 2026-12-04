@@ -1,0 +1,12 @@
+# Shared web shell
+
+Install the core repository as the `suite-web-shell` Git dependency in a Svelte 5 app. Pin a release tag or commit SHA in the dependency URL, for example `git+ssh://git@github.com/TogetherWeOwn/riaklo.git#<release-tag>`. Commit the app's lockfile.
+
+Import `Shell` from `suite-web-shell/Shell.svelte` and wrap the root layout's children with it. Pass `appName` from the app's server-side `APP_NAME` binding. The layout accepts an optional `home` URL and an optional `navigation` snippet. It includes the stylesheet and exposes the `--suite-*` CSS custom properties. Apps can also import `suite-web-shell/tokens.css` directly.
+
+## Workers
+
+- Run `npm ci`, `npm run check`, and `npm run build` from the core root. Use `npm run worker:dev -- --var APP_NAME:<name>` to serve the compiled Worker locally.
+- Main CI deploys and smoke-tests the exact main web build on workers.dev. The check verifies the revision, the return status, the configured Web Analytics beacon, and a matching visible and response-header request ID on error pages.
+- The deployment reads the shared `APP_NAME` from the API Worker configuration. GitHub's `staging` and `production` environments allow only `main`. Each uses the `CLOUDFLARE_API_TOKEN` environment secret and the `CLOUDFLARE_ACCOUNT_ID`, `CF_WEB_ANALYTICS_TOKEN`, and `WEB_URL` environment variables. Register a Cloudflare Web Analytics site for each hostname in manual installation mode.
+- For production, record the §2 step 8 evidence and release reviewer approval in the releasing T3 thread before dispatching CI on `main`. Supply that thread link and the successful main staging run ID. The workflow verifies the run and SHA, downloads the staged web build, and deploys to the configured custom domain. Record the previous Worker version for rollback before deploying, then watch errors and health for at least 30 minutes as required by the release gate.
