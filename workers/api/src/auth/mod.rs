@@ -1,5 +1,6 @@
 mod browser;
 mod closures;
+mod mail;
 mod oidc;
 mod passkeys;
 mod protocol;
@@ -33,7 +34,17 @@ impl Settings {
     fn load(env: &Env) -> Result<Self> {
         let issuer = env.var("AUTH_ISSUER")?.to_string();
         let origin = protocol::issuer(&issuer).ok_or_else(config_error)?;
-        let clients = serde_json::from_str::<Vec<Client>>(&env.var("OIDC_CLIENTS")?.to_string())?;
+        let mut clients =
+            serde_json::from_str::<Vec<Client>>(&env.var("OIDC_CLIENTS")?.to_string())?;
+        if !mail::enabled(env) {
+            clients.retain(|client| client.id != mail::CLIENT_ID);
+        } else if !clients
+            .iter()
+            .any(|client| client.id == mail::CLIENT_ID && !client.allow_refresh)
+            || env.service("MAIL_LOGOUT").is_err()
+        {
+            return Err(config_error());
+        }
         if !protocol::valid_clients(&clients) {
             return Err(config_error());
         }
@@ -114,7 +125,12 @@ pub(super) async fn prune(env: Env) -> Result<()> {
         .var("AUTH_ENABLED")
         .is_ok_and(|var| var.to_string() == "true")
     {
-        Store(env.d1("ACCOUNTS_DB")?).prune().await?;
+        let db = Store(env.d1("ACCOUNTS_DB")?);
+        db.prune().await?;
+        if mail::enabled(&env) {
+            let settings = Settings::load(&env)?;
+            mail::deliver(&env, &settings, &db).await?;
+        }
     }
     Ok(())
 }
@@ -160,6 +176,7 @@ impl Auth<'_> {
                         .clients
                         .iter()
                         .any(|client| client.allow_refresh),
+                    self.settings.client(mail::CLIENT_ID).is_some(),
                 ))
             }
             (Method::Get, "/jwks.json") => Response::from_json(&self.settings.signing.jwks()),
@@ -227,6 +244,7 @@ impl Auth<'_> {
         else {
             return self.api_error("expired_signin", 400);
         };
+        self.deliver_mail_logout().await;
         let mut response = Response::from_json(&json!({ "next": "/" }))?;
         set_cookie(&mut response, SESSION_COOKIE, &token, SESSION_TTL)?;
         Ok(response)
@@ -259,12 +277,19 @@ pub(super) fn account_issuer(env: &Env) -> Result<Option<Url>> {
 }
 
 pub(super) async fn bearer_subject(req: &Request, env: &Env) -> Result<Option<String>> {
+    match bearer_token(req)? {
+        Some(token) => Store(env.d1("ACCOUNTS_DB")?).userinfo(&token).await,
+        None => Ok(None),
+    }
+}
+
+fn bearer_token(req: &Request) -> Result<Option<String>> {
     let Some(header) = req.headers().get("authorization")? else {
         return Ok(None);
     };
     match header.split_once(' ') {
         Some((scheme, token)) if scheme.eq_ignore_ascii_case("Bearer") && token_shape(token) => {
-            Store(env.d1("ACCOUNTS_DB")?).userinfo(token).await
+            Ok(Some(token.into()))
         }
         _ => Ok(None),
     }

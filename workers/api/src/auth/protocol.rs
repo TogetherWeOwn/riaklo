@@ -120,13 +120,13 @@ pub(super) fn callback(redirect: &str, pairs: &[(&str, &str)]) -> url::Url {
     url
 }
 
-pub(super) fn discovery(iss: &str, refresh: bool) -> Value {
+pub(super) fn discovery(iss: &str, refresh: bool, mail: bool) -> Value {
     let grants = if refresh {
         &["authorization_code", "refresh_token"][..]
     } else {
         &["authorization_code"][..]
     };
-    json!({
+    let mut metadata = json!({
         "issuer": iss,
         "authorization_endpoint": format!("{iss}/authorize"),
         "token_endpoint": format!("{iss}/token"),
@@ -143,7 +143,27 @@ pub(super) fn discovery(iss: &str, refresh: bool) -> Value {
         "code_challenge_methods_supported": ["S256"],
         "authorization_response_iss_parameter_supported": true,
         "claims_supported": ["iss", "sub", "aud", "exp", "iat", "nonce", "auth_time"]
-    })
+    });
+    if mail {
+        metadata["scopes_supported"] = json!(["openid", "email"]);
+        metadata["backchannel_logout_supported"] = json!(true);
+        metadata["backchannel_logout_session_supported"] = json!(true);
+        metadata["claims_supported"]
+            .as_array_mut()
+            .expect("discovery claims")
+            .extend(
+                [
+                    "sid",
+                    "email",
+                    "email_verified",
+                    "email_version",
+                    "credential_epoch",
+                ]
+                .into_iter()
+                .map(|name| json!(name)),
+            );
+    }
+    metadata
 }
 
 #[derive(Deserialize)]
@@ -186,32 +206,21 @@ impl Signing {
             return None;
         }
         let (message, signature) = token.rsplit_once('.')?;
-        let (_, payload) = message.split_once('.')?;
+        let (header, payload) = message.split_once('.')?;
         let signature = Signature::from_slice(&URL_SAFE_NO_PAD.decode(signature).ok()?).ok()?;
         self.key
             .verifying_key()
             .verify(message.as_bytes(), &signature)
             .ok()?;
+        let header: Value = serde_json::from_slice(&URL_SAFE_NO_PAD.decode(header).ok()?).ok()?;
+        if header["typ"] != "JWT" {
+            return None;
+        }
         serde_json::from_slice(&URL_SAFE_NO_PAD.decode(payload).ok()?).ok()
     }
 
-    pub fn id_token(
-        &self,
-        iss: &str,
-        sub: &str,
-        aud: &str,
-        nonce: Option<&str>,
-        auth_time: u64,
-        now: u64,
-    ) -> String {
-        let header = json!({ "alg": "ES256", "kid": &self.kid, "typ": "JWT" });
-        let mut claims = json!({
-            "iss": iss, "sub": sub, "aud": aud, "auth_time": auth_time,
-            "iat": now, "exp": now + TOKEN_TTL,
-        });
-        if let Some(nonce) = nonce {
-            claims["nonce"] = json!(nonce);
-        }
+    pub fn jwt(&self, typ: &str, claims: &Value) -> String {
+        let header = json!({ "alg": "ES256", "kid": &self.kid, "typ": typ });
         let message = format!(
             "{}.{}",
             URL_SAFE_NO_PAD.encode(header.to_string()),

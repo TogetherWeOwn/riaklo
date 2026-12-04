@@ -86,6 +86,7 @@ impl Auth<'_> {
         else {
             return self.api_error("account_not_found", 404);
         };
+        self.deliver_mail_logout().await;
         Ok(Response::from_json(&closure)?.with_status(202))
     }
 

@@ -1,6 +1,7 @@
 use serde::{Deserialize, Serialize};
 use worker::{wasm_bindgen::JsValue, D1Database, D1PreparedStatement, Result};
 
+use super::mail::MailSession;
 use super::protocol::{digest, Authorization, CODE_TTL, TOKEN_TTL};
 use super::{now, random_token};
 
@@ -69,7 +70,7 @@ impl Store {
         self.0.prepare(sql).bind(values)
     }
 
-    async fn row<T: for<'a> Deserialize<'a>>(
+    pub(super) async fn row<T: for<'a> Deserialize<'a>>(
         &self,
         sql: &str,
         values: &[JsValue],
@@ -159,16 +160,25 @@ impl Store {
 
     pub async fn revoke_all_sessions(&self, caller: &str) -> Result<bool> {
         // Materialize the initiating account before deleting any row, including its calling session.
-        let result = self
-            .statement(
-                "WITH member AS MATERIALIZED
+        let time = epoch(now());
+        let results = self
+            .0
+            .batch(vec![
+                self.statement(
+                    "INSERT INTO account_profile_versions (sub, credential_epoch)
+                 SELECT sub, 2 FROM auth_sessions WHERE token_hash = ? AND expires_at > ?
+                 ON CONFLICT(sub) DO UPDATE SET credential_epoch = credential_epoch + 1",
+                    &[caller.into(), time.clone()],
+                )?,
+                self.statement(
+                    "WITH member AS MATERIALIZED
                  (SELECT sub FROM auth_sessions WHERE token_hash = ? AND expires_at > ?)
-             DELETE FROM auth_sessions WHERE sub = (SELECT sub FROM member)",
-                &[caller.into(), epoch(now())],
-            )?
-            .run()
+                 DELETE FROM auth_sessions WHERE sub = (SELECT sub FROM member)",
+                    &[caller.into(), time],
+                )?,
+            ])
             .await?;
-        Ok(result
+        Ok(results[1]
             .meta()?
             .and_then(|meta| meta.changes)
             .is_some_and(|count| count > 0))
@@ -494,7 +504,8 @@ impl Store {
         grant: &Grant,
         client_id: &str,
         allow_refresh: bool,
-    ) -> Result<Option<Tokens>> {
+        mail: bool,
+    ) -> Result<Option<(Tokens, Option<MailSession>)>> {
         let token = random_token()?;
         let token_hash = digest(&token);
         let refresh = allow_refresh.then(random_token).transpose()?;
@@ -506,7 +517,7 @@ impl Store {
                 "INSERT INTO access_tokens
                  SELECT ?, token_hash, ? FROM auth_sessions WHERE token_hash = ? AND expires_at > ?",
                 &[
-                    token_hash.into(),
+                    token_hash.as_str().into(),
                     epoch(expires_at),
                     grant.session_hash.as_str().into(),
                     epoch(time),
@@ -522,16 +533,53 @@ impl Store {
                   grant.session_hash.as_str().into(), epoch(time)],
             )?);
         }
+        if mail {
+            statements.extend([
+                self.statement(
+                    "INSERT INTO mail_sessions (session_hash)
+                     SELECT session_hash FROM access_tokens WHERE token_hash = ?
+                     ON CONFLICT DO NOTHING",
+                    &[token_hash.as_str().into()],
+                )?,
+                self.statement(
+                    "INSERT INTO mail_access_tokens (token_hash)
+                     SELECT token_hash FROM access_tokens WHERE token_hash = ?",
+                    &[token_hash.into()],
+                )?,
+                self.statement(
+                    "SELECT * FROM mail_session_profiles WHERE session_hash = ? AND expires_at > ?",
+                    &[grant.session_hash.as_str().into(), epoch(time)],
+                )?,
+            ]);
+        }
         let results = self.0.batch(statements).await?;
-        Ok(results[1]
-            .meta()?
-            .and_then(|meta| meta.changes)
-            .filter(|count| *count == 1)
-            .map(|_| Tokens {
+        if results[1].meta()?.and_then(|meta| meta.changes) != Some(1) {
+            return Ok(None);
+        }
+        let profile = if mail {
+            let profile = results
+                .last()
+                .expect("mail profile lookup")
+                .results()?
+                .into_iter()
+                .next();
+            if profile.is_none() {
+                return Err(worker::Error::RustError(
+                    "Missing Mail session profile".into(),
+                ));
+            }
+            profile
+        } else {
+            None
+        };
+        Ok(Some((
+            Tokens {
                 access_token: token,
                 expires_in: expires_at - time,
                 refresh_token: refresh,
-            }))
+            },
+            profile,
+        )))
     }
 
     pub async fn rotate_refresh(&self, token: &str, client_id: &str) -> Result<Option<Tokens>> {
@@ -611,13 +659,15 @@ impl Store {
                  SELECT s.token_hash, lower(hex(randomblob(16))), ?
                  FROM access_tokens t JOIN auth_sessions s ON t.session_hash = s.token_hash
                  WHERE t.token_hash = ? AND t.expires_at > ? AND s.expires_at > ?
+                   AND NOT EXISTS (SELECT 1 FROM mail_access_tokens m WHERE m.token_hash = t.token_hash)
                  ON CONFLICT(session_hash) DO UPDATE SET last_seen_at = excluded.last_seen_at
                  WHERE session_details.last_seen_at <= ?",
                 &[epoch(time), hash.as_str().into(), epoch(time), epoch(time), epoch(time.saturating_sub(SEEN_INTERVAL))],
             )?,
             self.statement(
                 "SELECT s.sub FROM access_tokens t JOIN auth_sessions s ON t.session_hash = s.token_hash
-                 WHERE t.token_hash = ? AND t.expires_at > ? AND s.expires_at > ?",
+                 WHERE t.token_hash = ? AND t.expires_at > ? AND s.expires_at > ?
+                   AND NOT EXISTS (SELECT 1 FROM mail_access_tokens m WHERE m.token_hash = t.token_hash)",
                 &[hash.into(), epoch(time), epoch(time)],
             )?,
         ]).await?;
@@ -663,6 +713,10 @@ impl Store {
                 self.statement(
                     "DELETE FROM email_limits WHERE window < ?",
                     &[epoch(time / EMAIL_WINDOW)],
+                )?,
+                self.statement(
+                    "DELETE FROM mail_logout_events WHERE discard_at <= ?",
+                    &[epoch(time)],
                 )?,
             ])
             .await?
