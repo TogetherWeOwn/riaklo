@@ -10,6 +10,7 @@ crate-type = ["cdylib"]
 [dependencies]
 suite-core = { path = "../../crates/core" }
 base64 = "0.22"
+chrono = { version = "0.4", default-features = false, features = ["serde"] }
 futures-util = "0.3"
 getrandom = { version = "0.3", features = ["wasm_js"] }
 hex = "0.4"

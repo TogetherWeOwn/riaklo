@@ -1,5 +1,6 @@
 mod auth;
 mod billing;
+mod cost_report;
 
 use worker::{
     js_sys::{futures::JsFuture, Promise},
@@ -62,6 +63,9 @@ async fn fetch(req: Request, env: Env, ctx: Context) -> Result<Response> {
 }
 
 async fn serve(req: Request, env: &Env, request_id: &str) -> Result<Response> {
+    if !cost_report::mode(env).is_empty() && req.path() != "/health" {
+        return request_error("Not found.", 404, request_id);
+    }
     if req.path().starts_with("/billing/") {
         return billing::serve(req, env, request_id).await;
     }
@@ -94,7 +98,18 @@ fn request_id() -> Result<String> {
 }
 
 #[event(scheduled)]
-async fn scheduled(_event: ScheduledEvent, env: Env, _ctx: ScheduleContext) {
+async fn scheduled(event: ScheduledEvent, env: Env, _ctx: ScheduleContext) {
+    let mode = cost_report::mode(&env);
+    if !mode.is_empty() {
+        let id = request_id().unwrap_or_else(|_| wasm_bindgen::throw_str("Request ID unavailable"));
+        if let Err(stage) =
+            cost_report::run(&env, &mode, &event.cron(), event.schedule(), &id).await
+        {
+            console_error!("Cost report failed ({stage}) | request {id}");
+            wasm_bindgen::throw_str(&format!("Cost report failed | request {id}"));
+        }
+        return;
+    }
     if auth::prune(env).await.is_err() {
         if let Ok(request_id) = request_id() {
             console_error!("{request_id}");

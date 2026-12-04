@@ -48,10 +48,13 @@ jobs:
             site="$(python3 -c 'import sys,tomllib; print(tomllib.load(open(sys.argv[1], "rb"))["name"].rsplit("-", 1)[0])' "$config")"
             python3 .github/scripts/test_site_sweep.py --project riaklo --workers-and-d1 --only "$site" --apply
           done
-      - name: Sweep the core API release test site and database
+      - name: Sweep the core API release and scheduled report test sites and databases
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CORE_API_CLOUDFLARE_API_TOKEN || secrets.CLOUDFLARE_API_TOKEN }}
         run: |
           site="$(python3 -c 'import tomllib; print(tomllib.load(open("workers/api/wrangler.toml", "rb"))["env"]["test"]["name"].rsplit("-", 1)[0])')"
           project="${site#ts-}"
           python3 .github/scripts/test_site_sweep.py --project "${project%%-*}" --workers-and-d1 --only "$site" --apply
+
+          site="$(python3 -c 'import tomllib; print(tomllib.load(open("workers/api/cost-report/wrangler.test.toml", "rb"))["name"].rsplit("-", 1)[0])')"
+          python3 .github/scripts/test_site_sweep.py --project riaklo --workers-and-d1 --only "$site" --apply
