@@ -1,0 +1,290 @@
+use std::collections::BTreeSet;
+
+use url::Url;
+use worker::{Request, Response, Result, SendEmailBuilder};
+
+use super::protocol::{bounded, callback, parameters, token_shape, Params};
+use super::store::FLOW_TTL;
+use super::{cookie_hash, email, form, redirect_to, set_cookie, Auth, FLOW_COOKIE, SESSION_COOKIE};
+
+const SIGNIN: &str = r#"
+<h1 id="signin-heading">Sign in</h1>
+<form action="/signin/email" method="post">
+  <label for="email">Email address</label>
+  <input id="email" name="email" type="email" autocomplete="username" spellcheck="false"
+         required maxlength="254" enterkeyhint="send">
+  <button type="submit">Email me a sign-in link</button>
+</form>
+<button type="button" data-action="authenticate" hidden>Sign in with a passkey</button>
+<p role="status" id="status"></p>"#;
+
+impl Auth<'_> {
+    pub(super) async fn account(&self, req: &Request) -> Result<Response> {
+        let Some(hash) = cookie_hash(req, SESSION_COOKIE)? else {
+            return self.redirect("/signin");
+        };
+        let Some(session) = self.db.session(&hash).await? else {
+            return self.redirect("/signin");
+        };
+        let mut content = format!(
+            "<h1>Your account</h1><p>Signed in as {}</p>",
+            escape(&session.email),
+        );
+        if let Some(flow_hash) = cookie_hash(req, FLOW_COOKIE)? {
+            if let Some(flow) = self.db.flow(&flow_hash).await? {
+                if flow.ready_session_hash.as_deref() == Some(&hash) {
+                    if let Some(auth) = flow.authorization {
+                        let authorization: super::protocol::Authorization =
+                            serde_json::from_str(&auth)?;
+                        if let Some(client) = self.settings.client(&authorization.client_id) {
+                            content.push_str(&format!(
+                                r#"<form method="post" action="/signin/continue">
+                                <button type="submit">Continue to {}</button></form>"#,
+                                escape(&client.name),
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+        content.push_str(
+            r#"<button type="button" data-action="register" hidden>Add a passkey</button>
+            <p role="status" id="status"></p><a href="/logout">Sign out</a>"#,
+        );
+        self.page("Your account", &content)
+    }
+
+    pub(super) async fn signin(&self, req: &Request) -> Result<Response> {
+        if let Some(hash) = cookie_hash(req, FLOW_COOKIE)? {
+            if self
+                .db
+                .flow(&hash)
+                .await?
+                .is_some_and(|flow| flow.ready_session_hash.is_none())
+            {
+                return self.page("Sign in", SIGNIN);
+            }
+        }
+        let flow = self.db.start_flow(None).await?;
+        let mut response = self.page("Sign in", SIGNIN)?;
+        set_cookie(&mut response, FLOW_COOKIE, &flow, FLOW_TTL)?;
+        Ok(response)
+    }
+
+    pub(super) async fn send_magic_link(&self, req: &mut Request) -> Result<Response> {
+        let address = form(req)
+            .await?
+            .and_then(|fields| fields.get("email").and_then(|value| email(value)));
+        let Some(address) = address else {
+            return self.page_error("Enter a valid email address.", 400);
+        };
+        let Some(flow) = cookie_hash(req, FLOW_COOKIE)? else {
+            return self.page_error("This sign-in has expired. Start again.", 400);
+        };
+        if !self
+            .db
+            .flow(&flow)
+            .await?
+            .is_some_and(|flow| flow.ready_session_hash.is_none())
+        {
+            return self.page_error("This sign-in has expired. Start again.", 400);
+        }
+
+        if address == self.settings.recipient {
+            let Some(token) = self.db.create_magic(&flow, &address).await? else {
+                return self
+                    .page_error("Too many sign-in emails. Try again in a few minutes.", 429);
+            };
+            let url = format!("{}/signin/confirm#{token}", self.settings.issuer);
+            let name = &self.settings.name;
+            let message = SendEmailBuilder::builder(&self.settings.sender, &address, &format!("Sign in to {name}"))
+                .text(&format!("Open this link in the same browser to sign in to {name}. It expires in 10 minutes.\n\n{url}\n\nIf you did not request a sign-in link, you can ignore this email."))
+                .build();
+            self.env
+                .send_email("AUTH_EMAIL")?
+                .send_with_builder(&message)
+                .await?;
+        }
+        self.page(
+            "Check your inbox",
+            r#"<h1>Check your inbox</h1>
+            <p>If your email address can sign in here, you’ll receive a link. Open it in this browser.</p>
+            <a href="/signin">Back to sign in</a>"#,
+        )
+    }
+
+    pub(super) fn confirm_page(&self) -> Result<Response> {
+        self.page(
+            "Confirm sign-in",
+            r#"<h1>Confirm sign-in</h1>
+            <p>Confirm that you want to sign in in this browser.</p>
+            <button type="button" data-action="confirm" hidden>Confirm sign-in</button>
+            <p role="status" id="status"></p>
+            <noscript><p>Enable JavaScript to confirm your sign-in link.</p></noscript>
+            <a href="/signin">Back to sign in</a>"#,
+        )
+    }
+
+    pub(super) async fn redeem_magic_link(&self, req: &mut Request) -> Result<Response> {
+        let token = form(req).await?.and_then(|mut form| form.remove("token"));
+        let (Some(flow), Some(token)) = (
+            cookie_hash(req, FLOW_COOKIE)?,
+            token.filter(|value| token_shape(value)),
+        ) else {
+            return self.api_error("invalid_link", 400);
+        };
+        let Some(address) = self.db.redeem_magic(&flow, &token).await? else {
+            return self.api_error("invalid_link", 400);
+        };
+        if address != self.settings.recipient {
+            return self.api_error("invalid_link", 400);
+        }
+        let sub = self.db.upsert_account(&address).await?;
+        self.signed_in(req, &sub, &flow).await
+    }
+
+    pub(super) async fn logout_page(&self, req: &Request) -> Result<Response> {
+        let url = req.url()?;
+        let Some(mut params) = parameters(url.query().unwrap_or_default()) else {
+            return self.page_error("Invalid sign-out request.", 400);
+        };
+        if let Some(token) = params.remove("id_token_hint") {
+            let Some(hint) = self.settings.signing.logout_hint(&token) else {
+                return self.page_error("Invalid sign-out request.", 400);
+            };
+            if hint.iss != self.settings.issuer
+                || params
+                    .get("client_id")
+                    .is_some_and(|client| client != &hint.aud)
+            {
+                return self.page_error("Invalid sign-out request.", 400);
+            }
+            if let Some(hash) = cookie_hash(req, SESSION_COOKIE)? {
+                if let Some(session) = self.db.session(&hash).await? {
+                    if hint.sub != session.sub {
+                        return self
+                            .page_error("This sign-out request belongs to another account.", 400);
+                    }
+                }
+            }
+            params.insert("client_id".into(), hint.aud);
+        }
+        if !self.valid_logout(&params) {
+            return self.page_error("Invalid sign-out request.", 400);
+        }
+        let mut content = r#"<h1>Sign out</h1><form action="/logout" method="post">"#.to_string();
+        for field in ["client_id", "post_logout_redirect_uri", "state"] {
+            if let Some(value) = params.get(field) {
+                content.push_str(&format!(
+                    r#"<input type="hidden" name="{field}" value="{}">"#,
+                    escape(value)
+                ));
+            }
+        }
+        content.push_str(
+            r#"<button type="submit">Sign out</button></form><a href="/">Back to account</a>"#,
+        );
+        self.page("Sign out", &content)
+    }
+
+    pub(super) async fn logout(&self, req: &mut Request) -> Result<Response> {
+        let Some(params) = form(req).await? else {
+            return self.page_error("Invalid sign-out request.", 400);
+        };
+        if !self.valid_logout(&params) {
+            return self.page_error("Invalid sign-out request.", 400);
+        }
+        self.db
+            .logout(
+                cookie_hash(req, SESSION_COOKIE)?.as_deref(),
+                cookie_hash(req, FLOW_COOKIE)?.as_deref(),
+            )
+            .await?;
+        let mut response = if let Some(redirect) = params.get("post_logout_redirect_uri") {
+            let pairs = params.get("state").map(|state| [("state", state.as_str())]);
+            redirect_to(callback(
+                redirect,
+                pairs.as_ref().map_or(&[], |pair| &pair[..]),
+            ))?
+        } else {
+            self.page(
+                "Signed out",
+                r#"<h1>Signed out</h1><a href="/signin">Sign in</a>"#,
+            )?
+        };
+        set_cookie(&mut response, SESSION_COOKIE, "", 0)?;
+        set_cookie(&mut response, FLOW_COOKIE, "", 0)?;
+        Ok(response)
+    }
+
+    fn valid_logout(&self, params: &Params) -> bool {
+        if let Some(redirect) = params.get("post_logout_redirect_uri") {
+            return params
+                .get("client_id")
+                .and_then(|id| self.settings.client(id))
+                .is_some_and(|client| client.post_logout_redirect_uris.contains(redirect))
+                && params.get("state").is_none_or(|state| bounded(state));
+        }
+        !params.contains_key("state")
+    }
+
+    pub(super) fn page_error(&self, message: &str, status: u16) -> Result<Response> {
+        Ok(self
+            .page(
+                "Something went wrong",
+                &format!(
+                    r#"<h1>{}</h1><p>Request ID {}</p><a href="/signin">Back to sign in</a>"#,
+                    escape(message),
+                    self.request_id,
+                ),
+            )?
+            .with_status(status))
+    }
+
+    fn page(&self, title: &str, content: &str) -> Result<Response> {
+        let response = Response::from_html(format!(
+            r#"<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="request-id" content="{request_id}">
+<title>{title} · {name}</title>
+<script defer src="/account.js"></script>
+<script defer src="https://static.cloudflareinsights.com/beacon.min.js"
+  data-cf-beacon='{{"token":"{rum}","spa":false}}'></script>
+</head><body><main>{content}</main></body></html>"#,
+            title = escape(title),
+            name = escape(&self.settings.name),
+            request_id = self.request_id,
+            rum = self.settings.rum,
+        ))?;
+        // The form submission stays on the issuer. Chromium also applies form-action
+        // to the subsequent redirect, so include the registered client origins.
+        let callbacks = self
+            .settings
+            .clients
+            .iter()
+            .flat_map(|client| {
+                client
+                    .redirect_uris
+                    .iter()
+                    .chain(&client.post_logout_redirect_uris)
+            })
+            .filter_map(|uri| Url::parse(uri).ok())
+            .map(|url| url.origin().ascii_serialization())
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect::<Vec<_>>()
+            .join(" ");
+        response.headers().set("Content-Security-Policy", &format!(
+            "default-src 'none'; script-src 'self' https://static.cloudflareinsights.com; connect-src 'self' https://cloudflareinsights.com; base-uri 'none'; frame-ancestors 'none'; form-action 'self' {callbacks}"))?;
+        Ok(response)
+    }
+}
+
+fn escape(text: &str) -> String {
+    text.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&#39;")
+}

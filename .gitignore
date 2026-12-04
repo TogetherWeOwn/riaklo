@@ -9,3 +9,5 @@ dist/
 *.bak
 
 /workers/*/build/
+
+/workers/api/.auth-staging-*.json

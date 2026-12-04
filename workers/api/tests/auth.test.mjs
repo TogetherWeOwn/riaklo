@@ -1,0 +1,231 @@
+import assert from "node:assert/strict";
+import { execFileSync, spawn } from "node:child_process";
+import { createHash, generateKeyPairSync, randomBytes } from "node:crypto";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { createServer } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { once } from "node:events";
+import { test } from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
+import { chromium } from "playwright";
+
+const wrangler = "./node_modules/.bin/wrangler";
+const config = "wrangler.auth-staging.toml";
+const recipient = "fixture@example.test";
+
+async function openPort() {
+  const server = createServer().listen(0);
+  await once(server, "listening");
+  const { port } = server.address();
+  await new Promise((resolve) => server.close(resolve));
+  return port;
+}
+
+async function startWorker(t, client) {
+  const directory = await mkdtemp(join(tmpdir(), "account-worker-"));
+  const port = await openPort();
+  const issuer = `https://localhost:${port}`;
+  const secretFile = join(directory, "fixture.env");
+  const { privateKey } = generateKeyPairSync("ec", { namedCurve: "prime256v1" });
+  await writeFile(secretFile, `OIDC_SIGNING_KEY=${privateKey.export({ format: "jwk" }).d}\n`, { mode: 0o600 });
+  const env = {
+    ...process.env,
+    WRANGLER_SEND_METRICS: "false",
+    CLOUDFLARE_LOAD_DEV_VARS_FROM_DOT_ENV: "true",
+  };
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  execFileSync(wrangler, [
+    "d1", "migrations", "apply", "ACCOUNTS_DB", "--local", "--config", config,
+    "--persist-to", directory,
+  ], { env });
+  const processGroup = spawn(wrangler, [
+    "dev", "--local", "--config", config, "--local-protocol", "https",
+    "--ip", "127.0.0.1", "--port", String(port), "--persist-to", directory,
+    "--var", `AUTH_ISSUER:${issuer}`, "--var", `OIDC_CLIENTS:${JSON.stringify([client])}`,
+    "--env-file", secretFile, "--show-interactive-dev-session=false",
+  ], { env, detached: true, stdio: ["ignore", "pipe", "pipe"] });
+  let output = "";
+  processGroup.stdout.on("data", (chunk) => { output = (output + chunk).slice(-6000); });
+  processGroup.stderr.on("data", (chunk) => { output = (output + chunk).slice(-6000); });
+  t.after(async () => {
+    if (processGroup.exitCode === null && processGroup.signalCode === null) {
+      const completed = once(processGroup, "exit");
+      process.kill(-processGroup.pid, "SIGTERM");
+      await completed;
+    }
+  });
+  const until = Date.now() + 180_000;
+  while (!output.includes("Ready on")) {
+    if (processGroup.exitCode !== null || Date.now() >= until) {
+      assert.fail(`Local Worker did not start.\n${output}`);
+    }
+    await delay(250);
+  }
+  return issuer;
+}
+
+test("magic link and passkey issue the same OIDC subject, with one-time grants and logout", { timeout: 240_000 }, async (t) => {
+  const relyingParty = createServer((_request, response) => response.end("Synthetic client")).listen(0);
+  await once(relyingParty, "listening");
+  t.after(() => new Promise((resolve) => relyingParty.close(resolve)));
+  const clientOrigin = `http://localhost:${relyingParty.address().port}`;
+  const redirect = `${clientOrigin}/callback`;
+  const signout = `${clientOrigin}/signed-out`;
+  const issuer = await startWorker(t, {
+    id: "staging-client", name: "Staging client",
+    redirect_uris: [redirect], post_logout_redirect_uris: [signout],
+  });
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const context = await browser.newContext({ ignoreHTTPSErrors: true });
+  const page = await context.newPage();
+  const request = context.request;
+  await page.route("https://static.cloudflareinsights.com/**", (route) => route.abort());
+  const cdp = await context.newCDPSession(page);
+  await cdp.send("WebAuthn.enable");
+  await cdp.send("WebAuthn.addVirtualAuthenticator", {
+    options: {
+      protocol: "ctap2",
+      transport: "internal",
+      hasResidentKey: true,
+      hasUserVerification: true,
+      isUserVerified: true,
+      automaticPresenceSimulation: true,
+    },
+  });
+  const metadata = await request.get(`${issuer}/.well-known/openid-configuration`);
+  assert.equal(metadata.status(), 200, await metadata.text());
+  const discovery = await metadata.json();
+  assert.equal(discovery.issuer, issuer);
+  const { keys: [jwk] } = await (await request.get(discovery.jwks_uri)).json();
+  const verifyKey = await crypto.subtle.importKey("jwk", jwk, { name: "ECDSA", namedCurve: "P-256" }, false, ["verify"]);
+  const verifier = randomBytes(32).toString("base64url");
+  const challenge = createHash("sha256").update(verifier).digest("base64url");
+  const authorize = new URL(discovery.authorization_endpoint);
+  authorize.search = new URLSearchParams({
+    client_id: "staging-client", redirect_uri: redirect, response_type: "code",
+    scope: "openid", state: "client-state", nonce: "client-nonce",
+    code_challenge_method: "S256", code_challenge: challenge,
+  });
+
+  const badRedirect = new URL(authorize);
+  badRedirect.searchParams.set("redirect_uri", "https://unregistered.example.test/callback");
+  const rejected = await request.get(badRedirect.href, { maxRedirects: 0 });
+  assert.equal(rejected.status(), 400);
+  assert.ok(rejected.headers()["x-request-id"]);
+  assert.equal(rejected.headers().location, undefined);
+
+  await page.goto(authorize.href);
+  assert.equal(new URL(page.url()).pathname, "/signin");
+  assert.equal(await page.locator("[data-cf-beacon]").count(), 1);
+  await page.getByLabel("Email address").fill(recipient);
+  const [delivery] = await Promise.all([
+    page.waitForResponse((response) => response.url() === `${issuer}/signin/email`),
+    page.getByRole("button", { name: "Email me a sign-in link" }).click(),
+  ]);
+  assert.equal(delivery.status(), 200, await delivery.text());
+  await page.getByRole("heading", { name: "Check your inbox" }).waitFor();
+
+  const mailboxUrl = `${issuer}/cdn-cgi/local/explorer/api/local/email/sending`;
+  const mailbox = await request.get(mailboxUrl);
+  assert.equal(mailbox.status(), 200);
+  const { result: [mail] } = await mailbox.json();
+  assert.ok(mail, "the Email Service binding delivered the synthetic email");
+  const mailDetail = await (await request.get(`${mailboxUrl}?email_id=${encodeURIComponent(mail.messageId)}`)).json();
+  const link = mailDetail.result?.text?.match(/https:\/\/localhost:\d+\/signin\/confirm#[\w-]{43}/)?.[0];
+  assert.ok(link, "the email contains a magic link");
+  const linkToken = new URL(link).hash.slice(1);
+  const wrongOrigin = await request.post(`${issuer}/signin/confirm`, {
+    headers: { Origin: "https://unregistered.example.test" }, form: { token: linkToken },
+  });
+  assert.equal(wrongOrigin.status(), 403);
+  const otherBrowser = await browser.newContext({ ignoreHTTPSErrors: true });
+  const unbound = await otherBrowser.request.post(`${issuer}/signin/confirm`, {
+    headers: { Origin: issuer }, form: { token: linkToken },
+  });
+  assert.equal(unbound.status(), 400);
+  await otherBrowser.close();
+
+  await page.goto(link);
+  await page.getByRole("button", { name: "Confirm sign-in" }).click();
+  await page.getByRole("heading", { name: "Your account" }).waitFor();
+  const replay = await request.post(`${issuer}/signin/confirm`, {
+    headers: { Origin: issuer }, form: { token: linkToken },
+  });
+  assert.equal(replay.status(), 400);
+
+  await page.getByRole("button", { name: "Add a passkey" }).click();
+  await page.getByText("Passkey added.").waitFor();
+  await page.getByRole("button", { name: "Continue to Staging client" }).click();
+  await page.waitForURL(`${redirect}?*`);
+
+  const exchange = (code, codeVerifier = verifier) => request.post(discovery.token_endpoint, {
+    form: {
+      client_id: "staging-client", grant_type: "authorization_code", redirect_uri: redirect,
+      code, code_verifier: codeVerifier,
+    },
+  });
+
+  function codeFromCallback() {
+    const params = new URL(page.url()).searchParams;
+    assert.equal(params.get("state"), "client-state");
+    assert.equal(params.get("iss"), issuer);
+    assert.ok(params.get("code"));
+    return params.get("code");
+  }
+
+  async function checkToken(response) {
+    assert.equal(response.status(), 200);
+    const token = await response.json();
+    const [header, claims, signature] = token.id_token.split(".");
+    const decode = (segment) => JSON.parse(Buffer.from(segment, "base64url"));
+    assert.equal(decode(header).kid, jwk.kid);
+    assert.equal(decode(header).alg, "ES256");
+    assert.ok(await crypto.subtle.verify(
+      { name: "ECDSA", hash: "SHA-256" }, verifyKey,
+      Buffer.from(signature, "base64url"), Buffer.from(`${header}.${claims}`),
+    ));
+    const identity = decode(claims);
+    assert.equal(identity.iss, issuer);
+    assert.equal(identity.aud, "staging-client");
+    assert.equal(identity.nonce, "client-nonce");
+    assert.ok(identity.exp > identity.iat);
+    assert.ok(identity.sub);
+    assert.equal(identity.email, undefined);
+    const userinfo = await request.get(discovery.userinfo_endpoint, {
+      headers: { Authorization: `Bearer ${token.access_token}` },
+    });
+    assert.deepEqual(await userinfo.json(), { sub: identity.sub });
+    return { token, identity };
+  }
+
+  const code = codeFromCallback();
+  assert.equal((await exchange(code, randomBytes(32).toString("base64url"))).status(), 400);
+  const race = await Promise.all([exchange(code), exchange(code)]);
+  assert.deepEqual(race.map((response) => response.status()).sort(), [200, 400]);
+  const first = await checkToken(race.find((response) => response.status() === 200));
+  const logout = new URL(discovery.end_session_endpoint);
+  logout.search = new URLSearchParams({
+    post_logout_redirect_uri: signout, id_token_hint: first.token.id_token, state: "signed-out",
+  });
+  await page.goto(logout.href);
+  await page.getByRole("button", { name: "Sign out" }).click();
+  await page.waitForURL(`${signout}?state=signed-out`);
+  assert.equal((await request.get(discovery.userinfo_endpoint, {
+    headers: { Authorization: `Bearer ${first.token.access_token}` },
+  })).status(), 401);
+
+  const silent = new URL(authorize);
+  silent.searchParams.set("prompt", "none");
+  const loggedOut = await request.get(silent.href, { maxRedirects: 0 });
+  assert.equal(new URL(loggedOut.headers().location).searchParams.get("error"), "login_required");
+
+  await page.goto(authorize.href);
+  await page.getByRole("button", { name: "Sign in with a passkey" }).click();
+  await page.getByRole("heading", { name: "Your account" }).waitFor();
+  await page.getByRole("button", { name: "Continue to Staging client" }).click();
+  await page.waitForURL(`${redirect}?*`);
+  const second = await checkToken(await exchange(codeFromCallback()));
+  assert.equal(second.identity.sub, first.identity.sub);
+});
