@@ -8,12 +8,6 @@ CREATE TABLE session_details (
 INSERT INTO session_details (session_hash, id, last_seen_at)
 SELECT token_hash, lower(hex(randomblob(16))), auth_time FROM auth_sessions;
 
-CREATE TRIGGER initialize_session_details AFTER INSERT ON auth_sessions
-BEGIN
-    INSERT INTO session_details (session_hash, id, last_seen_at)
-    VALUES (NEW.token_hash, lower(hex(randomblob(16))), NEW.auth_time);
-END;
-
 CREATE TABLE refresh_tokens (
     token_hash TEXT PRIMARY KEY NOT NULL,
     session_hash TEXT NOT NULL REFERENCES auth_sessions(token_hash) ON DELETE CASCADE,

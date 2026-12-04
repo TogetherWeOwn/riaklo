@@ -104,14 +104,16 @@ impl Store {
 
     fn touch_session(&self, hash: &str, time: u64) -> Result<D1PreparedStatement> {
         self.statement(
-            "UPDATE session_details SET last_seen_at = ? WHERE last_seen_at <= ?
-             AND session_hash = (SELECT token_hash FROM auth_sessions
-                                 WHERE token_hash = ? AND expires_at > ?)",
+            "INSERT INTO session_details (session_hash, id, last_seen_at)
+             SELECT token_hash, lower(hex(randomblob(16))), ? FROM auth_sessions
+             WHERE token_hash = ? AND expires_at > ?
+             ON CONFLICT(session_hash) DO UPDATE SET last_seen_at = excluded.last_seen_at
+             WHERE session_details.last_seen_at <= ?",
             &[
                 epoch(time),
-                epoch(time.saturating_sub(SEEN_INTERVAL)),
                 hash.into(),
                 epoch(time),
+                epoch(time.saturating_sub(SEEN_INTERVAL)),
             ],
         )
     }
@@ -120,6 +122,15 @@ impl Store {
         let time = now();
         let results = self.0.batch(vec![
             self.touch_session(hash, time)?,
+            // The previous Worker can still sign in while the migration rolls out.
+            self.statement(
+                "INSERT INTO session_details (session_hash, id, last_seen_at)
+                 SELECT s.token_hash, lower(hex(randomblob(16))), s.auth_time
+                 FROM auth_sessions s LEFT JOIN session_details d ON d.session_hash = s.token_hash
+                 WHERE s.sub = (SELECT sub FROM auth_sessions WHERE token_hash = ? AND expires_at > ?)
+                   AND s.expires_at > ? AND d.session_hash IS NULL",
+                &[hash.into(), epoch(time), epoch(time)],
+            )?,
             self.statement(
                 "SELECT d.id, d.device, s.auth_time AS created_at, d.last_seen_at,
                         (s.token_hash = ?) AS current
@@ -130,7 +141,7 @@ impl Store {
                 &[hash.into(), hash.into(), epoch(time), epoch(time)],
             )?,
         ]).await?;
-        results[1].results()
+        results[2].results()
     }
 
     pub async fn revoke_session(&self, caller: &str, id: &str) -> Result<Option<String>> {
@@ -185,7 +196,9 @@ impl Store {
                   flow.into(), epoch(auth_time)],
             )?,
             self.statement(
-                "UPDATE session_details SET device = ? WHERE session_hash = ?",
+                "INSERT INTO session_details (session_hash, id, device, last_seen_at)
+                 SELECT token_hash, lower(hex(randomblob(16))), ?, auth_time FROM auth_sessions
+                 WHERE token_hash = ?",
                 &[device.into(), hash.as_str().into()],
             )?,
             self.statement(
@@ -594,12 +607,13 @@ impl Store {
         let hash = digest(token);
         let results = self.0.batch(vec![
             self.statement(
-                "UPDATE session_details SET last_seen_at = ? WHERE last_seen_at <= ?
-                 AND session_hash = (
-                     SELECT s.token_hash FROM access_tokens t JOIN auth_sessions s ON t.session_hash = s.token_hash
-                     WHERE t.token_hash = ? AND t.expires_at > ? AND s.expires_at > ?
-                 )",
-                &[epoch(time), epoch(time.saturating_sub(SEEN_INTERVAL)), hash.as_str().into(), epoch(time), epoch(time)],
+                "INSERT INTO session_details (session_hash, id, last_seen_at)
+                 SELECT s.token_hash, lower(hex(randomblob(16))), ?
+                 FROM access_tokens t JOIN auth_sessions s ON t.session_hash = s.token_hash
+                 WHERE t.token_hash = ? AND t.expires_at > ? AND s.expires_at > ?
+                 ON CONFLICT(session_hash) DO UPDATE SET last_seen_at = excluded.last_seen_at
+                 WHERE session_details.last_seen_at <= ?",
+                &[epoch(time), hash.as_str().into(), epoch(time), epoch(time), epoch(time.saturating_sub(SEEN_INTERVAL))],
             )?,
             self.statement(
                 "SELECT s.sub FROM access_tokens t JOIN auth_sessions s ON t.session_hash = s.token_hash

@@ -20,8 +20,11 @@ export function sessionFixture() {
       const expiration = time + (index === 4 ? -1 : 7200);
       const owner = index === 3 ? otherSub : sub;
       const hash = digest(cookie);
-      return `INSERT INTO auth_sessions VALUES ('${hash}', '${owner}', ${time - 300}, ${expiration});
-        UPDATE session_details SET device = 'Browser ${index + 1}' WHERE session_hash = '${hash}';`;
+      const session = `INSERT INTO auth_sessions VALUES ('${hash}', '${owner}', ${time - 300}, ${expiration});`;
+      if (index === 2) return session; // Sign-in on the previous Worker during a rollout.
+      return `${session}
+        INSERT INTO session_details VALUES ('${hash}', lower(hex(randomblob(16))),
+          'Browser ${index + 1}', ${time - 300});`;
     }),
   ].join("\n");
   const clients = [client, otherClient].map((id) => ({
@@ -80,7 +83,7 @@ export async function assertSessions(request, issuer, fixture, verifyPage) {
   const { csrf_token, sessions } = await list(current);
   const [here] = sessions;
   const target = sessions.find((session) => session.device === "Browser 2");
-  assert.deepEqual(sessions.map(({ device }) => device).sort(), ["Browser 1", "Browser 2", "Browser 3"]);
+  assert.deepEqual(sessions.map(({ device }) => device).sort(), ["Browser 1", "Browser 2", "Unknown browser"]);
   assert.equal(here.device, "Browser 1");
   assert.equal(here.created_at, time - 300);
   assert.ok(here.last_seen_at >= time);
