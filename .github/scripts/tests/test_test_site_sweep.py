@@ -156,13 +156,21 @@ class Stateless(unittest.TestCase):
                 return super().get_all(path, key)
 
         cf = AuthTestCF(
-            scripts=[{"id": "ts-sonari-accounts-api", "created_on": iso(30)}],
+            scripts=[
+                {"id": "ts-sonari-accounts-api", "created_on": iso(30)},
+                {"id": "ts-sonari-accounts-pr9-api", "created_on": iso(100)},
+            ],
             d1=[
                 {"name": "ts-sonari-accounts-db", "uuid": "fixture", "created_at": iso(30)},
                 {"name": "sonari-accounts-db", "uuid": "production", "created_at": iso(100)},
+                {"name": "ts-sonari-accounts-pr9-db", "uuid": "other-project", "created_at": iso(100)},
             ],
+            domains=[{"id": "other", "service": "ts-sonari-accounts-pr9-api", "hostname": "test.example.com"}],
         )
-        rc, _ = run(cf, "--workers-and-d1", "--apply", "--delete-site", "--only", "ts-sonari-accounts")
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            run(cf, "--workers-and-d1", "--apply")
+        self.assertEqual(cf.deleted, [])
+        rc, _ = run(cf, "--workers-and-d1", "--apply", "--only", "ts-sonari-accounts")
         self.assertEqual(rc, 0)
         self.assertEqual(cf.deleted, ["workers/scripts/ts-sonari-accounts-api?force=true", "d1/database/fixture"])
 

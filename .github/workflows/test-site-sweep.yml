@@ -26,8 +26,7 @@ jobs:
       name: staging
       deployment: false
     env:
-      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_AUTH_SWEEP_TOKEN || secrets.CLOUDFLARE_API_TOKEN }}
-      SWEEP_AUTH_D1: ${{ secrets.CLOUDFLARE_AUTH_SWEEP_TOKEN != '' }}
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
       CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
       GITHUB_TOKEN: ${{ github.token }}
     steps:
@@ -36,10 +35,14 @@ jobs:
           persist-credentials: false
       - name: Unit tests
         run: PYTHONPATH=.github/scripts python3 -B -m unittest discover -s .github/scripts/tests -p 'test_test_site_sweep.py'
-      - name: Sweep
+      - name: Sweep web test sites
+        run: python3 .github/scripts/test_site_sweep.py --project riaklo --workers-only --apply
+      - name: Sweep the account test Worker and database
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_AUTH_SWEEP_TOKEN }}
         run: |
-          scope=--workers-only
-          if [[ "$SWEEP_AUTH_D1" == 'true' ]]; then
-            scope=--workers-and-d1
+          if [[ -z "$CLOUDFLARE_API_TOKEN" ]]; then
+            exit 0
           fi
-          python3 .github/scripts/test_site_sweep.py --project riaklo "$scope" --apply
+          site="$(python3 -c 'import tomllib; print(tomllib.load(open("workers/api/wrangler.auth-staging.toml", "rb"))["name"].rsplit("-", 1)[0])')"
+          python3 .github/scripts/test_site_sweep.py --project riaklo --workers-and-d1 --only "$site" --apply

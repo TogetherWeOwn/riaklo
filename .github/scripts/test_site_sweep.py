@@ -210,8 +210,14 @@ def main(argv=None, cf=None, now=None, pr_lookup=None):
     if not re.fullmatch(r"[a-z0-9]{2,20}", a.project):
         raise SystemExit("project must be 2-20 lower-case letters/digits")
     prefix = f"ts-{a.project}-"
-    if a.delete_site and (not a.apply or not re.fullmatch(re.escape(prefix) + r"[a-z0-9]{1,32}", a.only or "")):
+    exact_key = re.fullmatch(re.escape(prefix) + r"[a-z0-9]{1,32}", a.only or "")
+    if a.delete_site and (not a.apply or not exact_key):
         ap.error("--delete-site requires --apply and an exact site key in --only")
+    stateful_site = None
+    if a.scope == "workers-d1":
+        if not exact_key:
+            ap.error("--workers-and-d1 requires an exact site key in --only")
+        stateful_site = re.compile(re.escape(a.only) + r"(?:-[a-z0-9]+)?")
     cf = cf or Cloudflare(os.environ["CLOUDFLARE_API_TOKEN"], os.environ["CLOUDFLARE_ACCOUNT_ID"])
     now = now or dt.datetime.now(dt.timezone.utc)
     if pr_lookup is None:
@@ -219,7 +225,10 @@ def main(argv=None, cf=None, now=None, pr_lookup=None):
         pr_lookup = (lambda n: pr_state(repo, n, gh)) if repo and gh else (lambda n: None)
     rc = 0
     for d in custom_domain_breaches(cf, prefix):
-        if a.only and site_key(str(d.get("service")), prefix) != site_key(a.only, prefix):
+        name = str(d.get("service"))
+        if stateful_site and not stateful_site.fullmatch(name):
+            continue
+        if a.only and site_key(name, prefix) != site_key(a.only, prefix):
             continue
         print(f"BREACH workers.dev-only: {d.get('service')} has custom domain {d.get('hostname')}; detaching")
         if a.apply:
@@ -228,6 +237,8 @@ def main(argv=None, cf=None, now=None, pr_lookup=None):
     items = inventory(cf, prefix, now, scope=a.scope)
     groups = {}
     for i in items:
+        if stateful_site and not stateful_site.fullmatch(i["name"]):
+            continue
         groups.setdefault(site_key(i["name"], prefix), []).append(i)
     if a.delete_site:
         doomed = {key: "proof recorded" for key in groups if key == a.only}
