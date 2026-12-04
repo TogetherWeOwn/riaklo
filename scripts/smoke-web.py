@@ -4,11 +4,11 @@ import json
 import os
 import re
 import sys
+import subprocess
 import time
+from email import message_from_bytes
 from html import unescape
 from html.parser import HTMLParser
-from urllib.error import HTTPError, URLError
-from urllib.request import Request, urlopen
 
 
 class Beacon(HTMLParser):
@@ -23,21 +23,24 @@ class Beacon(HTMLParser):
 
 
 def check_page(url, status, *, fallback=False):
-    headers = {'Accept': 'text/html', 'Cache-Control': 'no-cache'}
+    command = [
+        'curl', '--silent', '--show-error', '--max-time', '5',
+        '--include', '--suppress-connect-headers', '--header', 'Accept: text/html',
+    ]
     if fallback:
-        headers['x-sveltekit-error'] = 'true'
-    request = Request(url, headers=headers)
-    try:
-        response = urlopen(request, timeout=5)
-    except HTTPError as error:
-        response = error
-    with response:
-        assert response.status == status, f'{url} returned {response.status}, expected {status}'
-        assert response.headers.get_content_type() == 'text/html', f'{url} did not return HTML'
-        assert response.headers.get('x-app-revision') == os.environ['GIT_SHA'], f'{url} served a different revision'
-        request_id = response.headers.get('x-request-id', '')
-        assert re.fullmatch(r'[0-9a-f-]{36}', request_id), f'{url} has no request ID'
-        html = response.read().decode()
+        command += ['--header', 'x-sveltekit-error: true']
+    response = subprocess.run([*command, url], check=True, capture_output=True).stdout
+    head, separator, body = response.partition(b'\r\n\r\n')
+    assert separator, f'{url} did not return HTTP headers'
+    status_line, _, fields = head.partition(b'\r\n')
+    actual_status = int(status_line.split()[1])
+    headers = message_from_bytes(fields)
+    assert actual_status == status, f'{url} returned {actual_status}, expected {status}'
+    assert headers.get_content_type() == 'text/html', f'{url} did not return HTML'
+    assert headers.get('x-app-revision') == os.environ['GIT_SHA'], f'{url} served a different revision'
+    request_id = headers.get('x-request-id', '')
+    assert re.fullmatch(r'[0-9a-f-]{36}', request_id), f'{url} has no request ID'
+    html = body.decode()
     beacon = Beacon()
     beacon.feed(html)
     assert beacon.tokens == [os.environ['CF_WEB_ANALYTICS_TOKEN']], f'{url} must have exactly one configured RUM beacon'
@@ -53,7 +56,7 @@ for attempt in range(15):
     try:
         check_page(base + '/', 200)
         break
-    except (AssertionError, URLError):
+    except (AssertionError, subprocess.CalledProcessError):
         if attempt == 14:
             raise
         time.sleep(2)
