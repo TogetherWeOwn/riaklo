@@ -26,11 +26,17 @@ def write_json(path, body):
 
 
 def wait_for_issuer(issuer, *, mail_enabled):
-    for _ in range(12):
+    request = urllib.request.Request(
+        issuer + "/.well-known/openid-configuration",
+        headers={"User-Agent": "Mail-Issuer-Staging-Proof/1.0"},
+    )
+    deadline = time.monotonic() + 120
+    while time.monotonic() < deadline:
         try:
-            with urllib.request.urlopen(issuer + "/.well-known/openid-configuration", timeout=5) as response:
-                enabled = json.load(response).get("backchannel_logout_session_supported") is True
-                if enabled == mail_enabled:
+            with urllib.request.urlopen(request, timeout=5) as response:
+                discovery = json.load(response)
+                enabled = discovery.get("backchannel_logout_session_supported") is True
+                if discovery.get("issuer") == issuer and enabled == mail_enabled:
                     return
         except (OSError, ValueError):
             pass
