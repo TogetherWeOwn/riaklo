@@ -157,7 +157,11 @@ impl Auth<'_> {
         if method == Method::Post
             && !matches!(
                 path,
-                "/token" | "/userinfo" | "/api/account-closures" | "/api/account-closures/ack"
+                "/token"
+                    | "/userinfo"
+                    | "/api/account-closures"
+                    | "/api/account-closures/ack"
+                    | "/api/v1/account-closures/ack"
             )
             && req.headers().get("origin")?.as_deref() != Some(&self.settings.issuer)
         {
@@ -210,6 +214,11 @@ impl Auth<'_> {
             (Method::Post, "/api/account-closures") => self.publish_closure(&mut req).await,
             (Method::Get, "/api/account-closures") => self.pending_closures(&req).await,
             (Method::Post, "/api/account-closures/ack") => self.ack_closure(&mut req).await,
+            (Method::Get, "/api/v1/account-session") => self.app_session(&req).await,
+            (Method::Get, "/api/v1/account-closures") => self.app_closures(&req).await,
+            (Method::Post, "/api/v1/account-closures/ack") => self.ack_app_closure(&mut req).await,
+            (Method::Get, "/account/close") => self.close_account(&mut req, false).await,
+            (Method::Post, "/account/close") => self.close_account(&mut req, true).await,
             (Method::Get, "/") => self.account(&req).await,
             (Method::Get, "/signin") => self.signin(&req).await,
             (Method::Post, "/signin/email") => self.send_magic_link(&mut req).await,

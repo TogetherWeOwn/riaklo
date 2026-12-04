@@ -95,7 +95,8 @@ impl Store {
             self.touch_session(hash, time)?,
             self.statement(
                 "SELECT s.sub, a.email, s.auth_time FROM auth_sessions s JOIN accounts a USING (sub)
-                 WHERE s.token_hash = ? AND s.expires_at > ?",
+                 WHERE s.token_hash = ?1 AND s.expires_at > ?2
+                   AND NOT EXISTS (SELECT 1 FROM account_closure_windows c WHERE c.sub = s.sub AND c.delete_after <= ?2)",
                 &[hash.into(), epoch(time)],
             )?,
         ])
@@ -666,7 +667,8 @@ impl Store {
             )?,
             self.statement(
                 "SELECT s.sub FROM access_tokens t JOIN auth_sessions s ON t.session_hash = s.token_hash
-                 WHERE t.token_hash = ? AND t.expires_at > ? AND s.expires_at > ?
+                 WHERE t.token_hash = ?1 AND t.expires_at > ?2 AND s.expires_at > ?3
+                   AND NOT EXISTS (SELECT 1 FROM account_closure_windows c WHERE c.sub = s.sub AND c.delete_after <= ?3)
                    AND NOT EXISTS (SELECT 1 FROM mail_access_tokens m WHERE m.token_hash = t.token_hash)",
                 &[hash.into(), epoch(time), epoch(time)],
             )?,
@@ -687,8 +689,25 @@ impl Store {
         self.0
             .batch(vec![
                 self.statement(
-                    "DELETE FROM auth_sessions WHERE expires_at <= ?",
+                    "INSERT INTO account_closures (id, sub, closed_at)
+                     SELECT id, sub, delete_after FROM account_closure_windows
+                     WHERE delete_after <= ? ORDER BY delete_after, id LIMIT 50",
                     &[epoch(time)],
+                )?,
+                self.statement(
+                    "INSERT INTO account_closure_deliveries (closure_id, client_id)
+                     SELECT d.closure_id, d.client_id FROM account_closure_window_deliveries d
+                     JOIN account_closures c ON c.id = d.closure_id",
+                    &[],
+                )?,
+                self.statement(
+                    "DELETE FROM auth_sessions WHERE expires_at <= ?
+                     OR sub IN (SELECT w.sub FROM account_closure_windows w JOIN account_closures c ON c.id = w.id)",
+                    &[epoch(time)],
+                )?,
+                self.statement(
+                    "DELETE FROM account_closure_windows WHERE id IN (SELECT id FROM account_closures)",
+                    &[],
                 )?,
                 self.statement(
                     "DELETE FROM signin_flows WHERE expires_at <= ?",

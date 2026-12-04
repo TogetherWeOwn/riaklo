@@ -130,6 +130,45 @@ export async function assertSessions(request, issuer, fixture, page) {
   status(active, 200);
   const otherDevice = await active.json();
   const thisDevice = await (await exchange(await authorize(current))).json();
+  const memberClosurePage = "/account/close";
+  const memberClose = (form) => request.post(issuer + memberClosurePage, {
+    form, headers: withSession, maxRedirects: 0,
+  });
+  const appSession = () => request.get(issuer + "/api/v1/account-session", {
+    headers: auth(thisDevice.access_token),
+  });
+  const appClosures = "/api/v1/account-closures";
+  const driveHeaders = auth(keys.consumers[client]);
+  const deliveries = async () => {
+    const response = await request.get(issuer + appClosures, { headers: driveHeaders });
+    status(response, 200);
+    return (await response.json()).closures;
+  };
+  const open = await appSession();
+  status(open, 200);
+  const openAccount = await open.json();
+  assert.equal(openAccount.sub, sub);
+  assert.match(openAccount.account_id, /^[a-f0-9]{64}$/);
+  assert.equal(openAccount.delete_after, null);
+  const confirmPage = await get(memberClosurePage, current);
+  status(confirmPage, 200);
+  const closeCsrf = (await confirmPage.text()).match(/name="csrf_token" value="([^"]+)"/)[1];
+  const refused = await memberClose({ confirm: "close", csrf_token });
+  status(refused, 403);
+  assert.ok((await refused.text()).includes(refused.headers()["x-request-id"]));
+  status(await memberClose({ confirm: "close", csrf_token: closeCsrf }), 303);
+  status(await memberClose({ confirm: "close", csrf_token: closeCsrf }), 303);
+  const [delivery] = await deliveries();
+  assert.equal(delivery.phase, "window");
+  assert.equal(delivery.account_id, openAccount.account_id);
+  assert.ok(Math.abs(delivery.delete_after - 30 * 86400 - Math.floor(Date.now() / 1000)) < 60);
+  assert.deepEqual(await (await appSession()).json(), { ...openAccount, delete_after: delivery.delete_after });
+  assert.deepEqual(await (await request.get(issuer + "/api/account-closures", { headers: driveHeaders })).json(), { closures: [] });
+  await error(await post("/api/account-closures", { sub }, auth(keys.publisher)), 409, "download_window_active");
+  status(await post(appClosures + "/ack", { phase: "purge", id: delivery.id }, driveHeaders), 204);
+  assert.deepEqual(await deliveries(), [delivery]);
+  status(await post(appClosures + "/ack", { phase: "window", id: delivery.id }, driveHeaders), 204);
+  assert.deepEqual(await deliveries(), []);
   await page.revokeAll();
   for (const [session, tok] of [[current, thisDevice], [remaining, otherDevice]]) {
     await error(await get("/api/sessions", session), 401, "session_required");

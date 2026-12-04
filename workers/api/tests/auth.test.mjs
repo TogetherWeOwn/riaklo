@@ -74,6 +74,7 @@ entrypoint = "SessionPage"
     "--local-protocol", "https",
     "--ip", "127.0.0.1", "--port", String(port), "--persist-to", directory,
     "--var", `AUTH_ISSUER:${issuer}`, "--var", `OIDC_CLIENTS:${JSON.stringify(clients)}`,
+    ...(fixture ? ["--var", "ACCOUNT_CLOSURE_REQUESTS_ENABLED:true"] : []),
     "--env-file", secretFile, "--show-interactive-dev-session=false",
   ], { env, detached: true, stdio: ["ignore", "pipe", "pipe"] });
   let output = "";

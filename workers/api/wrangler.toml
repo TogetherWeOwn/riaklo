@@ -36,6 +36,7 @@ routes = []
 [env.production.vars]
 AUTH_ENABLED = "false"
 MAIL_OIDC_ENABLED = "false"
+ACCOUNT_CLOSURE_REQUESTS_ENABLED = "false"
 
 [[env.production.d1_databases]]
 binding = "ACCOUNTS_DB"
@@ -49,6 +50,9 @@ binding = "ACCOUNT_SHELL"
 service = "riaklo-core-web"
 entrypoint = "SessionPage"
 
+[env.production.triggers]
+crons = ["*/5 * * * *"]
+
 [env.test]
 name = "ts-riaklo-coreprodpipe-api"
 workers_dev = true
@@ -58,6 +62,7 @@ routes = []
 [env.test.vars]
 AUTH_ENABLED = "false"
 MAIL_OIDC_ENABLED = "false"
+ACCOUNT_CLOSURE_REQUESTS_ENABLED = "false"
 
 [[env.test.d1_databases]]
 binding = "ACCOUNTS_DB"
