@@ -12,6 +12,7 @@ use super::{
     SESSION_COOKIE,
 };
 
+const RECENT_SIGNIN: u64 = 10 * 60;
 const DOWNLOAD_WINDOW: u64 = 30 * 24 * 60 * 60;
 
 #[derive(Deserialize)]
@@ -168,6 +169,18 @@ impl Auth<'_> {
             return self.redirect("/signin");
         };
         let csrf = digest(&format!("account-closure:{hash}"));
+        let closing = self.closure_deadline(&session.sub).await?.is_some();
+        if !closing && now().saturating_sub(session.auth_time) >= RECENT_SIGNIN {
+            if submit {
+                return self.page_error("Sign in again before closing your account.", 403);
+            }
+            return self.page(
+                "Sign in again",
+                r#"<h1>Sign in again</h1>
+                <p>To protect your account, sign in again before closing it.</p>
+                <p><a href="/signin">Sign in</a></p>"#,
+            );
+        }
         if submit {
             let params = form(req).await?.unwrap_or_default();
             if params.get("confirm").map(String::as_str) != Some("close")
@@ -180,7 +193,7 @@ impl Auth<'_> {
             self.request_closure(&keys, &session.sub, &hash).await?;
             return self.redirect("/account/close");
         }
-        if self.closure_deadline(&session.sub).await?.is_some() {
+        if closing {
             return self.page(
                 "Account closing",
                 r#"<h1>Account closing</h1>
@@ -200,7 +213,8 @@ impl Auth<'_> {
     async fn closure_deadline(&self, sub: &str) -> Result<Option<u64>> {
         self.db
             .scalar(
-                "SELECT delete_after FROM account_closure_windows WHERE sub = ?",
+                "SELECT delete_after FROM account_closure_windows WHERE sub = ?1
+                 UNION ALL SELECT closed_at FROM account_closures WHERE sub = ?1",
                 &[sub.into()],
                 "delete_after",
             )

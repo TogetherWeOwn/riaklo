@@ -71,12 +71,15 @@ billing `account_id`, and `delete_after` in Unix seconds or `null`.
 Use it on each protected request, and clear the app session on HTTP 401.
 
 With `ACCOUNT_CLOSURE_REQUESTS_ENABLED=true` and the closure keys configured,
-a member can confirm permanent closure at `/account/close` on the issuer.
+a member can confirm permanent closure at `/account/close` on the issuer
+within ten minutes of signing in.
 Core keeps sign-in available for export for 30 days. Drive freezes changes
 when it learns the deadline. After the deadline, the issuer stops accepting
 the member's sign-in and the scheduled job revokes sessions and delivers a
-purge-ready event. Keep the auth cron and consumer keys in place while any
-closure is pending, including when new closure requests are paused.
+purge-ready event. Keep `AUTH_ENABLED=true`, the auth cron and consumer keys in
+place while any closure is pending, including when new closure requests are
+paused. The lifecycle publisher receives `409 download_window_active` while
+the member's export window is open.
 
 `GET /api/v1/account-closures` returns up to 100 deliveries scoped to the
 consumer key. Each has `id`, `account_id`, `delete_after`, and `phase`.

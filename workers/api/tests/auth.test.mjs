@@ -61,6 +61,17 @@ entrypoint = "SessionPage"
     "--persist-to", directory,
   ], { env });
   if (fixture) {
+    fixture.expireClosure = () => {
+      const sessionHash = createHash("sha256").update(randomBytes(32)).digest("base64url");
+      const sql = `UPDATE account_closure_windows SET delete_after = unixepoch() - 1 WHERE sub = '${fixture.sub}';
+        INSERT INTO auth_sessions VALUES ('${sessionHash}', '${fixture.sub}', unixepoch(), unixepoch() + 3600);
+        SELECT COUNT(*) AS issued FROM auth_sessions WHERE token_hash = '${sessionHash}';`;
+      const result = JSON.parse(execFileSync(wrangler, [
+        "d1", "execute", "ACCOUNTS_DB", "--local", "--config", workerConfig,
+        "--persist-to", directory, "--command", sql, "--json",
+      ], { env, encoding: "utf8" }));
+      assert.equal(result.at(-1).results[0].issued, 0, "Expired closure should prevent a new session");
+    };
     const seed = join(directory, "fixture.sql");
     await writeFile(seed, fixture.sql, { mode: 0o600 });
     execFileSync(wrangler, [
@@ -74,7 +85,7 @@ entrypoint = "SessionPage"
     "--local-protocol", "https",
     "--ip", "127.0.0.1", "--port", String(port), "--persist-to", directory,
     "--var", `AUTH_ISSUER:${issuer}`, "--var", `OIDC_CLIENTS:${JSON.stringify(clients)}`,
-    ...(fixture ? ["--var", "ACCOUNT_CLOSURE_REQUESTS_ENABLED:true"] : []),
+    ...(fixture ? ["--var", "ACCOUNT_CLOSURE_REQUESTS_ENABLED:true", "--test-scheduled"] : []),
     "--env-file", secretFile, "--show-interactive-dev-session=false",
   ], { env, detached: true, stdio: ["ignore", "pipe", "pipe"] });
   let output = "";

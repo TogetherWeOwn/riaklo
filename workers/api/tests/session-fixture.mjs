@@ -177,6 +177,21 @@ export async function assertSessions(request, issuer, fixture, page) {
   }
   assert.equal((await list(stranger)).sessions.length, 1);
 
+  if (fixture.expireClosure) {
+    fixture.expireClosure();
+    status(await request.get(issuer + "/__scheduled"), 200);
+    const [purge] = await deliveries();
+    assert.equal(purge.phase, "purge");
+    assert.equal(purge.id, delivery.id);
+    assert.equal(purge.account_id, delivery.account_id);
+    assert.ok(purge.delete_after <= Math.floor(Date.now() / 1000));
+    status(await request.get(issuer + "/__scheduled"), 200);
+    assert.deepEqual(await deliveries(), [purge]);
+    status(await post(appClosures + "/ack", { phase: "purge", id: purge.id }, driveHeaders), 204);
+    assert.deepEqual(await deliveries(), []);
+    status(await post("/api/account-closures/ack", { id: purge.id }, auth(keys.consumers[otherClient])), 204);
+  }
+
   const closurePath = "/api/account-closures";
   const publish = (key = keys.publisher) => post(closurePath, { sub: otherSub }, auth(key));
   const pending = async (id) => {
