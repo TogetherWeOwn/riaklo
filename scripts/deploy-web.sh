@@ -45,5 +45,5 @@ python3 scripts/smoke-web.py "$WEB_URL"
 
 if [[ "$target" == test ]]; then
   printf 'Test-site smoke passed for %s at %s\n' "$WEB_URL" "$GIT_SHA" | tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}"
-  npx --no-install wrangler delete --env test --name "$worker_name" --force
+  npx --no-install wrangler delete "$worker_name" --env test --force
 fi
