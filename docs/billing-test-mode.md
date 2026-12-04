@@ -1,6 +1,6 @@
 # Billing test mode
 
-`POST /billing/checkout` accepts an account API bearer token and `{"plan":"drive"}`. The other plan keys are `docs`, `sheets`, `mail`, and `bundle`. The server derives the account from the CORE-AUTH issuer and subject. The configured catalog selects available plans and sets the USD monthly price. The response provides a Stripe-hosted checkout URL. A second request for the same pending plan reuses that session. An overlapping subscription must end before the account can buy a replacement.
+`POST /billing/checkout` accepts an account API bearer token and `{"plan":"drive"}`. The other plan keys are `docs`, `sheets`, `mail`, and `bundle`. The server derives the account from the CORE-AUTH issuer and subject. The configured catalog selects available plans and sets the USD monthly price. Checkout disables Stripe Adaptive Pricing to preserve that price and currency. The response provides a Stripe-hosted checkout URL. A second request for the same pending plan reuses that session. An overlapping subscription must end before the account can buy a replacement.
 
 `GET /billing/entitlements` accepts the same bearer token. It returns the opaque billing account ID, active apps, and the account-wide included storage bytes. The browser's return from Checkout does not establish access. A signed `checkout.session.completed` event must match the stored test session and paid amount. The entitlement endpoint checks the resulting subscription status with Stripe.
 

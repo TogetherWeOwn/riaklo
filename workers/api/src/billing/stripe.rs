@@ -87,6 +87,7 @@ impl Stripe {
     pub async fn start(&self, issuer: &str, checkout: &Checkout) -> Result<Session> {
         let form = Serializer::new(String::new())
             .append_pair("mode", "subscription")
+            .append_pair("adaptive_pricing[enabled]", "false")
             .append_pair("client_reference_id", &checkout.id)
             .append_pair("expires_at", &checkout.expires_at.to_string())
             .append_pair("success_url", &format!("{issuer}/?billing=success"))
