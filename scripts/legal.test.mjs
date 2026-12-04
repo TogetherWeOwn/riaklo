@@ -2,13 +2,22 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { acceptTerms, versionOfTerms } from '../src/lib/server/legal/acceptance.ts';
-import { renderLegal } from '../src/lib/server/legal/render.ts';
+import { isLegalPreview, renderLegal } from '../src/lib/server/legal/render.ts';
 
 const directory = new URL('../src/lib/server/legal/', import.meta.url);
 const read = (file) => readFileSync(new URL(file, directory), 'utf8');
 const config = { ...JSON.parse(read('preview.json')), APP_NAME: 'Example & Co' };
 const privacy = read('privacy.md');
 const terms = read('terms.md');
+
+test('hosted drafts require the preview binding and a workers.dev hostname', () => {
+  const worker = new URL('https://test.example.workers.dev');
+  assert.equal(isLegalPreview(worker, 'true'), true);
+  assert.equal(isLegalPreview(worker, 'false'), false);
+  assert.equal(isLegalPreview(worker, undefined), false);
+  assert.equal(isLegalPreview(new URL('https://account.example.com'), 'true'), false);
+  assert.equal(isLegalPreview(new URL('http://127.0.0.1'), undefined), true);
+});
 
 test('both drafts render with configured text, semantic headings and a valid privacy policy link', () => {
   const html = renderLegal(privacy, config);

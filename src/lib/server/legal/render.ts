@@ -4,6 +4,12 @@ const placeholders = /\{[^{}\n]*\}|%7b[^%\n]*%7d|\[\[|\]\]/gi;
 const email = /^[^@\s]+@[^@\s.]+(?:\.[^@\s.]+)+$/;
 const days = /^(0|[1-9]\d*)$/;
 
+export function isLegalPreview(url: URL, binding: string | undefined) {
+  if (binding === 'false') return false;
+  return ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname) ||
+    (binding === 'true' && url.hostname.endsWith('.workers.dev'));
+}
+
 const fields = {
   APP_NAME: Boolean,
   LEGAL_EFFECTIVE_DATE: (value: string) => {
