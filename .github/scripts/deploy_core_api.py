@@ -118,16 +118,18 @@ def deploy_test(config, sha):
     status, _ = cloudflare("GET", f"{script}/settings", statuses=(200, 404))
     if status != 404:
         raise RuntimeError("The test Worker name is already in use")
-    _, created = cloudflare("POST", "d1/database", {"name": database["database_name"]}, statuses=(200, 201))
-    database_id = str(uuid.UUID(created["uuid"]))
+    database_id = None
     try:
+        _, created = cloudflare("POST", "d1/database", {"name": database["database_name"]}, statuses=(200, 201))
+        database_id = str(uuid.UUID(created["uuid"]))
         deploy(config, database_id)
         smoke(f"https://{name}.{subdomain}.workers.dev", sha)
     finally:
-        try:
-            cloudflare("DELETE", script, statuses=(200, 204, 404))
-        finally:
-            cloudflare("DELETE", f"d1/database/{database_id}", statuses=(200, 204, 404))
+        if database_id is not None:
+            try:
+                cloudflare("DELETE", script, statuses=(200, 204, 404))
+            finally:
+                cloudflare("DELETE", f"d1/database/{database_id}", statuses=(200, 204, 404))
     print(f"Removed the test Worker and its D1 database ({site[1]}).", flush=True)
 
 

@@ -1,7 +1,7 @@
-name = "riaklo-core-api"
+name = "riaklo-core-api-local"
 main = "build/index.js"
 compatibility_date = "2026-11-01"
-workers_dev = true
+workers_dev = false
 preview_urls = false
 routes = []
 compatibility_flags = ["enable_ctx_exports"]
