@@ -149,10 +149,11 @@ pub async fn record_verified_email(
 }
 
 fn rpc_error(_: worker::Error) -> JsValue {
-    let request_id = crate::request_id().unwrap_or_default();
-    JsValue::from_str(&format!(
-        "Account service unavailable. Request ID {request_id}"
-    ))
+    let message = match crate::request_id() {
+        Ok(request_id) => format!("Account service unavailable. Request ID {request_id}"),
+        Err(_) => "Account service unavailable. Request ID unavailable.".to_owned(),
+    };
+    JsValue::from_str(&message)
 }
 
 impl Auth<'_> {

@@ -38,9 +38,11 @@ CREATE TABLE mail_logout_events (
 CREATE INDEX mail_logout_due ON mail_logout_events(next_attempt_at);
 
 CREATE TRIGGER enqueue_mail_logout BEFORE DELETE ON auth_sessions
+WHEN OLD.expires_at > unixepoch()
 BEGIN
     INSERT INTO mail_logout_events (sid, sub, next_attempt_at, discard_at)
     SELECT d.id, OLD.sub, unixepoch(), unixepoch() + 86400
     FROM mail_sessions m JOIN session_details d USING (session_hash)
-    WHERE m.session_hash = OLD.token_hash;
+    WHERE m.session_hash = OLD.token_hash
+    ON CONFLICT(sid) DO NOTHING;
 END;

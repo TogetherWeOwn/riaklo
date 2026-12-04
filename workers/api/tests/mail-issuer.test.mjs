@@ -235,6 +235,19 @@ test("K7-shaped client signs in, observes a verified email update and is invalid
   assert.equal(await (await rp(`/cached?sid=${secondSid}`)).json(), null);
   assert.equal(retried.sid, secondSid);
   assert.equal(retried.jti, failed, "logout retries preserve the event identity");
+
+  if (env.retry) {
+    const expiring = token();
+    const hash = digest(expiring);
+    await sql(`INSERT INTO auth_sessions VALUES ('${hash}', '${subject}', ${start}, ${start + 7200});`);
+    const third = await exchange(await core(`/authorize?${authorization()}`, { headers: cookie("session", expiring) }));
+    const thirdSid = claimsOf(third.id_token).sid;
+    await sql(`UPDATE auth_sessions SET expires_at = 0 WHERE token_hash = '${hash}';`);
+    await env.retry();
+    assert.equal(await (await rp(`/check?sid=${thirdSid}&sub=${subject}`)).json(), null);
+    assert.equal(await (await rp(`/receipt?sid=${thirdSid}`)).json(), null,
+      "natural expiry leaves capacity for explicit revocations");
+  }
 });
 
 test("Mail registration and private session checks require the flag", { timeout: 90_000, skip: Boolean(process.env.MAIL_TEST_ISSUER) }, async (t) => {

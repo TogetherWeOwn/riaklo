@@ -136,8 +136,9 @@ pub(super) async fn prune(env: Env) -> Result<()> {
         db.prune().await?;
         if mail::enabled(&env) {
             let settings = Settings::load(&env)?;
-            // Bound scheduled work while making progress through overdue batches.
-            for _ in 0..4 {
+            // Each batch has its own delivery timeout. Stop claiming work after 20 seconds.
+            let deadline = now() + 20;
+            while now() < deadline {
                 if !mail::deliver(&settings.issuer, &settings.signing, &db, true).await? {
                     break;
                 }
