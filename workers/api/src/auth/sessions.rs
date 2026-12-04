@@ -96,7 +96,7 @@ impl Auth<'_> {
             };
             revoked == hash
         };
-        self.deliver_mail_logout().await;
+        self.schedule_mail_logout();
         let mut response = if page {
             self.redirect(if signed_out { "/signin" } else { PAGE })?
         } else {

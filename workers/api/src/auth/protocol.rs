@@ -173,6 +173,7 @@ pub(super) struct LogoutHint {
     pub aud: String,
 }
 
+#[derive(Clone)]
 pub(super) struct Signing {
     key: SigningKey,
     jwk: Value,

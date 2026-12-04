@@ -49,9 +49,12 @@ export class MailSessionFixture extends DurableObject {
 
   async logout(claims) {
     return this.ctx.storage.transaction(async (state) => {
-      if (await state.get("paused")) return 503;
       const profile = await state.get("profile");
       if (profile && profile.sub !== claims.sub) return 400;
+      if (await state.get("paused")) {
+        await state.put("failed", claims.jti);
+        return 503;
+      }
       await state.delete("profile");
       await state.put("logout", claims);
       return 204;
@@ -60,6 +63,10 @@ export class MailSessionFixture extends DurableObject {
 
   async receipt() {
     return (await this.ctx.storage.get("logout")) ?? null;
+  }
+
+  async failed() {
+    return (await this.ctx.storage.get("failed")) ?? null;
   }
 }
 
@@ -99,6 +106,8 @@ async function handle(request, env) {
       return Response.json(await session(sid).read());
     case "/receipt":
       return Response.json(await session(sid).receipt());
+    case "/failed":
+      return Response.json(await session(sid).failed());
     case "/pause":
       await session(sid).pause(searchParams.get("paused") === "true");
       return new Response(null, { status: 204 });

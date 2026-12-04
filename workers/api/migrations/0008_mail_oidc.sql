@@ -30,6 +30,7 @@ LEFT JOIN account_profile_versions v ON v.sub = s.sub;
 CREATE TABLE mail_logout_events (
     sid TEXT PRIMARY KEY NOT NULL,
     sub TEXT NOT NULL,
+    attempts INTEGER NOT NULL DEFAULT 0,
     next_attempt_at INTEGER NOT NULL,
     discard_at INTEGER NOT NULL
 ) STRICT;
@@ -39,7 +40,7 @@ CREATE INDEX mail_logout_due ON mail_logout_events(next_attempt_at);
 CREATE TRIGGER enqueue_mail_logout BEFORE DELETE ON auth_sessions
 BEGIN
     INSERT INTO mail_logout_events (sid, sub, next_attempt_at, discard_at)
-    SELECT d.id, OLD.sub, unixepoch(), MAX(OLD.expires_at, unixepoch()) + 3600
+    SELECT d.id, OLD.sub, unixepoch(), unixepoch() + 86400
     FROM mail_sessions m JOIN session_details d USING (session_hash)
     WHERE m.session_hash = OLD.token_hash;
 END;

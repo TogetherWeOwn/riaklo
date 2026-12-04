@@ -4,6 +4,7 @@ import { createHash, generateKeyPairSync, randomBytes } from "node:crypto";
 import { readFile, readdir } from "node:fs/promises";
 import { resolve } from "node:path";
 import { test } from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
 import { createTestHarness, unstable_splitSqlQuery } from "wrangler";
 
 const token = () => randomBytes(32).toString("base64url");
@@ -82,7 +83,17 @@ const setCookie = (response, key) => response.headers.getSetCookie().find((value
   value.startsWith(`__Host-${key}=`)).split(";", 1)[0].split("=")[1];
 const claimsOf = (jwt) => JSON.parse(Buffer.from(jwt.split(".")[1], "base64url"));
 
-test("K7-shaped client signs in, observes a verified email update and is invalidated on revoke", { timeout: 120_000 }, async (t) => {
+async function waitForReceipt(read, message, timeout = 10_000) {
+  const until = Date.now() + timeout;
+  do {
+    const receipt = await read();
+    if (receipt) return receipt;
+    await delay(timeout > 10_000 ? 1000 : 100);
+  } while (Date.now() < until);
+  assert.fail(message);
+}
+
+test("K7-shaped client signs in, observes a verified email update and is invalidated on revoke", { timeout: 240_000 }, async (t) => {
   const env = process.env.MAIL_TEST_ISSUER ? hosted() : await local(t);
   const { issuer, client, sql, testKey } = env;
   const core = (path, init) => env.issuerFetch(issuer + path, { redirect: "manual", ...init });
@@ -166,10 +177,12 @@ test("K7-shaped client signs in, observes a verified email update and is invalid
   assert.equal((await core(`/checkMailSession?sid=${sid}`)).status, 404);
 
   // The fixture uses a separate account lifecycle capability after synthetic verification.
-  const update = async (email, key = env.updaterKey) => (await rp("/update", {
-    method: "POST", body: JSON.stringify({ key, sub: subject, email, version: 1 }),
+  const update = async (email, key = env.updaterKey, version = 1) => (await rp("/update", {
+    method: "POST", body: JSON.stringify({ key, sub: subject, email, version }),
   })).json();
   assert.equal(await update(nextEmail, testKey), false);
+  assert.equal(await update(nextEmail, env.updaterKey, 2 ** 32 + 1), false);
+  assert.equal(await update(nextEmail, env.updaterKey, 1.5), false);
   assert.equal(await update("taken@example.test"), false);
   assert.equal(await update(nextEmail), true);
   assert.equal(await update(nextEmail), true, "a retry keeps the original email version");
@@ -194,11 +207,11 @@ test("K7-shaped client signs in, observes a verified email update and is invalid
   const { csrf_token } = await (await core("/api/sessions", { headers: cookie("session", admin) })).json();
   const revoke = await post("/api/sessions/revoke", { csrf_token, session_id: sid }, cookie("session", admin));
   assert.equal(revoke.status, 204);
+  const event = await waitForReceipt(receipt, "Core did not deliver the revoke before any RP recheck");
   assert.equal(await cached(), null, "logout cleared the RP cache without a session recheck");
   assert.equal(await check(), null);
   assert.equal((await userinfo()).status, 401);
   assert.equal((await open()).status, 401);
-  const event = await receipt();
   assert.deepEqual([event.iss, event.aud, event.sub, event.sid], [issuer, "mail", subject, sid]);
   assert.equal((await core(`/logout?id_token_hint=${first.id_token}`)).status, 200);
 
@@ -206,17 +219,22 @@ test("K7-shaped client signs in, observes a verified email update and is invalid
   const secondSid = claimsOf(second.id_token).sid;
   assert.notEqual(secondSid, sid);
   assert.equal((await rp("/open", { method: "POST", body: second.id_token })).status, 204);
-  if (env.retry) await rp(`/pause?sid=${secondSid}&paused=true`);
+  assert.equal((await rp(`/pause?sid=${secondSid}&paused=true`)).status, 204);
   assert.equal((await post("/logout", {}, cookie("session", admin))).status, 200);
+  const failed = await waitForReceipt(async () => (await rp(`/failed?sid=${secondSid}`)).json(),
+    "The paused receiver did not observe the first delivery attempt");
   assert.equal(await (await rp(`/check?sid=${secondSid}&sub=${subject}`)).json(), null);
+  assert.ok(await (await rp(`/cached?sid=${secondSid}`)).json(), "unavailable reader kept its cache");
+  assert.equal((await rp(`/pause?sid=${secondSid}&paused=false`)).status, 204);
   if (env.retry) {
-    assert.ok(await (await rp(`/cached?sid=${secondSid}`)).json(), "unavailable reader kept its cache");
-    await rp(`/pause?sid=${secondSid}&paused=false`);
     await sql(`UPDATE mail_logout_events SET next_attempt_at = 0 WHERE sid = '${secondSid}';`);
     await env.retry();
   }
+  const retried = await waitForReceipt(async () => (await rp(`/receipt?sid=${secondSid}`)).json(),
+    "The scheduled run did not retry the logout", env.retry ? 10_000 : 150_000);
   assert.equal(await (await rp(`/cached?sid=${secondSid}`)).json(), null);
-  assert.equal((await (await rp(`/receipt?sid=${secondSid}`)).json()).sid, secondSid);
+  assert.equal(retried.sid, secondSid);
+  assert.equal(retried.jti, failed, "logout retries preserve the event identity");
 });
 
 test("Mail registration and private session checks require the flag", { timeout: 90_000, skip: Boolean(process.env.MAIL_TEST_ISSUER) }, async (t) => {

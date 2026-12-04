@@ -25,16 +25,17 @@ def write_json(path, body):
     path.write_text(json.dumps(body))
 
 
-def wait_for_issuer(issuer):
+def wait_for_issuer(issuer, *, mail_enabled):
     for _ in range(12):
         try:
             with urllib.request.urlopen(issuer + "/.well-known/openid-configuration", timeout=5) as response:
-                if json.load(response).get("backchannel_logout_session_supported") is True:
+                enabled = json.load(response).get("backchannel_logout_session_supported") is True
+                if enabled == mail_enabled:
                     return
         except (OSError, ValueError):
             pass
         time.sleep(2)
-    raise RuntimeError("The Mail discovery document did not become available")
+    raise RuntimeError("The issuer did not advertise the expected Mail flag state")
 
 
 def main():
@@ -111,12 +112,13 @@ def main():
             # Create the issuer first because the receiver binds back to it for session checks.
             core_deploy = (WRANGLER, "deploy", "--no-bundle", "--config", core_config, "--secrets-file", core_secrets)
             run(*core_deploy)
+            wait_for_issuer(issuer, mail_enabled=False)
             run(WRANGLER, "deploy", "--config", mail_config, "--secrets-file", mail_secrets)
             core["vars"]["MAIL_OIDC_ENABLED"] = "true"
             core["services"] = [{"binding": "MAIL_LOGOUT", "service": mail_name}]
             write_json(core_config, core)
             run(*core_deploy)
-            wait_for_issuer(issuer)
+            wait_for_issuer(issuer, mail_enabled=True)
             run("node", "--test", "tests/mail-issuer.test.mjs", env=os.environ | {
                 "MAIL_TEST_ISSUER": issuer, "MAIL_TEST_CLIENT": client, "MAIL_TEST_SHA": sha,
                 "MAIL_TEST_CONFIG": str(core_config), "MAIL_TEST_KEY": test_key,

@@ -4,11 +4,11 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use worker::{
     js_sys::{futures::JsFuture, Promise, JSON},
-    wasm_bindgen::{prelude::wasm_bindgen, JsValue},
+    wasm_bindgen::{prelude::wasm_bindgen, JsCast, JsValue},
     Env, Result,
 };
 
-use super::protocol::{digest, token_shape};
+use super::protocol::{digest, token_shape, Signing};
 use super::sessions::valid_session_id;
 use super::store::{epoch, Store};
 use super::{email, now, Auth, Settings};
@@ -103,10 +103,15 @@ pub async fn record_verified_email(
     key: String,
     sub: String,
     address: String,
-    expected_version: u32,
+    expected_version: f64,
 ) -> std::result::Result<bool, JsValue> {
     let env = worker_env();
-    if !enabled(&env) || !token_shape(&sub) || !token_shape(&key) || expected_version == 0 {
+    if !enabled(&env)
+        || !token_shape(&sub)
+        || !token_shape(&key)
+        || !(1.0..=f64::from(u32::MAX)).contains(&expected_version)
+        || expected_version.fract() != 0.0
+    {
         return Ok(false);
     }
     let Ok(updater_key) = env.secret("ACCOUNT_EMAIL_UPDATER_KEY") else {
@@ -119,7 +124,7 @@ pub async fn record_verified_email(
         return Ok(false);
     };
     async {
-        let version = u64::from(expected_version);
+        let version = expected_version as u64;
         let updated = Store(env.d1("ACCOUNTS_DB")?)
             .scalar::<String>(
                 "WITH profile AS MATERIALIZED (
@@ -163,10 +168,25 @@ impl Auth<'_> {
             .await
     }
 
-    pub(super) async fn deliver_mail_logout(&self) {
+    pub(super) fn schedule_mail_logout(&self) {
         if self.settings.client(CLIENT_ID).is_some() {
-            // The revocation is already committed. The outbox survives an unavailable receiver.
-            let _ = deliver(self.env, &self.settings, &self.db).await;
+            let Ok(database) = self.env.d1("ACCOUNTS_DB") else {
+                return;
+            };
+            let db = Store(database);
+            let issuer = self.settings.issuer.clone();
+            let signing = self.settings.signing.clone();
+            let ctx: &JsValue = self.ctx.as_ref().as_ref();
+            let ctx = ctx.clone();
+            let request_id = self.request_id.to_owned();
+            // The revocation is committed. A slow receiver cannot delay the response.
+            self.ctx.wait_until(async move {
+                if deliver(&issuer, &signing, &db, false).await.is_err() {
+                    if let Ok(log) = crate::log_request_id(ctx.unchecked_ref(), &request_id, true) {
+                        let _ = JsFuture::from(log).await;
+                    }
+                }
+            });
         }
     }
 }
@@ -177,29 +197,43 @@ struct LogoutEvent {
     sub: String,
 }
 
-pub(super) async fn deliver(env: &Env, settings: &Settings, db: &Store) -> Result<()> {
+pub(super) async fn deliver(
+    issuer: &str,
+    signing: &Signing,
+    db: &Store,
+    retries: bool,
+) -> Result<bool> {
+    const BATCH_SIZE: u64 = 16;
     let time = now();
     // Claim a bounded batch atomically. An interrupted attempt becomes eligible again.
     let events = db
         .statement(
-            "UPDATE mail_logout_events SET next_attempt_at = ? WHERE sid IN (
+            "UPDATE mail_logout_events
+         SET next_attempt_at = ? + MIN(3600, 60 * (1 << MIN(attempts, 6))), attempts = attempts + 1
+         WHERE sid IN (
            SELECT sid FROM mail_logout_events WHERE next_attempt_at <= ? AND discard_at > ?
-           ORDER BY next_attempt_at, sid LIMIT 16
+             AND (? OR attempts = 0)
+           ORDER BY next_attempt_at, sid LIMIT ?
          ) RETURNING sid, sub",
-            &[epoch(time + 60), epoch(time), epoch(time)],
+            &[
+                epoch(time),
+                epoch(time),
+                epoch(time),
+                epoch(u64::from(retries)),
+                epoch(BATCH_SIZE),
+            ],
         )?
         .all()
         .await?
         .results::<LogoutEvent>()?;
-    // Check the binding before invoking the JavaScript adapter.
-    env.service("MAIL_LOGOUT")?;
+    let full = events.len() as u64 == BATCH_SIZE;
     stream::iter(events)
         .map(Ok::<_, worker::Error>)
         .try_for_each_concurrent(4, |event| async move {
-            let token = settings.signing.jwt(
+            let token = signing.jwt(
                 "logout+jwt",
                 &json!({
-                    "iss": settings.issuer, "sub": event.sub, "aud": CLIENT_ID, "sid": event.sid,
+                    "iss": issuer, "sub": event.sub, "aud": CLIENT_ID, "sid": event.sid,
                     "iat": time, "exp": time + 60, "jti": digest(&format!("logout:{}", event.sid)),
                     "events": { LOGOUT_EVENT: {} },
                 }),
@@ -221,5 +255,6 @@ pub(super) async fn deliver(env: &Env, settings: &Settings, db: &Store) -> Resul
             }
             Ok(())
         })
-        .await
+        .await?;
+    Ok(full)
 }

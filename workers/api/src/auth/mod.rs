@@ -11,7 +11,7 @@ use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use futures_util::StreamExt;
 use serde_json::json;
 use url::Url;
-use worker::{Env, Error, Method, Request, Response, Result};
+use worker::{Context, Env, Error, Method, Request, Response, Result};
 
 use protocol::{digest, token_shape, Client, Params, Signing};
 use store::{Store, SESSION_TTL};
@@ -86,12 +86,18 @@ impl Settings {
 
 struct Auth<'a> {
     env: &'a Env,
+    ctx: &'a Context,
     settings: Settings,
     db: Store,
     request_id: &'a str,
 }
 
-pub(super) async fn serve(req: Request, env: &Env, request_id: &str) -> Result<Response> {
+pub(super) async fn serve(
+    req: Request,
+    env: &Env,
+    ctx: &Context,
+    request_id: &str,
+) -> Result<Response> {
     let path = req.path();
     if !env
         .var("AUTH_ENABLED")
@@ -103,6 +109,7 @@ pub(super) async fn serve(req: Request, env: &Env, request_id: &str) -> Result<R
     let result = async {
         let auth = Auth {
             env,
+            ctx,
             settings: Settings::load(env)?,
             db: Store(env.d1("ACCOUNTS_DB")?),
             request_id,
@@ -129,7 +136,12 @@ pub(super) async fn prune(env: Env) -> Result<()> {
         db.prune().await?;
         if mail::enabled(&env) {
             let settings = Settings::load(&env)?;
-            mail::deliver(&env, &settings, &db).await?;
+            // Bound scheduled work while making progress through overdue batches.
+            for _ in 0..4 {
+                if !mail::deliver(&settings.issuer, &settings.signing, &db, true).await? {
+                    break;
+                }
+            }
         }
     }
     Ok(())
@@ -244,7 +256,7 @@ impl Auth<'_> {
         else {
             return self.api_error("expired_signin", 400);
         };
-        self.deliver_mail_logout().await;
+        self.schedule_mail_logout();
         let mut response = Response::from_json(&json!({ "next": "/" }))?;
         set_cookie(&mut response, SESSION_COOKIE, &token, SESSION_TTL)?;
         Ok(response)

@@ -18,7 +18,7 @@ The account service advances `email_version` when the address changes. Mail rece
 
 The account Worker posts a form-encoded `logout_token` to `https://mail-logout.invalid/oidc/backchannel-logout` through the private `MAIL_LOGOUT` binding. The hostname is an internal request URL. The JWT uses ES256, `typ: logout+jwt`, `iss`, `aud: mail`, `sub`, `sid`, `iat`, `exp`, `jti`, and the `http://schemas.openid.net/event/backchannel-logout` event. Verify the signature, claims and event before purging the matching Mail session cache and closing its live-update sockets. Acknowledge successful and duplicate deliveries with a 2xx response. Deduplicate by `(iss, jti)` and make session purge idempotent by `(iss, sid)`.
 
-Core writes the logout event in the same D1 transaction as session deletion. It attempts delivery on the revocation request and retries pending events on its scheduled Worker trigger. The private recheck sees the committed revocation even when the receiver is unavailable. Keep the 60-second cache bound and use `expires_at` to enforce session expiry independently of event delivery.
+Core writes the logout event in the same D1 transaction as session deletion. It schedules an immediate delivery attempt after committing revocation. An unavailable receiver cannot hold up the response. Enable a one-minute scheduled Worker trigger wherever the Mail flag is enabled so the issuer retries pending events. The test runner provisions that trigger. Retries back off and expire after 24 hours. The private recheck sees the committed revocation even when the receiver is unavailable. Keep the 60-second cache bound and use `expires_at` to enforce session expiry independently of event delivery.
 
 ## Synthetic proof
 
