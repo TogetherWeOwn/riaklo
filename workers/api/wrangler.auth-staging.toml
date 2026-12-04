@@ -1,8 +1,9 @@
-name = "riaklo-core-auth-staging"
+name = "ts-riaklo-coreauth-api"
 main = "build/worker/shim.mjs"
 compatibility_date = "2026-11-01"
 workers_dev = true
 preview_urls = false
+routes = []
 
 [observability]
 enabled = true
@@ -39,12 +40,14 @@ required = ["OIDC_SIGNING_KEY"]
 
 [[d1_databases]]
 binding = "ACCOUNTS_DB"
-database_name = "riaklo-auth-staging"
+database_name = "ts-riaklo-coreauth-db"
 database_id = "00000000-0000-0000-0000-000000000000"
 migrations_dir = "migrations"
 
 [[send_email]]
 name = "AUTH_EMAIL"
+allowed_destination_addresses = ["fixture@example.test"]
+allowed_sender_addresses = ["signin@example.test"]
 
 [[ratelimits]]
 name = "AUTH_RATE"

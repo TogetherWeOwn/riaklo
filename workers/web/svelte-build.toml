@@ -1,0 +1,7 @@
+# The adapter writes its generated entry here. Root Wrangler config deploys
+# the outer web Worker, which imports this entry.
+main = "../../.svelte-kit/cloudflare/_worker.js"
+
+[assets]
+directory = "../../.svelte-kit/cloudflare"
+binding = "ASSETS"

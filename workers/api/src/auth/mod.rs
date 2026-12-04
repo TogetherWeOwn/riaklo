@@ -139,7 +139,7 @@ impl Auth<'_> {
         }
         if matches!(
             path,
-            "/authorize" | "/token" | "/signin/email" | "/signin/confirm"
+            "/authorize" | "/token" | "/signin" | "/signin/email" | "/signin/confirm"
         ) || path.starts_with("/passkeys/")
         {
             let ip = req

@@ -4,12 +4,15 @@
 
 > Ground truth for measuring, optimizing or changing infra in this repo. Read this before any climb, cost/perf work or deploy change. Each fact cites the file and line on `main` it comes from; `t3-prodfacts` (server, hourly + before every climb/codepass) fails when a cited snippet no longer matches. If you change a cited config, update the fact in the same PR.
 
-- **Hosting/runtime:** one Rust Cloudflare Worker (workers-rs, wasm32) built with worker-build. [`workers/api/wrangler.toml:2`] `main = "build/worker/shim.mjs"` [`workers/api/wrangler.toml:16`] `command = "worker-build --release"`
-- **No containers, no SQL database yet:** pure Workers only. [`workers/api/wrangler.toml`] !`containers` [`workers/api/wrangler.toml`] !`d1_databases`
+- **Hosting/runtime:** a Rust Cloudflare API Worker (workers-rs, wasm32) built with worker-build and a SvelteKit Cloudflare web Worker. [`wrangler.toml:2`] `main = "workers/web/index.js"` [`workers/api/wrangler.toml:2`] `main = "build/worker/shim.mjs"` [`workers/api/wrangler.toml:16`] `command = "worker-build --release"`
+- **Production API data bindings:** pure Workers with no containers or SQL database. [`workers/api/wrangler.toml`] !`containers` [`workers/api/wrangler.toml`] !`d1_databases`
 - **Branding:** the product name lives only in the APP_NAME var. [`workers/api/wrangler.toml:12`] `APP_NAME = "Riaklo"`
-- **Environments:** a single workers.dev deployment for now; preview URLs off; no custom domain. [`workers/api/wrangler.toml:4`] `workers_dev = true` [`workers/api/wrangler.toml:5`] `preview_urls = false`
+- **API environment:** one workers.dev deployment configuration with preview URLs off and no custom domain. [`workers/api/wrangler.toml:4`] `workers_dev = true` [`workers/api/wrangler.toml:5`] `preview_urls = false`
 - **Observability:** Workers Logs on at full sampling. [`workers/api/wrangler.toml:8`] `enabled = true`
-- **Deploy path:** CI runs fmt, clippy, tests and the wasm32 build on PRs and main pushes; no deploy job yet. [`.github/workflows/ci.yml:6`] `branches: [main]`
+- **Web environments:** staging uses workers.dev and production uses a custom domain through the release gate. [`wrangler.toml:20`] `[env.staging]` [`wrangler.toml:25`] `[env.production]`
+- **Web test sites:** stateless per-PR or per-row Workers live on workers.dev, with an hourly sweeper. [`wrangler.toml:30`] `[env.test]` [`.github/workflows/test-site-sweep.yml:9`] `- cron: "17 * * * *"`
+- **Account test sites:** the isolated workers.dev configuration binds the site’s D1 database. [`workers/api/wrangler.auth-staging.toml:4`] `workers_dev = true` [`workers/api/wrangler.auth-staging.toml:42`] `binding = "ACCOUNTS_DB"`
+- **Deploy path:** CI checks Rust and web on PRs and main pushes, then deploys and smoke-tests the web build on main. The production web job is manually dispatched through the release gate. [`.github/workflows/ci.yml:6`] `branches: [main]`
 
 ## What this project is
 The Riaklo shared core: Kofra S3 client, accounts and auth, billing (bundles, à la carte plans, pay-as-you-go storage) and the account API every Riaklo app uses. Owner approved the Riaklo suite 2026-11-29: Rust + SvelteKit on a shared core, per-app repos, bundles plus à la carte plans and pay-as-you-go storage, all on Kofra S3. Operator: TWO Gaming LLC. Rows: `/home/ubuntu/t3-handoff/progress/riaklo.queue.md`.
@@ -23,7 +26,7 @@ The Riaklo shared core: Kofra S3 client, accounts and auth, billing (bundles, à
 - **Storage:** member files live on Kofra S3 through the shared core's S3 client; no other object store for member data.
 - **Never commit secrets** (API keys, tokens, Stripe keys). They live in Worker secrets only.
 - **No README.md.**
-- **Shared core contract:** apps (riaklo-drive and later ones) use this repo only as a versioned Rust dependency (git tag) or over its HTTP API; never copy core code into an app repo.
+- **Shared core contract:** apps (riaklo-drive and later ones) use this repo as a versioned Rust dependency (git tag), a pinned Git dependency for the web shell, or over its HTTP API; never copy core code into an app repo.
 
 ## Engineering discipline
 - Follow `/home/ubuntu/t3-handoff/T3-WORKING-MODEL.md` for task execution, reviews and the release gate.
