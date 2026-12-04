@@ -8,18 +8,27 @@ on:
     inputs:
       staging_run:
         description: Successful main CI run ID for the exact release commit
-        required: true
         type: string
       release_record:
         description: T3 thread link recording §2 step 8 evidence and release approval
-        required: true
+        type: string
+      lane:
+        description: Test site key (pr<N> or a lowercase, hyphen-free row slug)
+        type: string
+      test_run:
+        description: Successful same-repository PR CI run ID to test
+        type: string
+      test_beacon:
+        description: Public Web Analytics site token registered for this workers.dev test host
         type: string
 
 permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name == 'workflow_dispatch' && 'production' || github.ref }}
+  group: >-
+    ${{ github.event_name == 'workflow_dispatch' && (inputs.lane != '' && format('deploy-ts-{0}', inputs.lane) || 'deploy-web-production')
+    || format('{0}-{1}', github.workflow, github.ref) }}
   cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' }}
 
 jobs:
@@ -51,19 +60,22 @@ jobs:
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
           node-version: '24'
           cache: npm
       - run: npm ci --no-audit --no-fund
+      - name: Test the test-site sweeper
+        run: PYTHONPATH=.github/scripts python3 -B -m unittest discover -s .github/scripts/tests -p 'test_test_site_sweep.py'
       - run: npm run check
       - run: npm run build
       - name: Smoke-test the Worker locally
         env:
           APP_NAME: Shell test
           CF_WEB_ANALYTICS_TOKEN: '00000000000000000000000000000000'
-          GIT_SHA: ${{ github.sha }}
+          GIT_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
           npm run worker:dev -- --ip 127.0.0.1 --port 8787 --env staging \
             --var "APP_NAME:$APP_NAME" --var "GIT_SHA:$GIT_SHA" --var "CF_WEB_ANALYTICS_TOKEN:$CF_WEB_ANALYTICS_TOKEN" \
@@ -81,6 +93,19 @@ jobs:
           path: web-worker.tar.gz
           if-no-files-found: error
           retention-days: 14
+      - name: Bundle the PR test-site Worker
+        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+        run: npm run worker:deploy -- --dry-run --env test --outdir .svelte-kit/test-worker
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+        with:
+          name: web-test-site
+          path: |
+            .svelte-kit/test-worker/
+            .svelte-kit/cloudflare/
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 7
 
   staging:
     name: Deploy web staging
@@ -112,9 +137,70 @@ jobs:
           WRANGLER_SEND_METRICS: 'false'
         run: bash scripts/deploy-web.sh staging
 
+  test_site:
+    name: Deploy and verify a web test site
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.lane != ''
+    runs-on: ubuntu-latest
+    environment:
+      name: staging
+      deployment: false
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
+    steps:
+      - name: Verify the test site inputs and PR artifact
+        id: candidate
+        env:
+          GH_TOKEN: ${{ github.token }}
+          LANE: ${{ inputs.lane }}
+          TEST_RUN: ${{ inputs.test_run }}
+          TEST_BEACON: ${{ inputs.test_beacon }}
+          STAGING_RUN: ${{ inputs.staging_run }}
+          RELEASE_RECORD: ${{ inputs.release_record }}
+        run: |
+          [[ "$LANE" =~ ^[a-z0-9]{1,32}$ && "$TEST_RUN" =~ ^[0-9]+$ && "$TEST_BEACON" =~ ^[0-9a-fA-F]{32}$ ]]
+          [[ -z "$STAGING_RUN" && -z "$RELEASE_RECORD" ]]
+          run="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$TEST_RUN")"
+          revision="$(jq -er --arg repo "$GITHUB_REPOSITORY" '
+            select(.path == ".github/workflows/ci.yml" and .event == "pull_request" and
+              .head_repository.full_name == $repo and .conclusion == "success") |
+            .head_sha | select(test("^[0-9a-f]{40}$"))' <<< "$run")"
+          pr="$(jq -er 'if (.pull_requests | length) == 1 then .pull_requests[0].number else empty end' <<< "$run")"
+          if [[ "$LANE" =~ ^pr[0-9]+$ ]]; then
+            [[ "$LANE" == "pr$pr" ]]
+          fi
+          gh api "repos/$GITHUB_REPOSITORY/pulls/$pr" |
+            jq -e --arg sha "$revision" '.state == "open" and .head.sha == $sha and .base.ref == "main"'
+          printf 'revision=%s\n' "$revision" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: '24'
+          cache: npm
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: web-test-site
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.test_run }}
+          path: ${{ runner.temp }}/test-site
+      - run: npm ci --no-audit --no-fund
+      - name: Deploy, smoke-test, and delete the test site
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          CF_WEB_ANALYTICS_TOKEN: ${{ inputs.test_beacon }}
+          GIT_SHA: ${{ steps.candidate.outputs.revision }}
+          LANE: ${{ inputs.lane }}
+          WEB_URL: ${{ vars.WEB_URL }}
+          WRANGLER_SEND_METRICS: 'false'
+        run: bash scripts/deploy-web.sh test "$LANE" "$RUNNER_TEMP/test-site"
+
   production:
     name: Deploy web production
-    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.lane == ''
     runs-on: ubuntu-latest
     environment:
       name: production
@@ -128,7 +214,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           STAGING_RUN: ${{ inputs.staging_run }}
           RELEASE_RECORD: ${{ inputs.release_record }}
+          TEST_RUN: ${{ inputs.test_run }}
+          TEST_BEACON: ${{ inputs.test_beacon }}
         run: |
+          [[ -z "$TEST_RUN" && -z "$TEST_BEACON" ]]
           [[ "$STAGING_RUN" =~ ^[0-9]+$ ]]
           [[ "$RELEASE_RECORD" =~ ^(mcp:[0-9a-f-]{36}|https://[^[:space:]]+)$ ]]
           gh api "repos/$GITHUB_REPOSITORY/actions/runs/$STAGING_RUN" |

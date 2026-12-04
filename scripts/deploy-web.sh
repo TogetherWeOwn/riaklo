@@ -10,21 +10,40 @@ target="${1:?missing deployment environment}"
   exit 1
 }
 
-domain_args=()
+deploy_args=()
 case "$target" in
   staging)
     [[ "$WEB_URL" =~ ^https://[a-z0-9-]+\.[a-z0-9-]+\.workers\.dev$ ]]
     ;;
   production)
     [[ "$WEB_URL" =~ ^https://[a-z0-9-]+(\.[a-z0-9-]+)+$ && "$WEB_URL" != *.workers.dev ]]
-    domain_args=(--domain "${WEB_URL#https://}")
+    deploy_args=(--domain "${WEB_URL#https://}")
+    ;;
+  test)
+    lane="${2:?missing test-site lane}"
+    bundle="${3:?missing test-site artifact directory}"
+    [[ "$lane" =~ ^[a-z0-9]{1,32}$ ]]
+    [[ "$WEB_URL" =~ ^https://[a-z0-9-]+\.([a-z0-9-]+)\.workers\.dev$ ]]
+    workers_dev_subdomain="${BASH_REMATCH[1]}"
+    prefix="$(python3 -c 'import tomllib; print(tomllib.load(open("wrangler.toml", "rb"))["env"]["test"]["name"])')"
+    worker_name="$prefix-$lane-web"
+    WEB_URL="https://$worker_name.$workers_dev_subdomain.workers.dev"
+    [[ "${GIT_SHA:-}" =~ ^[0-9a-f]{40}$ ]]
+    deploy_args=("$bundle/test-worker/index.js" --no-bundle --assets "$bundle/cloudflare" --name "$worker_name")
     ;;
   *) exit 2 ;;
 esac
 
 APP_NAME="$(python3 -c 'import tomllib; print(tomllib.load(open("workers/api/wrangler.toml", "rb"))["vars"]["APP_NAME"])')"
-GIT_SHA="$(git rev-parse HEAD)"
+if [[ "$target" != test ]]; then
+  GIT_SHA="$(git rev-parse HEAD)"
+fi
 export APP_NAME GIT_SHA
-npm run worker:deploy -- --env "$target" "${domain_args[@]}" \
+npm run worker:deploy -- --env "$target" "${deploy_args[@]}" \
   --var "APP_NAME:$APP_NAME" --var "GIT_SHA:$GIT_SHA" --var "CF_WEB_ANALYTICS_TOKEN:$CF_WEB_ANALYTICS_TOKEN"
 python3 scripts/smoke-web.py "$WEB_URL"
+
+if [[ "$target" == test ]]; then
+  printf 'Test-site smoke passed for %s at %s\n' "$WEB_URL" "$GIT_SHA" | tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}"
+  npx --no-install wrangler delete --env test --name "$worker_name" --force
+fi
