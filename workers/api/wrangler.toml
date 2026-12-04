@@ -1,12 +1,22 @@
-name = "riaklo-core-api"
-main = "build/worker/shim.mjs"
+name = "riaklo-core-api-local"
+main = "build/index.js"
 compatibility_date = "2026-11-01"
-workers_dev = true
+workers_dev = false
 preview_urls = false
+routes = []
+compatibility_flags = ["enable_ctx_exports"]
 
 [observability]
 enabled = true
 head_sampling_rate = 1
+redact_query_string = true
+
+[observability.logs]
+enabled = true
+invocation_logs = false
+
+[observability.traces]
+enabled = true
 
 [vars]
 APP_NAME = "Riaklo"
@@ -14,3 +24,36 @@ GIT_SHA = "dev"
 
 [build]
 command = "worker-build --release"
+
+[env.production]
+name = "riaklo-core-api"
+workers_dev = false
+preview_urls = false
+routes = []
+# CORE-PROD slice 2 activates this Custom Domain after the release gate.
+# routes = [{ pattern = "account.riaklo.com", custom_domain = true }]
+
+[env.production.vars]
+AUTH_ENABLED = "false"
+
+[[env.production.d1_databases]]
+binding = "ACCOUNTS_DB"
+database_name = "riaklo-core-accounts"
+# The protected workflow substitutes the ID of this existing database.
+database_id = "00000000-0000-0000-0000-000000000000"
+migrations_dir = "migrations"
+
+[env.test]
+name = "ts-riaklo-coreprodpipe-api"
+workers_dev = true
+preview_urls = false
+routes = []
+
+[env.test.vars]
+AUTH_ENABLED = "false"
+
+[[env.test.d1_databases]]
+binding = "ACCOUNTS_DB"
+database_name = "ts-riaklo-coreprodpipe-db"
+database_id = "00000000-0000-0000-0000-000000000000"
+migrations_dir = "migrations"

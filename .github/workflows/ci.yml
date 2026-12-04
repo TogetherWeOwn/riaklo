@@ -271,3 +271,19 @@ jobs:
       - name: Exercise sign-in on the local Worker
         working-directory: workers/api
         run: npm run test:auth
+      - name: Check both deploy configurations
+        env:
+          WRANGLER_SEND_METRICS: 'false'
+        run: |
+          python3 -B .github/scripts/deploy_core_api.py test --dry-run
+          python3 -B .github/scripts/deploy_core_api.py production --dry-run
+      - name: Archive the deployable API build
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        run: tar -czf core-api-worker.tar.gz workers/api/build/index.js workers/api/build/index_bg.wasm
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        with:
+          name: core-api-worker
+          path: core-api-worker.tar.gz
+          if-no-files-found: error
+          retention-days: 14
