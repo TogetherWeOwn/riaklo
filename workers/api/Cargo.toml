@@ -1,0 +1,12 @@
+[package]
+name = "suite-api-worker"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+suite-core = { path = "../../crates/core" }
+worker = "0.9"

@@ -1,0 +1,16 @@
+name = "riaklo-core-api"
+main = "build/worker/shim.mjs"
+compatibility_date = "2026-11-01"
+workers_dev = true
+preview_urls = false
+
+[observability]
+enabled = true
+head_sampling_rate = 1
+
+[vars]
+APP_NAME = "Riaklo"
+GIT_SHA = "dev"
+
+[build]
+command = "worker-build --release"
