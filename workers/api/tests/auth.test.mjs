@@ -9,7 +9,7 @@ import { once } from "node:events";
 import { test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { chromium, request as createRequest } from "playwright";
-import { assertSessions, sessionFixture } from "./session-fixture.mjs";
+import { assertSessions, sessionFixture, sessionPageChecks } from "./session-fixture.mjs";
 
 const wrangler = "./node_modules/.bin/wrangler";
 const config = "wrangler.auth-staging.toml";
@@ -39,14 +39,22 @@ async function startWorker(t, clients, fixture) {
   };
   t.after(() => rm(directory, { recursive: true, force: true }));
   let workerConfig = config;
+  const shellConfig = resolve("../../wrangler.toml");
   if (fixture) {
     workerConfig = join(directory, "wrangler.toml");
     const source = await readFile(config, "utf8");
+    const shell = await readFile(shellConfig, "utf8");
+    const shellName = shell.match(/^name = "([^"]+)"$/m)[1];
     await writeFile(workerConfig, source
       .replace(/^main = .*$/m, `main = ${JSON.stringify(resolve("build/index.js"))}`)
       .replace(/^command = .*$/m, `$&\ncwd = ${JSON.stringify(resolve("."))}`)
       .replace(/^migrations_dir = .*$/m, `migrations_dir = ${JSON.stringify(resolve("migrations"))}`)
-      .replace('["OIDC_SIGNING_KEY"]', '["OIDC_SIGNING_KEY", "ACCOUNT_CLOSURE_KEYS"]'));
+      .replace('["OIDC_SIGNING_KEY"]', '["OIDC_SIGNING_KEY", "ACCOUNT_CLOSURE_KEYS"]') + `
+[[services]]
+binding = "ACCOUNT_SHELL"
+service = "${shellName}"
+entrypoint = "SessionPage"
+`);
   }
   execFileSync(wrangler, [
     "d1", "migrations", "apply", "ACCOUNTS_DB", "--local", "--config", workerConfig,
@@ -61,7 +69,9 @@ async function startWorker(t, clients, fixture) {
     ], { env });
   }
   const processGroup = spawn(wrangler, [
-    "dev", "--local", "--config", workerConfig, "--local-protocol", "https",
+    "dev", "--local", "--config", workerConfig,
+    ...(fixture ? ["--config", shellConfig] : []),
+    "--local-protocol", "https",
     "--ip", "127.0.0.1", "--port", String(port), "--persist-to", directory,
     "--var", `AUTH_ISSUER:${issuer}`, "--var", `OIDC_CLIENTS:${JSON.stringify(clients)}`,
     "--env-file", secretFile, "--show-interactive-dev-session=false",
@@ -260,6 +270,8 @@ test("manage sessions, rotate or revoke app grants, and deliver closure events",
   const fixture = sessionFixture();
   const issuer = await startWorker(t, fixture.clients, fixture);
   const request = await createRequest.newContext({ ignoreHTTPSErrors: true });
+  const browser = await chromium.launch();
   t.after(() => request.dispose());
-  await assertSessions(request, issuer, fixture);
+  t.after(() => browser.close());
+  await assertSessions(request, issuer, fixture, sessionPageChecks(browser, issuer, true));
 });

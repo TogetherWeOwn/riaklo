@@ -33,7 +33,7 @@ export function sessionFixture() {
   return { sub, otherSub, cookies, keys, time, sql, clients };
 }
 
-export async function assertSessions(request, issuer, fixture, verifyPage) {
+export async function assertSessions(request, issuer, fixture, page) {
   const { cookies, keys, sub, otherSub, time } = fixture;
   const [current, revoked, remaining, stranger, expired] = cookies;
   const cookie = (value) => ({ Cookie: `__Host-session=${value}` });
@@ -110,8 +110,7 @@ export async function assertSessions(request, issuer, fixture, verifyPage) {
   assert.deepEqual(await (await userinfo(rotated.access_token)).json(), { sub });
   const outstanding = await authorize(revoked);
 
-  if (verifyPage) await verifyPage(current, target.device);
-  else status(await post("/api/sessions/revoke", { session_id: target.id, csrf_token }, withSession), 204);
+  await page.revoke(current, target.device);
 
   await error(await get("/api/sessions", revoked), 401, "session_required");
   await error(await exchange(outstanding), 400, "invalid_grant");
@@ -129,9 +128,7 @@ export async function assertSessions(request, issuer, fixture, verifyPage) {
   status(active, 200);
   const otherDevice = await active.json();
   const thisDevice = await (await exchange(await authorize(current))).json();
-  const all = await post("/api/sessions/revoke-all", { csrf_token }, withSession);
-  status(all, 204);
-  assert.match(all.headers()["set-cookie"], /__Host-session=;.*Max-Age=0/);
+  await page.revokeAll();
   for (const [session, tok] of [[current, thisDevice], [remaining, otherDevice]]) {
     await error(await get("/api/sessions", session), 401, "session_required");
     await error(await refresh(tok.refresh_token), 400, "invalid_grant");
@@ -167,4 +164,49 @@ export async function assertSessions(request, issuer, fixture, verifyPage) {
   assert.deepEqual(await pending(otherClient), [event]);
   status(await ack(event.id, otherClient), 204);
   assert.deepEqual(await pending(otherClient), []);
+}
+
+export function sessionPageChecks(browser, issuer, ignoreHTTPSErrors = false) {
+  let context;
+  let page;
+  return {
+    async revoke(current, target) {
+      context = await browser.newContext({ ignoreHTTPSErrors, javaScriptEnabled: false });
+      await context.addCookies([{
+        name: "__Host-session", value: current, url: issuer,
+        secure: true, httpOnly: true, sameSite: "Lax",
+      }]);
+      page = await context.newPage();
+      await page.route("https://static.cloudflareinsights.com/**", (route) => route.abort());
+      const account = await page.goto(issuer);
+      assert.equal(account.status(), 200);
+      await page.getByRole("link", { name: "Manage sessions" }).click();
+      await page.getByRole("heading", { name: "Active sessions" }).waitFor();
+      assert.equal(page.url(), issuer + "/account/sessions");
+      assert.equal(await page.locator("[data-cf-beacon]").count(), 1);
+      assert.ok(await page.locator("style").count());
+      assert.equal(await page.locator("time[datetime]").count(), 6);
+      await page.getByRole("button", { name: "Sign out this session " + target }).click();
+      await page.getByRole("heading", { name: "Active sessions" }).waitFor();
+      assert.equal(await page.getByRole("heading", { name: target }).count(), 0);
+
+      const invalid = await context.request.post(issuer + "/account/sessions/revoke", {
+        headers: { Origin: issuer }, form: { session_id: "invalid" },
+      });
+      assert.equal(invalid.status(), 403);
+      const ref = invalid.headers()["x-request-id"];
+      assert.ok(ref);
+      assert.ok((await invalid.text()).includes("Request ID " + ref));
+    },
+    async revokeAll() {
+      const [response] = await Promise.all([
+        page.waitForResponse((response) => response.url() === issuer + "/account/sessions/revoke-all"),
+        page.getByRole("button", { name: "Sign out everywhere" }).click(),
+      ]);
+      assert.equal(response.status(), 303);
+      assert.match(await response.headerValue("set-cookie"), /__Host-session=;.*Max-Age=0/);
+      await page.waitForURL(issuer + "/signin");
+      await context.close();
+    },
+  };
 }

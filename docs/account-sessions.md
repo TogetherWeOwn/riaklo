@@ -5,9 +5,9 @@ Bind `ACCOUNT_SHELL` to the core web Worker with the named entry point
 `SessionPage`. The binding receives display data only. Browser requests and
 form submissions stay on the issuer, where the host-only cookie is validated.
 
-On the issuer's Wrangler environment, add a service binding named
-`ACCOUNT_SHELL`, target the matching core web Worker, and set
-`entrypoint = "SessionPage"`. Deploy the web build before the issuer build.
+The production Wrangler environment binds the production web Worker. Deploy
+the web build before the issuer build. On isolated test sites, point the same
+binding at that site's web Worker.
 
 ## Session API
 
@@ -51,11 +51,14 @@ random 32-byte base64url key for each. Send the relevant key in the
 - The app uses `(issuer, sub)` to scope its purge and the event `id` to
   make it retryable. After committing the purge, it sends URL-encoded `id`
   to `POST /api/account-closures/ack`. HTTP 204 is safe to retry. Keep each
-  consumer registered until its pending events are processed.
+  consumer registered until its pending events are processed. Register consumers
+  before publishing so they receive future closures.
 
 The hook delivers purge-ready events over the core HTTP API. The calling
-lifecycle service owns closure approval and the download window. Each consumer
-owns deletion of its own data. Keep publishing and live member data behind
+lifecycle service owns closure approval, the download window, and erasure of
+the core account record. Each consumer owns deletion of its own data. The core
+keeps the closure marker to block new sessions and make publishing idempotent.
+Keep publishing and live member data behind
 the production release gate and the Privacy & Legal Officer's check.
 
 API errors include a request reference in the `X-Request-ID` header and

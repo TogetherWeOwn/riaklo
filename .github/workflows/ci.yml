@@ -258,7 +258,9 @@ jobs:
         with:
           node-version: "24"
           cache: npm
-          cache-dependency-path: workers/api/package-lock.json
+          cache-dependency-path: |
+            package-lock.json
+            workers/api/package-lock.json
       - name: Install Worker tools
         run: |
           rustup toolchain install stable --profile minimal --target wasm32-unknown-unknown
@@ -268,7 +270,11 @@ jobs:
         run: |
           npm ci --ignore-scripts
           npx playwright install --with-deps chromium
-      - name: Exercise sign-in on the local Worker
+      - name: Build the account shell
+        run: |
+          npm ci --no-audit --no-fund
+          npm run build
+      - name: Exercise sign-in and sessions on the local Workers
         working-directory: workers/api
         run: npm run test:auth
       - name: Check both deploy configurations
