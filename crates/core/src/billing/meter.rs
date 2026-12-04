@@ -138,17 +138,32 @@ impl StorageMeter {
 
     /// Integrate retained bytes over the period, carrying the last balance to its end.
     pub fn quote(&self, terms: StorageTerms) -> Result<StorageUsage, BillingError> {
-        let mut cursor = self.period.start;
+        self.quote_from(terms, self.period.start)
+    }
+
+    /// Project usage from the member's opt-in onward at the monthly rate.
+    /// Earlier snapshots establish the opening balance for the opt-in window.
+    pub fn quote_from(
+        &self,
+        terms: StorageTerms,
+        starts_at: u64,
+    ) -> Result<StorageUsage, BillingError> {
+        if !(self.period.start..self.period.end).contains(&starts_at) {
+            return Err(BillingError::EventOutsidePeriod);
+        }
+        let mut cursor = starts_at;
         let mut bytes = self.opening_bytes;
         let mut stored = 0;
         for (&(at, _), &next_bytes) in &self.balances {
-            stored += byte_seconds(bytes, at - cursor);
-            cursor = at;
+            if at >= cursor {
+                stored += byte_seconds(bytes, at - cursor);
+                cursor = at;
+            }
             bytes = next_bytes;
         }
         stored += byte_seconds(bytes, self.period.end - cursor);
 
-        let duration = self.period.duration_seconds();
+        let duration = self.period.end - starts_at;
         let overage = stored.saturating_sub(byte_seconds(terms.included_bytes, duration));
         let billable = overage.min(byte_seconds(terms.extra_bytes, duration));
         let gb_month = self.period.gb_month_byte_seconds();

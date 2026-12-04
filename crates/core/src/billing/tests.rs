@@ -231,3 +231,38 @@ fn invalid_period_and_unrepresentable_amounts_are_rejected() {
     let meter = StorageMeter::new(AccountId::new("synthetic"), period(31), u64::MAX);
     assert_eq!(meter.quote(terms), Err(BillingError::Overflow));
 }
+
+#[test]
+fn metering_after_consent_prorates_the_month_and_ignores_prior_overage() {
+    let catalog =
+        Catalog::from_json(include_str!("../../tests/fixtures/billing-test-mode.json")).unwrap();
+    let start = 1_767_225_600;
+    let duration = 30 * 86_400;
+    let period = BillingPeriod::new(start, start + duration).unwrap();
+    let consent = start + duration / 2;
+    let allowance = 100 * BYTES_PER_GB;
+    let entitlements = Entitlements {
+        included_storage_bytes: allowance,
+        ..Entitlements::default()
+    };
+    let terms = catalog.storage_terms(&entitlements, Some(4)).unwrap();
+    let mut meter = StorageMeter::new(AccountId::new("account"), period, allowance * 2);
+    meter
+        .record(StorageEvent {
+            id: "balance-before-consent".into(),
+            at: consent - 1,
+            sequence: 0,
+            total_bytes: allowance + 8 * BYTES_PER_GB,
+        })
+        .unwrap();
+    let usage = meter.quote_from(terms, consent).unwrap();
+    assert_eq!(
+        usage.overage_byte_seconds,
+        4 * period.gb_month_byte_seconds()
+    );
+    assert_eq!(usage.charge_cents, 5);
+    assert_eq!(
+        meter.quote_from(terms, period.end()),
+        Err(BillingError::EventOutsidePeriod)
+    );
+}

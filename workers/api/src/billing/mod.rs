@@ -1,4 +1,5 @@
 mod entitlements;
+mod metering;
 mod store;
 mod stripe;
 
@@ -155,11 +156,23 @@ impl Billing<'_> {
         if req.method() == Method::Post && path == "/billing/webhook" {
             return self.webhook(&mut req).await;
         }
-        if !matches!(
-            (req.method(), path.as_str()),
-            (Method::Post, "/billing/checkout")
-                | (Method::Get, "/billing/entitlements" | ENTITLEMENTS_V1)
-        ) {
+        let storage_route = metering::Route::match_request(req.method(), &path);
+        if storage_route.is_some() && !self.metering_enabled() {
+            return self.error("not_found", 404);
+        }
+        if storage_route == Some(metering::Route::Snapshot) {
+            return self.publish_storage_snapshot(&mut req).await;
+        }
+        if storage_route.is_none()
+            && !matches!(
+                (req.method(), path.as_str()),
+                (Method::Post, "/billing/checkout")
+                    | (
+                        Method::Get,
+                        "/billing/entitlements" | ENTITLEMENTS_V1 | "/billing/v1/offers"
+                    )
+            )
+        {
             return self.error("not_found", 404);
         }
         let Some(sub) = auth::bearer_subject(&req, self.env).await? else {
@@ -180,6 +193,22 @@ impl Billing<'_> {
             return self.error("rate_limited", 429);
         }
         let catalog = self.catalog()?;
+        if path == "/billing/v1/offers" {
+            let offers: Vec<_> = Plan::ALL
+                .into_iter()
+                .filter_map(|plan| {
+                    plan.entitlements(&catalog).map(|offer| {
+                        json!({
+                            "plan": plan,
+                            "apps": offer.apps,
+                            "included_storage_bytes": offer.included_storage_bytes,
+                            "monthly_cents": offer.monthly_cents,
+                        })
+                    })
+                })
+                .collect();
+            return Response::from_json(&json!({"currency": "usd", "offers": offers}));
+        }
         if path == "/billing/checkout" {
             let Some(input) = auth::read_body(&mut req, "application/json", 1024)
                 .await?
@@ -192,6 +221,11 @@ impl Billing<'_> {
 
         let rows = self.account_entitlements(&sub, &catalog).await?;
         let view = entitlements::View::from_rows(&account, &catalog, &rows)?;
+        if let Some(route) = storage_route {
+            return self
+                .storage(route, &mut req, &sub, &catalog, &rows, &view)
+                .await;
+        }
         if path == ENTITLEMENTS_V1 {
             return Response::from_json(&view);
         }
