@@ -1,18 +1,20 @@
+mod entitlements;
 mod store;
 mod stripe;
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 use suite_core::billing::{AccountId, App, Catalog, Entitlements, Subscriptions};
 use worker::{Env, Error, Method, Request, Response, Result};
 
 use crate::auth;
 use store::{Checkout, Store};
-use stripe::{Event, Session, Stripe, SubscriptionStatus};
+use stripe::{Event, Session, Stripe};
 
 const CHECKOUT_TTL: u64 = 3600;
+const ENTITLEMENTS_V1: &str = "/billing/v1/entitlements";
 
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, Eq, Ord, PartialEq, PartialOrd)]
 #[serde(rename_all = "snake_case")]
 enum Plan {
     Drive,
@@ -155,7 +157,8 @@ impl Billing<'_> {
         }
         if !matches!(
             (req.method(), path.as_str()),
-            (Method::Post, "/billing/checkout") | (Method::Get, "/billing/entitlements")
+            (Method::Post, "/billing/checkout")
+                | (Method::Get, "/billing/entitlements" | ENTITLEMENTS_V1)
         ) {
             return self.error("not_found", 404);
         }
@@ -176,7 +179,7 @@ impl Billing<'_> {
         {
             return self.error("rate_limited", 429);
         }
-        let catalog = Catalog::from_json(&self.env.var("BILLING_CATALOG")?.to_string())?;
+        let catalog = self.catalog()?;
         if path == "/billing/checkout" {
             let Some(input) = auth::read_body(&mut req, "application/json", 1024)
                 .await?
@@ -187,32 +190,22 @@ impl Billing<'_> {
             return self.checkout(&sub, &catalog, input.plan).await;
         }
 
-        let (subscriptions, _) = self.account_billing(&sub).await?;
-        let entitlements = catalog.resolve(&subscriptions).map_err(|_| unavailable())?;
-        let terms = catalog
-            .storage_terms(&entitlements, None)
-            .map_err(|_| unavailable())?;
+        let rows = self.account_entitlements(&sub, &catalog).await?;
+        let view = entitlements::View::from_rows(&account, &catalog, &rows)?;
+        if path == ENTITLEMENTS_V1 {
+            return Response::from_json(&view);
+        }
         Response::from_json(&json!({
-            "account_id": account.as_str(),
-            "apps": entitlements.apps,
-            "included_storage_bytes": terms.storage_limit_bytes()
+            "account_id": view.account_id,
+            "apps": view.apps,
+            "included_storage_bytes": view.included_storage_bytes
         }))
     }
 
-    async fn account_billing(&self, sub: &str) -> Result<(Subscriptions, Option<Checkout>)> {
-        let mut subscriptions = Subscriptions::default();
-        let mut pending = None;
-        for checkout in self.db.checkouts(&self.issuer, sub).await? {
-            match &checkout.stripe_subscription {
-                Some(id) => match self.stripe.subscription_status(id).await? {
-                    SubscriptionStatus::Active => checkout.plan.add_to(&mut subscriptions),
-                    SubscriptionStatus::Terminal => self.db.close(&checkout).await?,
-                    SubscriptionStatus::Inactive => {}
-                },
-                None => pending = Some(checkout),
-            }
-        }
-        Ok((subscriptions, pending))
+    fn catalog(&self) -> Result<Catalog> {
+        Ok(Catalog::from_json(
+            &self.env.var("BILLING_CATALOG")?.to_string(),
+        )?)
     }
 
     async fn checkout(&self, sub: &str, catalog: &Catalog, plan: Plan) -> Result<Response> {
@@ -223,7 +216,12 @@ impl Billing<'_> {
         if !(50..=99_999_999).contains(&cents) {
             return Err(unavailable());
         }
-        let (_, pending) = self.account_billing(sub).await?;
+        let pending = self
+            .account_entitlements(sub, catalog)
+            .await?
+            .into_iter()
+            .map(|row| row.checkout)
+            .find(|checkout| checkout.stripe_subscription.is_none());
         let expires_at = now() + CHECKOUT_TTL;
         if let Some(pending) = pending {
             let session = match &pending.stripe_session {
@@ -298,6 +296,31 @@ impl Billing<'_> {
         if event.livemode {
             return self.error("test_mode_required", 400);
         }
+        if !stripe::stripe_id(&event.id, "evt_") {
+            return self.error("invalid_event", 400);
+        }
+        if matches!(
+            event.kind.as_str(),
+            "customer.subscription.created"
+                | "customer.subscription.updated"
+                | "customer.subscription.deleted"
+                | "customer.subscription.paused"
+                | "customer.subscription.resumed"
+        ) {
+            let object = event.data.object;
+            let Some(id) = object["id"]
+                .as_str()
+                .filter(|id| stripe::stripe_id(id, "sub_"))
+            else {
+                return self.error("invalid_subscription_event", 400);
+            };
+            if object["livemode"].as_bool() != Some(false) {
+                return self.error("test_mode_required", 400);
+            }
+            self.reconcile(id, Some(&event.id), &self.catalog()?)
+                .await?;
+            return Response::ok("received");
+        }
         if event.kind == "checkout.session.completed" {
             let object = event.data.object;
             if let Some(id) = object["client_reference_id"].as_str() {
@@ -321,6 +344,8 @@ impl Billing<'_> {
                             {
                                 return self.error("checkout_conflict", 409);
                             }
+                            self.reconcile(subscription, Some(&event.id), &self.catalog()?)
+                                .await?;
                             return Response::ok("received");
                         }
                     }
