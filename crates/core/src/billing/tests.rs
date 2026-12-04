@@ -1,0 +1,233 @@
+use super::*;
+use futures_executor::block_on;
+
+const DAY: u64 = 86_400;
+const GB: u64 = BYTES_PER_GB;
+const TEST_CONFIG: &str = include_str!("../../tests/fixtures/billing-test-mode.json");
+
+fn catalog() -> Catalog {
+    Catalog::from_json(TEST_CONFIG).unwrap()
+}
+
+fn period(days: u64) -> BillingPeriod {
+    BillingPeriod::new(DAY, (1 + days) * DAY).unwrap()
+}
+
+fn event(id: &str, at: u64, sequence: u64, gb: u64) -> StorageEvent {
+    StorageEvent {
+        id: id.into(),
+        at,
+        sequence,
+        total_bytes: gb * GB,
+    }
+}
+
+#[test]
+fn configured_offers_and_launch_access() {
+    let catalog = catalog();
+    let evaluation = catalog
+        .resolve(&Subscriptions {
+            drive_evaluation: true,
+            ..Subscriptions::default()
+        })
+        .unwrap();
+    assert_eq!(evaluation.apps, [App::Drive].into());
+    assert_eq!(evaluation.included_storage_bytes, 5 * GB);
+    assert_eq!(evaluation.monthly_cents, 0);
+
+    for (app, cents, gb) in [
+        (App::Drive, 600, 100),
+        (App::Docs, 500, 10),
+        (App::Sheets, 500, 10),
+        (App::Mail, 600, 25),
+    ] {
+        let offer = catalog.standalone_offer(app);
+        assert_eq!((offer.monthly_cents, offer.storage_gb), (cents, gb));
+    }
+    assert_eq!(
+        catalog.resolve(&Subscriptions {
+            standalone: [App::Docs].into(),
+            ..Subscriptions::default()
+        }),
+        Err(BillingError::AppUnavailable(App::Docs)),
+    );
+
+    let bundle = catalog
+        .resolve(&Subscriptions {
+            bundle: true,
+            ..Subscriptions::default()
+        })
+        .unwrap();
+    assert_eq!(bundle.apps, [App::Drive].into());
+    assert_eq!(bundle.included_storage_bytes, 250 * GB);
+    assert_eq!(bundle.monthly_cents, 1_200);
+}
+
+#[test]
+fn standalone_allowances_add_and_bundle_supersedes_overlapping_offers() {
+    let mut catalog = catalog();
+    catalog.launched_apps.extend([App::Docs, App::Mail]);
+    catalog.bundle.apps.remove(&App::Mail);
+    let mut subscriptions = Subscriptions {
+        drive_evaluation: true,
+        standalone: [App::Drive, App::Docs, App::Mail].into(),
+        bundle: false,
+    };
+
+    let standalone = catalog.resolve(&subscriptions).unwrap();
+    assert_eq!(standalone.apps, [App::Drive, App::Docs, App::Mail].into());
+    assert_eq!(standalone.included_storage_bytes, 135 * GB);
+    assert_eq!(standalone.monthly_cents, 1_700);
+
+    subscriptions.bundle = true;
+    subscriptions.standalone.remove(&App::Docs);
+    let bundle = catalog.resolve(&subscriptions).unwrap();
+    assert_eq!(bundle.apps, [App::Drive, App::Docs, App::Mail].into());
+    assert_eq!(bundle.included_storage_bytes, 275 * GB);
+    assert_eq!(bundle.monthly_cents, 1_800);
+}
+
+#[test]
+fn meter_integrates_out_of_order_balances_and_applies_one_shared_allowance() {
+    let catalog = catalog();
+    let evaluation = catalog
+        .resolve(&Subscriptions {
+            drive_evaluation: true,
+            ..Subscriptions::default()
+        })
+        .unwrap();
+    let terms = catalog.storage_terms(&evaluation, Some(10)).unwrap();
+    let month = period(30);
+    let mut meter = StorageMeter::new(AccountId::new("synthetic"), month, 2 * GB);
+    meter.record(event("delete", 21 * DAY, 0, 7)).unwrap();
+    meter.record(event("upload", 11 * DAY, 0, 9)).unwrap();
+
+    let usage = meter.quote(terms).unwrap();
+    assert_eq!(usage.stored_byte_seconds, 180 * u128::from(GB * DAY));
+    assert_eq!(usage.overage_byte_seconds, month.gb_month_byte_seconds());
+    assert_eq!(usage.charge_cents, 3); // USD 0.025 rounds half up.
+}
+
+#[test]
+fn opt_in_cap_and_configured_rate_apply_for_a_short_month() {
+    let mut catalog = catalog();
+    catalog.payg_microusd_per_gb_month = 32_000;
+    let entitlements = Entitlements {
+        included_storage_bytes: 5 * GB,
+        ..Entitlements::default()
+    };
+    let month = period(28);
+    let meter = StorageMeter::new(AccountId::new("synthetic"), month, 9 * GB);
+
+    let disabled = catalog.storage_terms(&entitlements, None).unwrap();
+    assert_eq!(disabled.storage_limit_bytes(), 5 * GB);
+    let usage = meter.quote(disabled).unwrap();
+    assert_eq!(
+        usage.overage_byte_seconds,
+        4 * month.gb_month_byte_seconds()
+    );
+    assert_eq!(usage.charge_cents, 0);
+
+    let capped = catalog.storage_terms(&entitlements, Some(2)).unwrap();
+    assert_eq!(capped.storage_limit_bytes(), 7 * GB);
+    assert_eq!(meter.quote(capped).unwrap().charge_cents, 6);
+}
+
+#[test]
+fn meter_rounds_once_after_aggregating_and_zeroes_usage_below_allowance() {
+    let catalog = catalog();
+    let entitlements = Entitlements {
+        included_storage_bytes: GB,
+        ..Entitlements::default()
+    };
+    let terms = catalog.storage_terms(&entitlements, Some(5)).unwrap();
+    let month = period(30);
+    let mut meter = StorageMeter::new(AccountId::new("synthetic"), month, 0);
+    assert_eq!(meter.quote(terms).unwrap().overage_byte_seconds, 0);
+
+    meter.record(event("open", month.start(), 0, 2)).unwrap();
+    meter.record(event("same-balance", 16 * DAY, 0, 2)).unwrap();
+    assert_eq!(meter.quote(terms).unwrap().charge_cents, 3);
+}
+
+#[test]
+fn duplicate_events_and_position_conflicts_preserve_usage() {
+    let month = period(31);
+    let terms = catalog()
+        .storage_terms(&Entitlements::default(), Some(10))
+        .unwrap();
+    let mut meter = StorageMeter::new(AccountId::new("synthetic"), month, 0);
+    assert_eq!(meter.record(event("later", DAY, 2, 4)), Ok(true));
+    assert_eq!(meter.record(event("earlier", DAY, 1, 3)), Ok(true));
+    let usage = meter.quote(terms).unwrap();
+    assert_eq!(usage.stored_byte_seconds, 4 * month.gb_month_byte_seconds());
+
+    assert_eq!(meter.record(event("later", DAY, 2, 4)), Ok(false));
+    assert_eq!(
+        meter.record(event("later", DAY, 2, 9)),
+        Err(BillingError::ConflictingEventId)
+    );
+    assert_eq!(
+        meter.record(event("earlier", DAY + 1, 1, 3)),
+        Err(BillingError::ConflictingEventId)
+    );
+    assert_eq!(
+        meter.record(event("conflict", DAY, 2, 7)),
+        Err(BillingError::ConflictingEventPosition)
+    );
+    assert_eq!(
+        meter.record(event("next-period", month.end(), 0, 5)),
+        Err(BillingError::EventOutsidePeriod)
+    );
+    assert_eq!(meter.quote(terms).unwrap(), usage);
+}
+
+#[test]
+fn fake_charge_submission_is_idempotent_per_account_and_period() {
+    let mut sink = FakeStorageChargeSink::default();
+    let month = period(30);
+    let terms = catalog()
+        .storage_terms(&Entitlements::default(), Some(10))
+        .unwrap();
+    let meter = StorageMeter::new(AccountId::new("synthetic"), month, GB);
+    let cents = meter.quote(terms).unwrap().charge_cents;
+    let account = meter.account_id();
+    assert_eq!(meter.period(), month);
+    let next = BillingPeriod::new(month.end(), month.end() + 31 * DAY).unwrap();
+    assert_eq!(block_on(sink.submit(account, month, cents)), Ok(()));
+    assert_eq!(block_on(sink.submit(account, month, cents)), Ok(()));
+    assert_eq!(
+        block_on(sink.submit(account, month, cents + 1)),
+        Err(BillingError::ConflictingCharge)
+    );
+    assert_eq!(
+        block_on(sink.submit(&AccountId::new("other-synthetic"), month, cents + 1)),
+        Ok(())
+    );
+    assert_eq!(block_on(sink.submit(account, next, cents + 1)), Ok(()));
+    assert_eq!(sink.charges.len(), 3);
+}
+
+#[test]
+fn invalid_period_and_unrepresentable_amounts_are_rejected() {
+    assert_eq!(
+        BillingPeriod::new(DAY, DAY),
+        Err(BillingError::InvalidPeriod)
+    );
+    assert_eq!(
+        BillingPeriod::new(DAY, 33 * DAY),
+        Err(BillingError::InvalidPeriod)
+    );
+    let mut catalog = catalog();
+    assert!(matches!(
+        catalog.storage_terms(&Entitlements::default(), Some(u64::MAX)),
+        Err(BillingError::Overflow)
+    ));
+
+    catalog.payg_microusd_per_gb_month = u64::MAX;
+    let terms = catalog
+        .storage_terms(&Entitlements::default(), Some(u64::MAX / GB))
+        .unwrap();
+    let meter = StorageMeter::new(AccountId::new("synthetic"), period(31), u64::MAX);
+    assert_eq!(meter.quote(terms), Err(BillingError::Overflow));
+}

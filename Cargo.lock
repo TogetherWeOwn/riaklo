@@ -809,6 +809,11 @@ dependencies = [
 [[package]]
 name = "suite-core"
 version = "0.1.0"
+dependencies = [
+ "futures-executor",
+ "serde",
+ "serde_json",
+]
 
 [[package]]
 name = "syn"
