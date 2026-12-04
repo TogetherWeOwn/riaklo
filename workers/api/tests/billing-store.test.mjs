@@ -110,3 +110,27 @@ test("the signed delivery audit counts retries and keeps the first arrival order
     assert.equal(all.all().length, 0);
     db.close();
 });
+
+test("the entitlement lookup skips abandoned checkouts and retains canceled subscriptions", () => {
+    const db = billingDatabase();
+    const issuer = "https://issuer.example.test";
+    const lookup = sql("../src/billing/sql/account_entitlements.sql");
+    db.exec(`
+        INSERT INTO accounts VALUES ('other', 'other@example.test', 0);
+        INSERT INTO billing_checkouts (
+            id, issuer, sub, plan, monthly_cents, expires_at, state, stripe_session, stripe_subscription,
+            entitlement_revision, export_apps
+        ) VALUES
+            ('abandoned', 'https://issuer.example.test', 'subject', 'drive', 100, 0, 'closed', 'cs_test_abandoned', NULL, 0, 0),
+            ('canceled', 'https://issuer.example.test', 'subject', 'drive', 100, 0, 'closed', 'cs_test_canceled', 'sub_canceled', 2, 1),
+            ('paid', 'https://issuer.example.test', 'subject', 'drive', 100, 0, 'paid', 'cs_test_paid', 'sub_paid', 1, 1),
+            ('other-issuer', 'https://other.example.test', 'subject', 'drive', 100, 0, 'pending', NULL, NULL, 0, 0),
+            ('other-member', 'https://issuer.example.test', 'other', 'drive', 100, 0, 'pending', NULL, NULL, 0, 0);
+    `);
+    const plan = db.prepare(`EXPLAIN QUERY PLAN ${lookup}`).all(issuer, "subject");
+    assert.ok(plan.some(({ detail }) => detail.includes("billing_checkouts_entitlement_lookup")));
+    const rows = db.prepare(lookup).all(issuer, "subject");
+    assert.deepEqual(rows.map(({ id }) => id).sort(), ["canceled", "checkout", "paid"]);
+    assert.equal(rows.find(({ id }) => id === "canceled").export_apps, 1);
+    db.close();
+});
