@@ -43,7 +43,9 @@ export async function assertSessions(request, issuer, fixture, page) {
   const post = (path, form, headers = {}) => request.post(issuer + path, { form, headers });
   const status = (response, expected) => assert.equal(response.status(), expected);
   async function error(response, expected, code) {
-    status(response, expected);
+    if (response.status() !== expected) {
+      assert.equal(response.status(), expected, `${response.url()} returned ${(await response.text()).slice(0, 240)}`);
+    }
     const body = await response.json();
     assert.equal(body.error, code);
     assert.ok(body.request_id);

@@ -37,7 +37,7 @@ pub async fn write_request_id(request_id: String, server_error: bool) {
 #[event(fetch)]
 async fn fetch(req: Request, env: Env, ctx: Context) -> Result<Response> {
     let request_id = request_id()?;
-    let mut response = match serve(req, &env, &request_id).await {
+    let mut response = match serve(req, &env, &ctx, &request_id).await {
         Ok(response) => response,
         Err(_) => request_error("The service is temporarily unavailable.", 503, &request_id)?,
     };
@@ -62,7 +62,7 @@ async fn fetch(req: Request, env: Env, ctx: Context) -> Result<Response> {
     Ok(response)
 }
 
-async fn serve(req: Request, env: &Env, request_id: &str) -> Result<Response> {
+async fn serve(req: Request, env: &Env, ctx: &Context, request_id: &str) -> Result<Response> {
     if !cost_report::mode(env).is_empty() && req.path() != "/health" {
         return request_error("Not found.", 404, request_id);
     }
@@ -70,7 +70,7 @@ async fn serve(req: Request, env: &Env, request_id: &str) -> Result<Response> {
         return billing::serve(req, env, request_id).await;
     }
     if req.path() != "/health" {
-        return auth::serve(req, env, request_id).await;
+        return auth::serve(req, env, ctx, request_id).await;
     }
     let app = env
         .var("APP_NAME")

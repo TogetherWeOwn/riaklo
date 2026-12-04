@@ -87,13 +87,25 @@ entrypoint = "SessionPage"
     }
   });
   const until = Date.now() + 180_000;
-  while (!output.includes("Ready on")) {
-    if (processGroup.exitCode !== null || Date.now() >= until) {
-      assert.fail(`Local Worker did not start.\n${output}`);
+  const readiness = await createRequest.newContext({ ignoreHTTPSErrors: true });
+  let probe = "Wrangler has not reported its listener";
+  try {
+    while (processGroup.exitCode === null && Date.now() < until) {
+      if (output.includes("Ready on")) {
+        try {
+          const response = await readiness.get(`${issuer}/.well-known/openid-configuration`, { timeout: 2_000 });
+          if (response.ok() && (await response.json()).issuer === issuer) return issuer;
+          probe = `Discovery returned HTTP ${response.status()} for ${issuer}`;
+        } catch (error) {
+          probe = `Discovery request failed: ${error.message}`;
+        }
+      }
+      await delay(250);
     }
-    await delay(250);
+    assert.fail(`Local Worker did not serve discovery. ${probe}\n${output}`);
+  } finally {
+    await readiness.dispose();
   }
-  return issuer;
 }
 
 test("magic link and passkey issue the same OIDC subject, with one-time grants and logout", { timeout: 240_000 }, async (t) => {

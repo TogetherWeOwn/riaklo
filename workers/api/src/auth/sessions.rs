@@ -96,6 +96,7 @@ impl Auth<'_> {
             };
             revoked == hash
         };
+        self.schedule_mail_logout();
         let mut response = if page {
             self.redirect(if signed_out { "/signin" } else { PAGE })?
         } else {
@@ -135,7 +136,7 @@ fn csrf_token(hash: &str) -> String {
     digest(&format!("session-management:{hash}"))
 }
 
-fn valid_session_id(id: &str) -> bool {
+pub(super) fn valid_session_id(id: &str) -> bool {
     id.len() == 32 && id.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 

@@ -1,9 +1,10 @@
 use serde_json::json;
 use worker::{Request, Response, Result};
 
+use super::mail;
 use super::protocol::Params;
 use super::protocol::{
-    bounded, callback, digest, parameters, token_shape, verifier_shape, Authorization,
+    bounded, callback, digest, parameters, token_shape, verifier_shape, Authorization, TOKEN_TTL,
 };
 use super::store::{Tokens, FLOW_TTL};
 use super::{cookie_hash, form, now, redirect_to, set_cookie, Auth, FLOW_COOKIE, SESSION_COOKIE};
@@ -32,7 +33,13 @@ impl Auth<'_> {
         if params.get("response_type").map(String::as_str) != Some("code") {
             return fail("unsupported_response_type");
         }
-        if params.get("scope").map(String::as_str) != Some("openid") {
+        let scope = params.get("scope").map(String::as_str);
+        let allowed_scope = if client_id == mail::CLIENT_ID {
+            matches!(scope, Some(mail::SCOPE | "email openid"))
+        } else {
+            scope == Some("openid")
+        };
+        if !allowed_scope {
             return fail("invalid_scope");
         }
         if params.contains_key("request") || params.contains_key("request_uri") {
@@ -204,18 +211,35 @@ impl Auth<'_> {
             .settings
             .client(client)
             .is_some_and(|client| client.allow_refresh);
-        let Some(tokens) = self.db.issue_tokens(&grant, client, allow_refresh).await? else {
+        let mail = client == mail::CLIENT_ID;
+        let Some((tokens, profile)) = self
+            .db
+            .issue_tokens(&grant, client, allow_refresh, mail)
+            .await?
+        else {
             return self.api_error("invalid_grant", 400);
         };
-        let id_token = self.settings.signing.id_token(
-            &self.settings.issuer,
-            &grant.sub,
-            &auth.client_id,
-            auth.nonce.as_deref(),
-            grant.auth_time,
-            now(),
-        );
-        self.token_response(&tokens, Some(id_token))
+        let time = now();
+        let mut claims = json!({
+            "iss": self.settings.issuer, "sub": grant.sub, "aud": auth.client_id,
+            "auth_time": grant.auth_time, "iat": time, "exp": time + TOKEN_TTL,
+        });
+        if let Some(nonce) = auth.nonce {
+            claims["nonce"] = json!(nonce);
+        }
+        if let Some(profile) = profile {
+            claims["sid"] = json!(profile.sid);
+            claims["credential_epoch"] = json!(profile.credential_epoch);
+            claims["email"] = json!(profile.email);
+            claims["email_verified"] = json!(true);
+            claims["email_version"] = json!(profile.email_version);
+        }
+        let id_token = self.settings.signing.jwt("JWT", &claims);
+        self.token_response(
+            &tokens,
+            Some(id_token),
+            if mail { mail::SCOPE } else { "openid" },
+        )
     }
 
     async fn exchange_refresh(&self, params: &Params) -> Result<Response> {
@@ -242,13 +266,18 @@ impl Auth<'_> {
         let Some(tokens) = self.db.rotate_refresh(token, client).await? else {
             return self.api_error("invalid_grant", 400);
         };
-        self.token_response(&tokens, None)
+        self.token_response(&tokens, None, "openid")
     }
 
-    fn token_response(&self, tokens: &Tokens, id_token: Option<String>) -> Result<Response> {
+    fn token_response(
+        &self,
+        tokens: &Tokens,
+        id_token: Option<String>,
+        scope: &str,
+    ) -> Result<Response> {
         let mut body = serde_json::to_value(tokens)?;
         body["token_type"] = json!("Bearer");
-        body["scope"] = json!("openid");
+        body["scope"] = json!(scope);
         if let Some(id_token) = id_token {
             body["id_token"] = json!(id_token);
         }
@@ -256,8 +285,15 @@ impl Auth<'_> {
     }
 
     pub(super) async fn userinfo(&self, req: &Request) -> Result<Response> {
-        if let Some(sub) = super::bearer_subject(req, self.env).await? {
-            return Response::from_json(&json!({ "sub": sub }));
+        if let Some(token) = super::bearer_token(req)? {
+            if self.settings.client(mail::CLIENT_ID).is_some() {
+                if let Some(profile) = self.mail_userinfo(&token).await? {
+                    return Response::from_json(&profile.email_claims());
+                }
+            }
+            if let Some(sub) = self.db.userinfo(&token).await? {
+                return Response::from_json(&json!({ "sub": sub }));
+            }
         }
         let mut response = self.api_error("invalid_token", 401)?;
         response

@@ -1,5 +1,6 @@
 mod browser;
 mod closures;
+mod mail;
 mod oidc;
 mod passkeys;
 mod protocol;
@@ -10,7 +11,7 @@ use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use futures_util::StreamExt;
 use serde_json::json;
 use url::Url;
-use worker::{Env, Error, Method, Request, Response, Result};
+use worker::{Context, Env, Error, Method, Request, Response, Result};
 
 use protocol::{digest, token_shape, Client, Params, Signing};
 use store::{Store, SESSION_TTL};
@@ -33,7 +34,17 @@ impl Settings {
     fn load(env: &Env) -> Result<Self> {
         let issuer = env.var("AUTH_ISSUER")?.to_string();
         let origin = protocol::issuer(&issuer).ok_or_else(config_error)?;
-        let clients = serde_json::from_str::<Vec<Client>>(&env.var("OIDC_CLIENTS")?.to_string())?;
+        let mut clients =
+            serde_json::from_str::<Vec<Client>>(&env.var("OIDC_CLIENTS")?.to_string())?;
+        if !mail::enabled(env) {
+            clients.retain(|client| client.id != mail::CLIENT_ID);
+        } else if !clients
+            .iter()
+            .any(|client| client.id == mail::CLIENT_ID && !client.allow_refresh)
+            || env.service("MAIL_LOGOUT").is_err()
+        {
+            return Err(config_error());
+        }
         if !protocol::valid_clients(&clients) {
             return Err(config_error());
         }
@@ -75,12 +86,18 @@ impl Settings {
 
 struct Auth<'a> {
     env: &'a Env,
+    ctx: &'a Context,
     settings: Settings,
     db: Store,
     request_id: &'a str,
 }
 
-pub(super) async fn serve(req: Request, env: &Env, request_id: &str) -> Result<Response> {
+pub(super) async fn serve(
+    req: Request,
+    env: &Env,
+    ctx: &Context,
+    request_id: &str,
+) -> Result<Response> {
     let path = req.path();
     if !env
         .var("AUTH_ENABLED")
@@ -92,6 +109,7 @@ pub(super) async fn serve(req: Request, env: &Env, request_id: &str) -> Result<R
     let result = async {
         let auth = Auth {
             env,
+            ctx,
             settings: Settings::load(env)?,
             db: Store(env.d1("ACCOUNTS_DB")?),
             request_id,
@@ -114,7 +132,18 @@ pub(super) async fn prune(env: Env) -> Result<()> {
         .var("AUTH_ENABLED")
         .is_ok_and(|var| var.to_string() == "true")
     {
-        Store(env.d1("ACCOUNTS_DB")?).prune().await?;
+        let db = Store(env.d1("ACCOUNTS_DB")?);
+        db.prune().await?;
+        if mail::enabled(&env) {
+            let settings = Settings::load(&env)?;
+            // Each batch has its own delivery timeout. Stop claiming work after 20 seconds.
+            let deadline = now() + 20;
+            while now() < deadline {
+                if !mail::deliver(&settings.issuer, &settings.signing, &db, true).await? {
+                    break;
+                }
+            }
+        }
     }
     Ok(())
 }
@@ -160,6 +189,7 @@ impl Auth<'_> {
                         .clients
                         .iter()
                         .any(|client| client.allow_refresh),
+                    self.settings.client(mail::CLIENT_ID).is_some(),
                 ))
             }
             (Method::Get, "/jwks.json") => Response::from_json(&self.settings.signing.jwks()),
@@ -227,6 +257,7 @@ impl Auth<'_> {
         else {
             return self.api_error("expired_signin", 400);
         };
+        self.schedule_mail_logout();
         let mut response = Response::from_json(&json!({ "next": "/" }))?;
         set_cookie(&mut response, SESSION_COOKIE, &token, SESSION_TTL)?;
         Ok(response)
@@ -259,12 +290,19 @@ pub(super) fn account_issuer(env: &Env) -> Result<Option<Url>> {
 }
 
 pub(super) async fn bearer_subject(req: &Request, env: &Env) -> Result<Option<String>> {
+    match bearer_token(req)? {
+        Some(token) => Store(env.d1("ACCOUNTS_DB")?).userinfo(&token).await,
+        None => Ok(None),
+    }
+}
+
+fn bearer_token(req: &Request) -> Result<Option<String>> {
     let Some(header) = req.headers().get("authorization")? else {
         return Ok(None);
     };
     match header.split_once(' ') {
         Some((scheme, token)) if scheme.eq_ignore_ascii_case("Bearer") && token_shape(token) => {
-            Store(env.d1("ACCOUNTS_DB")?).userinfo(token).await
+            Ok(Some(token.into()))
         }
         _ => Ok(None),
     }

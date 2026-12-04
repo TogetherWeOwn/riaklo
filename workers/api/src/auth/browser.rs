@@ -204,6 +204,7 @@ impl Auth<'_> {
                 cookie_hash(req, FLOW_COOKIE)?.as_deref(),
             )
             .await?;
+        self.schedule_mail_logout();
         let mut response = if let Some(redirect) = params.get("post_logout_redirect_uri") {
             let pairs = params.get("state").map(|state| [("state", state.as_str())]);
             redirect_to(callback(
