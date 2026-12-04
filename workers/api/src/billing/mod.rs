@@ -16,7 +16,7 @@ const ENTITLEMENTS_V1: &str = "/billing/v1/entitlements";
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, Eq, Ord, PartialEq, PartialOrd)]
 #[serde(rename_all = "snake_case")]
-enum Plan {
+pub(crate) enum Plan {
     Drive,
     Docs,
     Sheets,
@@ -33,7 +33,7 @@ impl Plan {
         Self::Bundle,
     ];
 
-    fn key(self) -> &'static str {
+    pub(crate) fn key(self) -> &'static str {
         match self {
             Self::Drive => "drive",
             Self::Docs => "docs",
@@ -72,7 +72,7 @@ impl Plan {
         }
     }
 
-    fn entitlements(self, catalog: &Catalog) -> Option<Entitlements> {
+    pub(crate) fn entitlements(self, catalog: &Catalog) -> Option<Entitlements> {
         let mut subscriptions = Subscriptions::default();
         self.add_to(&mut subscriptions);
         catalog.resolve(&subscriptions).ok()

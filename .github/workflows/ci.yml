@@ -279,6 +279,10 @@ jobs:
       - name: Exercise sign-in and sessions on the local Workers
         working-directory: workers/api
         run: npm run test:auth
+      - name: Exercise the synthetic cost report cron locally
+        env:
+          WRANGLER_SEND_METRICS: 'false'
+        run: python3 -B .github/scripts/smoke_cost_report.py local
       - name: Check both deploy configurations
         env:
           WRANGLER_SEND_METRICS: 'false'

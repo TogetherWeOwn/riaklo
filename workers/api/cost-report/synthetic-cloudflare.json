@@ -1,0 +1,16 @@
+{
+  "data": [
+    {
+      "worker_requests": 500000,
+      "worker_cpu_ms": 8000000,
+      "d1_rows_read": 10000000,
+      "d1_rows_written": 2400000,
+      "kv_reads": 500000,
+      "kv_writes": 55000,
+      "kv_deletes": 100,
+      "kv_lists": 200,
+      "logs_gb": 12
+    }
+  ],
+  "rows": 1
+}
