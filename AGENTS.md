@@ -27,6 +27,13 @@ The Riaklo shared core: Kofra S3 client, accounts and auth, billing (bundles, à
 - **No README.md.**
 - **Shared core contract:** apps (riaklo-drive and later ones) use this repo as a versioned Rust dependency (git tag), a pinned Git dependency for the web shell, or over its HTTP API; never copy core code into an app repo.
 
+## Billing contract for apps
+
+- Use `suite_core::billing` through the versioned core dependency. Supply a stable, opaque `AccountId`. Mapping CORE-AUTH account IDs is slice 2.
+- Load the USD catalog from JSON with `Catalog::from_json`. The synthetic fixture at `crates/core/tests/fixtures/billing-test-mode.json` contains the proposed offers. Resolve active offers with `Catalog::resolve` and use the resulting single account-wide allowance. Bundle access follows configured launch availability. Standalone allowances add for apps outside the bundle. An active Drive evaluation applies if no paid offer grants Drive.
+- Use `Catalog::storage_terms` with the member's opted-in extra-storage cap in decimal GB. Pass `None` for the included allowance alone. Use `StorageTerms::storage_limit_bytes` when admitting writes. Pin the catalog and resolved terms for the billing period. PAYG uses the period's average retained bytes across all enabled apps. The allowance is subtracted once and the opted-in cap bounds the billable overage. Round the resulting USD charge to cents once, half up.
+- Supply one half-open UTC window per account and billing month, the opening retained bytes, and authoritative snapshots of total retained bytes after each storage change. Keep snapshot IDs stable across retries and use the authoritative sequence for changes in the same second. Quotes carry the latest balance to period end and use byte-seconds as exact usage numerators. Divide by `BillingPeriod::gb_month_byte_seconds` for decimal GB-months. At close, settle after all snapshots are reconciled. This slice uses an in-memory meter and fake `StorageChargeSink` for synthetic accounts. Live wiring requires durable snapshot and charge idempotency and the Privacy & Legal Officer's check.
+
 ## Engineering discipline
 - Follow `/home/ubuntu/t3-handoff/T3-WORKING-MODEL.md` for task execution, reviews and the release gate.
 - Run `cargo fmt --check`, `cargo clippy -- -D warnings`, `cargo test` and the wasm32 build locally before pushing. Keep CI lean with concurrency cancellation.

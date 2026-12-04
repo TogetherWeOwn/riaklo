@@ -1,0 +1,15 @@
+{
+  "launched_apps": ["drive"],
+  "drive_evaluation": { "monthly_cents": 0, "storage_gb": 5 },
+  "standalone": {
+    "drive": { "monthly_cents": 600, "storage_gb": 100 },
+    "docs": { "monthly_cents": 500, "storage_gb": 10 },
+    "sheets": { "monthly_cents": 500, "storage_gb": 10 },
+    "mail": { "monthly_cents": 600, "storage_gb": 25 }
+  },
+  "bundle": {
+    "apps": ["drive", "docs", "sheets", "mail"],
+    "offer": { "monthly_cents": 1200, "storage_gb": 250 }
+  },
+  "payg_microusd_per_gb_month": 25000
+}
