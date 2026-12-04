@@ -1,0 +1,365 @@
+mod store;
+mod stripe;
+
+use serde::Deserialize;
+use serde_json::json;
+use suite_core::billing::{AccountId, App, Catalog, Entitlements, Subscriptions};
+use worker::{console_error, Env, Error, Method, Request, Response, Result};
+
+use crate::auth;
+use store::{Checkout, Store};
+use stripe::{Event, Session, Stripe, SubscriptionStatus};
+
+const CHECKOUT_TTL: u64 = 3600;
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
+#[serde(rename_all = "snake_case")]
+enum Plan {
+    Drive,
+    Docs,
+    Sheets,
+    Mail,
+    Bundle,
+}
+
+impl Plan {
+    const ALL: [Self; 5] = [
+        Self::Drive,
+        Self::Docs,
+        Self::Sheets,
+        Self::Mail,
+        Self::Bundle,
+    ];
+
+    fn key(self) -> &'static str {
+        match self {
+            Self::Drive => "drive",
+            Self::Docs => "docs",
+            Self::Sheets => "sheets",
+            Self::Mail => "mail",
+            Self::Bundle => "bundle",
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Drive => "Drive",
+            Self::Docs => "Docs",
+            Self::Sheets => "Sheets",
+            Self::Mail => "Mail",
+            Self::Bundle => "Suite bundle",
+        }
+    }
+
+    fn app(self) -> Option<App> {
+        match self {
+            Self::Drive => Some(App::Drive),
+            Self::Docs => Some(App::Docs),
+            Self::Sheets => Some(App::Sheets),
+            Self::Mail => Some(App::Mail),
+            Self::Bundle => None,
+        }
+    }
+
+    fn add_to(self, subscriptions: &mut Subscriptions) {
+        match self.app() {
+            Some(app) => {
+                subscriptions.standalone.insert(app);
+            }
+            None => subscriptions.bundle = true,
+        }
+    }
+
+    fn entitlements(self, catalog: &Catalog) -> Option<Entitlements> {
+        let mut subscriptions = Subscriptions::default();
+        self.add_to(&mut subscriptions);
+        catalog.resolve(&subscriptions).ok()
+    }
+
+    fn conflicts(self, catalog: &Catalog, entitlements: &Entitlements) -> String {
+        Self::ALL
+            .into_iter()
+            .filter(|&plan| {
+                plan == self
+                    || plan
+                        .entitlements(catalog)
+                        .is_some_and(|other| !other.apps.is_disjoint(&entitlements.apps))
+            })
+            .fold(String::from("|"), |mut keys, plan| {
+                keys.push_str(plan.key());
+                keys.push('|');
+                keys
+            })
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CheckoutRequest {
+    plan: Plan,
+}
+
+struct Billing<'a> {
+    env: &'a Env,
+    issuer: String,
+    stripe: Stripe,
+    db: Store,
+    request_id: &'a str,
+}
+
+pub(super) async fn serve(req: Request, env: &Env, request_id: &str) -> Result<Response> {
+    let result = async {
+        if env
+            .var("BILLING_TEST_ENABLED")
+            .is_ok_and(|value| value.to_string() == "true")
+        {
+            if let Some(issuer) = auth::account_issuer(env)? {
+                let origin = issuer.origin();
+                if issuer.host_str().is_some_and(test_host)
+                    && issuer.port().is_none()
+                    && req.url()?.origin() == origin
+                {
+                    let key = env.secret("STRIPE_TEST_SECRET_KEY")?.to_string();
+                    if !stripe::stripe_id(&key, "sk_test_") && !stripe::stripe_id(&key, "rk_test_")
+                    {
+                        return Err(unavailable());
+                    }
+                    return Billing {
+                        env,
+                        issuer: origin.ascii_serialization(),
+                        stripe: Stripe(key),
+                        db: Store(env.d1("ACCOUNTS_DB")?),
+                        request_id,
+                    }
+                    .route(req)
+                    .await;
+                }
+            }
+        }
+        api_error("not_found", 404, request_id)
+    }
+    .await;
+    result.or_else(|_| {
+        console_error!("billing request failed ({request_id})");
+        api_error("billing_unavailable", 503, request_id)
+    })
+}
+
+fn test_host(host: &str) -> bool {
+    let labels: Vec<_> = host.split('.').collect();
+    matches!(labels.as_slice(), [name, _, "workers", "dev"] if name.starts_with("ts-"))
+}
+
+impl Billing<'_> {
+    async fn route(&self, mut req: Request) -> Result<Response> {
+        let path = req.path();
+        if req.method() == Method::Post && path == "/billing/webhook" {
+            return self.webhook(&mut req).await;
+        }
+        if !matches!(
+            (req.method(), path.as_str()),
+            (Method::Post, "/billing/checkout") | (Method::Get, "/billing/entitlements")
+        ) {
+            return self.error("not_found", 404);
+        }
+        let Some(sub) = auth::bearer_subject(&req, self.env).await? else {
+            let response = self.error("invalid_token", 401)?;
+            response
+                .headers()
+                .set("WWW-Authenticate", r#"Bearer error="invalid_token""#)?;
+            return Ok(response);
+        };
+        let account = AccountId::from_oidc(&self.issuer, &sub);
+        if !self
+            .env
+            .rate_limiter("AUTH_RATE")?
+            .limit(format!("billing:{}", account.as_str()))
+            .await?
+            .success
+        {
+            return self.error("rate_limited", 429);
+        }
+        let catalog = Catalog::from_json(&self.env.var("BILLING_CATALOG")?.to_string())?;
+        if path == "/billing/checkout" {
+            let Some(input) = auth::read_body(&mut req, "application/json", 1024)
+                .await?
+                .and_then(|body| serde_json::from_str::<CheckoutRequest>(&body).ok())
+            else {
+                return self.error("invalid_checkout", 400);
+            };
+            return self.checkout(&sub, &catalog, input.plan).await;
+        }
+
+        let (subscriptions, _) = self.account_billing(&sub).await?;
+        let entitlements = catalog.resolve(&subscriptions).map_err(|_| unavailable())?;
+        let terms = catalog
+            .storage_terms(&entitlements, None)
+            .map_err(|_| unavailable())?;
+        Response::from_json(&json!({
+            "account_id": account.as_str(),
+            "apps": entitlements.apps,
+            "included_storage_bytes": terms.storage_limit_bytes()
+        }))
+    }
+
+    async fn account_billing(&self, sub: &str) -> Result<(Subscriptions, Option<Checkout>)> {
+        let mut subscriptions = Subscriptions::default();
+        let mut pending = None;
+        for checkout in self.db.checkouts(&self.issuer, sub).await? {
+            match &checkout.stripe_subscription {
+                Some(id) => match self.stripe.subscription_status(id).await? {
+                    SubscriptionStatus::Active => checkout.plan.add_to(&mut subscriptions),
+                    SubscriptionStatus::Terminal => self.db.close(&checkout).await?,
+                    SubscriptionStatus::Inactive => {}
+                },
+                None => pending = Some(checkout),
+            }
+        }
+        Ok((subscriptions, pending))
+    }
+
+    async fn checkout(&self, sub: &str, catalog: &Catalog, plan: Plan) -> Result<Response> {
+        let Some(entitlements) = plan.entitlements(catalog) else {
+            return self.error("plan_unavailable", 422);
+        };
+        let cents = entitlements.monthly_cents;
+        if !(50..=99_999_999).contains(&cents) {
+            return Err(unavailable());
+        }
+        let (_, pending) = self.account_billing(sub).await?;
+        let expires_at = now() + CHECKOUT_TTL;
+        if let Some(pending) = pending {
+            let session = match &pending.stripe_session {
+                Some(id) => {
+                    let session = self.stripe.session(id).await?;
+                    if !session.matches(&pending) {
+                        return Err(unavailable());
+                    }
+                    Some(session)
+                }
+                None => None,
+            };
+            if session
+                .as_ref()
+                .is_some_and(|session| session.status == "expired")
+                || (session.is_none() && pending.expires_at <= now())
+            {
+                self.db.close(&pending).await?;
+            } else if pending.plan != plan {
+                return self.error("checkout_pending", 409);
+            } else {
+                return self.checkout_url(pending, session).await;
+            }
+        }
+        let conflicts = plan.conflicts(catalog, &entitlements);
+        let Some(checkout) = self
+            .db
+            .reserve(&self.issuer, sub, plan, cents, &conflicts, expires_at)
+            .await
+            .inspect_err(|_| console_error!("billing reservation failed ({})", self.request_id))?
+        else {
+            return self.error("plan_or_checkout_exists", 409);
+        };
+        self.checkout_url(checkout, None).await
+    }
+
+    async fn checkout_url(&self, checkout: Checkout, session: Option<Session>) -> Result<Response> {
+        let session = match session {
+            Some(session) => session,
+            None => self
+                .stripe
+                .start(&self.issuer, &checkout)
+                .await
+                .inspect_err(|_| {
+                    console_error!("Stripe checkout creation failed ({})", self.request_id)
+                })?,
+        };
+        if !session.matches(&checkout) {
+            return Err(unavailable());
+        }
+        if session.status == "complete" || checkout.expires_at <= now() {
+            return self.error("checkout_pending", 409);
+        }
+        let url = session.open_url().ok_or_else(unavailable)?;
+        // A customer can only use the URL after the Stripe session is durably attached.
+        if !self.db.attach(&checkout.id, &session.id, now()).await? {
+            return self.error("checkout_pending", 409);
+        }
+        Response::from_json(&json!({ "url": url.as_str() }))
+    }
+
+    async fn webhook(&self, req: &mut Request) -> Result<Response> {
+        let secret = self.env.secret("STRIPE_WEBHOOK_SECRET")?.to_string();
+        if !stripe::stripe_id(&secret, "whsec_") {
+            return Err(unavailable());
+        }
+        let Some(signature) = req.headers().get("stripe-signature")? else {
+            return self.error("invalid_signature", 400);
+        };
+        let Some(body) = auth::read_body(req, "application/json", 256 * 1024).await? else {
+            return self.error("invalid_event", 400);
+        };
+        if !stripe::valid_signature(&secret, &signature, body.as_bytes(), now()) {
+            return self.error("invalid_signature", 400);
+        }
+        let Ok(event) = serde_json::from_str::<Event>(&body) else {
+            return self.error("invalid_event", 400);
+        };
+        if event.livemode {
+            return self.error("test_mode_required", 400);
+        }
+        if event.kind == "checkout.session.completed" {
+            let object = event.data.object;
+            if let Some(id) = object["client_reference_id"].as_str() {
+                if let Some(checkout) = self.db.checkout(id, &self.issuer).await? {
+                    let Ok(session) = serde_json::from_value::<Session>(object) else {
+                        return self.error("invalid_event", 400);
+                    };
+                    let subscription = session
+                        .subscription
+                        .as_deref()
+                        .filter(|id| stripe::stripe_id(id, "sub_"));
+                    if let Some(subscription) = subscription {
+                        if session.matches(&checkout)
+                            && session.status == "complete"
+                            && session.payment_status == "paid"
+                        {
+                            if !self
+                                .db
+                                .fulfill(&checkout.id, &session.id, subscription)
+                                .await?
+                            {
+                                return self.error("checkout_conflict", 409);
+                            }
+                            return Response::ok("received");
+                        }
+                    }
+                    return self.error("invalid_checkout_event", 400);
+                }
+            }
+        }
+        Response::ok("received")
+    }
+
+    fn error(&self, code: &str, status: u16) -> Result<Response> {
+        api_error(code, status, self.request_id)
+    }
+}
+
+fn now() -> u64 {
+    worker::Date::now().as_millis() / 1000
+}
+
+fn unavailable() -> Error {
+    Error::RustError("billing unavailable".into())
+}
+
+fn api_error(code: &str, status: u16, request_id: &str) -> Result<Response> {
+    Ok(
+        Response::from_json(&json!({ "error": code, "request_id": request_id }))?
+            .with_status(status),
+    )
+}
+
+#[cfg(test)]
+mod tests;

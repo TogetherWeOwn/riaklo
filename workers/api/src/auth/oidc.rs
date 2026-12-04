@@ -215,14 +215,8 @@ impl Auth<'_> {
     }
 
     pub(super) async fn userinfo(&self, req: &Request) -> Result<Response> {
-        if let Some(header) = req.headers().get("authorization")? {
-            if let Some((scheme, token)) = header.split_once(' ') {
-                if scheme.eq_ignore_ascii_case("Bearer") && token_shape(token) {
-                    if let Some(sub) = self.db.userinfo(token).await? {
-                        return Response::from_json(&json!({ "sub": sub }));
-                    }
-                }
-            }
+        if let Some(sub) = super::bearer_subject(req, self.env).await? {
+            return Response::from_json(&json!({ "sub": sub }));
         }
         let mut response = self.api_error("invalid_token", 401)?;
         response

@@ -1054,6 +1054,8 @@ dependencies = [
  "base64",
  "futures-util",
  "getrandom",
+ "hex",
+ "hmac 0.12.1",
  "js-sys",
  "p256",
  "serde",
@@ -1073,6 +1075,7 @@ dependencies = [
  "futures-executor",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
 ]
 
 [[package]]

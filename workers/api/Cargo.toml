@@ -12,6 +12,8 @@ suite-core = { path = "../../crates/core" }
 base64 = "0.22"
 futures-util = "0.3"
 getrandom = { version = "0.3", features = ["wasm_js"] }
+hex = "0.4"
+hmac = "0.12"
 js-sys = "0.3"
 p256 = { version = "0.13", default-features = false, features = ["ecdsa"] }
 serde = { version = "1", features = ["derive"] }

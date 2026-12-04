@@ -6,6 +6,7 @@ mod meter;
 pub use catalog::{App, Bundle, Catalog, Entitlements, Offer, StandaloneOffers, Subscriptions};
 pub use meter::{BillingPeriod, StorageEvent, StorageMeter, StorageTerms, StorageUsage};
 
+use sha2::{Digest, Sha256};
 use std::collections::{hash_map::Entry, HashMap};
 use std::future::Future;
 
@@ -21,6 +22,16 @@ impl AccountId {
 
     pub fn as_str(&self) -> &str {
         &self.0
+    }
+
+    /// Derive the billing key from a verified OIDC issuer and subject.
+    pub fn from_oidc(issuer: &str, subject: &str) -> Self {
+        let mut digest = Sha256::new();
+        digest.update(b"billing-oidc-v1\0");
+        digest.update((issuer.len() as u64).to_be_bytes());
+        digest.update(issuer.as_bytes());
+        digest.update(subject.as_bytes());
+        Self(format!("{:x}", digest.finalize()))
     }
 }
 
