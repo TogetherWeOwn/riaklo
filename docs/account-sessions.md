@@ -61,5 +61,34 @@ keeps the closure marker to block new sessions and make publishing idempotent.
 Keep publishing and live member data behind
 the production release gate and the Privacy & Legal Officer's check.
 
+## Drive sign-in and member-requested closure
+
+Register the app as an OIDC public client with its exact HTTPS callback and
+`allow_refresh: true`. Use the authorization code flow with PKCE S256.
+`GET /api/v1/account-session` is the versioned equivalent of UserInfo for
+Drive. Send the access token as a bearer token. It returns `sub`, the shared
+billing `account_id`, and `delete_after` in Unix seconds or `null`.
+Use it on each protected request, and clear the app session on HTTP 401.
+
+With `ACCOUNT_CLOSURE_REQUESTS_ENABLED=true` and the closure keys configured,
+a member can confirm permanent closure at `/account/close` on the issuer
+within ten minutes of signing in.
+Core keeps sign-in available for export for 30 days. Drive freezes changes
+when it learns the deadline. After the deadline, the issuer stops accepting
+the member's sign-in and the scheduled job revokes sessions and delivers a
+purge-ready event. Keep `AUTH_ENABLED=true`, the auth cron and consumer keys in
+place while any closure is pending, including when new closure requests are
+paused. The lifecycle publisher receives `409 download_window_active` while
+the member's export window is open.
+
+`GET /api/v1/account-closures` returns up to 100 deliveries scoped to the
+consumer key. Each has `id`, `account_id`, `delete_after`, and `phase`.
+For `window`, store the deadline that makes the app export-only. For `purge`,
+verify the account's data was deleted. After either step is durable, send
+`id` and `phase` as form fields to `POST /api/v1/account-closures/ack`.
+The original consumer API continues to deliver only purge-ready events.
+These endpoints manage sign-in and app deletion. Core account-record erasure
+still follows the account lifecycle service's process.
+
 API errors include a request reference in the `X-Request-ID` header and
 response body.

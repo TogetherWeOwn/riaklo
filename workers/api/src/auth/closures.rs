@@ -3,10 +3,17 @@ use std::collections::{BTreeMap, HashSet};
 use p256::elliptic_curve::subtle::ConstantTimeEq;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+use suite_core::billing::AccountId;
 use worker::{Request, Response, Result};
 
 use super::store::epoch;
-use super::{config_error, form, now, random_token, token_shape, Auth};
+use super::{
+    bearer_token, config_error, cookie_hash, digest, form, now, random_token, token_shape, Auth,
+    SESSION_COOKIE,
+};
+
+const RECENT_SIGNIN: u64 = 10 * 60;
+const DOWNLOAD_WINDOW: u64 = 30 * 24 * 60 * 60;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -22,7 +29,21 @@ struct Closure {
     closed_at: u64,
 }
 
+#[derive(Deserialize)]
+struct Delivery {
+    id: String,
+    sub: String,
+    delete_after: u64,
+    phase: String,
+}
+
 impl Auth<'_> {
+    pub(super) fn closure_requests_enabled(&self) -> bool {
+        self.env
+            .var("ACCOUNT_CLOSURE_REQUESTS_ENABLED")
+            .is_ok_and(|value| value.to_string() == "true")
+    }
+
     fn closure_keys(&self) -> Result<Option<ClosureKeys>> {
         let Ok(secret) = self.env.secret("ACCOUNT_CLOSURE_KEYS") else {
             return Ok(None);
@@ -53,11 +74,14 @@ impl Auth<'_> {
         };
 
         let id = random_token()?;
+        let time = now();
         let mut statements = vec![
             self.db.statement(
                 "INSERT INTO account_closures (id, sub, closed_at)
-                 SELECT ?, sub, ? FROM accounts WHERE sub = ? ON CONFLICT(sub) DO NOTHING",
-                &[id.as_str().into(), epoch(now()), sub.as_str().into()],
+                 SELECT ?1, sub, ?2 FROM accounts WHERE sub = ?3
+                 AND NOT EXISTS (SELECT 1 FROM account_closure_windows w WHERE w.sub = ?3)
+                 ON CONFLICT(sub) DO NOTHING",
+                &[id.as_str().into(), epoch(time), sub.as_str().into()],
             )?,
             self.db.statement(
                 "DELETE FROM auth_sessions WHERE sub = ?
@@ -76,18 +100,141 @@ impl Auth<'_> {
             "SELECT id, sub, closed_at FROM account_closures WHERE sub = ?",
             &[sub.as_str().into()],
         )?);
+        statements.push(self.db.statement(
+            "SELECT id FROM account_closure_windows WHERE sub = ?",
+            &[sub.as_str().into()],
+        )?);
         let results = self.db.0.batch(statements).await?;
-        let Some(closure) = results
-            .last()
-            .expect("closure lookup")
+        if let Some(closure) = results[results.len() - 2]
             .results::<Closure>()?
             .into_iter()
             .next()
-        else {
-            return self.api_error("account_not_found", 404);
+        {
+            self.schedule_mail_logout();
+            return Ok(Response::from_json(&closure)?.with_status(202));
+        }
+        if !results[results.len() - 1]
+            .results::<serde_json::Value>()?
+            .is_empty()
+        {
+            return self.api_error("download_window_active", 409);
+        }
+        self.api_error("account_not_found", 404)
+    }
+
+    async fn request_closure(
+        &self,
+        keys: &ClosureKeys,
+        sub: &str,
+        session_hash: &str,
+    ) -> Result<()> {
+        let id = random_token()?;
+        let time = now();
+        let mut statements = vec![self.db.statement(
+            "INSERT INTO account_closure_windows (id, sub, delete_after)
+             SELECT ?1, s.sub, ?2 FROM auth_sessions s WHERE s.token_hash = ?3
+                AND s.sub = ?4 AND s.expires_at > ?5
+                AND NOT EXISTS (SELECT 1 FROM account_closures c WHERE c.sub = ?4)
+             ON CONFLICT(sub) DO NOTHING",
+            &[
+                id.as_str().into(),
+                epoch(time + DOWNLOAD_WINDOW),
+                session_hash.into(),
+                sub.into(),
+                epoch(time),
+            ],
+        )?];
+        for client in keys.consumers.keys() {
+            statements.push(self.db.statement(
+                "INSERT INTO account_closure_window_deliveries (closure_id, client_id)
+                 SELECT id, ? FROM account_closure_windows WHERE id = ?",
+                &[client.as_str().into(), id.as_str().into()],
+            )?);
+        }
+        self.db.0.batch(statements).await?;
+        Ok(())
+    }
+
+    pub(super) async fn close_account(&self, req: &mut Request, submit: bool) -> Result<Response> {
+        if !self.closure_requests_enabled() {
+            return self.page_error("Page not found.", 404);
+        }
+        let Some(keys) = self.closure_keys()? else {
+            return self.page_error("Account closure is temporarily unavailable.", 503);
         };
-        self.schedule_mail_logout();
-        Ok(Response::from_json(&closure)?.with_status(202))
+        let Some(hash) = cookie_hash(req, SESSION_COOKIE)? else {
+            return self.redirect("/signin");
+        };
+        let Some(session) = self.db.session(&hash).await? else {
+            return self.redirect("/signin");
+        };
+        let csrf = digest(&format!("account-closure:{hash}"));
+        let closing = self.closure_deadline(&session.sub).await?.is_some();
+        if !closing && now().saturating_sub(session.auth_time) >= RECENT_SIGNIN {
+            if submit {
+                return self.page_error("Sign in again before closing your account.", 403);
+            }
+            return self.page(
+                "Sign in again",
+                r#"<h1>Sign in again</h1>
+                <p>To protect your account, sign in again before closing it.</p>
+                <p><a href="/signin">Sign in</a></p>"#,
+            );
+        }
+        if submit {
+            let params = form(req).await?.unwrap_or_default();
+            if params.get("confirm").map(String::as_str) != Some("close")
+                || !params
+                    .get("csrf_token")
+                    .is_some_and(|token| matches_key(token, &csrf))
+            {
+                return self.page_error("Reload the account closure page and confirm again.", 403);
+            }
+            self.request_closure(&keys, &session.sub, &hash).await?;
+            return self.redirect("/account/close");
+        }
+        if closing {
+            return self.page(
+                "Account closing",
+                r#"<h1>Account closing</h1>
+                <p>Open the app where your files are stored to see the deadline and export them.</p>
+                <a href="/">Back to account</a>"#,
+            );
+        }
+        self.page("Close your account", &format!(r#"<h1>Close your account</h1>
+            <p>Closing is permanent. You have 30 days to export your files. At the end of that period, account sign-in stops and your files are scheduled for deletion.</p>
+            <form method="post" action="/account/close">
+              <input type="hidden" name="csrf_token" value="{csrf}">
+              <label><input type="checkbox" name="confirm" value="close" required> I want to close my account.</label>
+              <button type="submit">Close my account</button>
+            </form><a href="/">Back to account</a>"#))
+    }
+
+    async fn closure_deadline(&self, sub: &str) -> Result<Option<u64>> {
+        self.db
+            .scalar(
+                "SELECT delete_after FROM account_closure_windows WHERE sub = ?1
+                 UNION ALL SELECT closed_at FROM account_closures WHERE sub = ?1",
+                &[sub.into()],
+                "delete_after",
+            )
+            .await
+    }
+
+    pub(super) async fn app_session(&self, req: &Request) -> Result<Response> {
+        if let Some(token) = bearer_token(req)? {
+            if let Some(sub) = self.db.userinfo(&token).await? {
+                let delete_after = self.closure_deadline(&sub).await?;
+                if delete_after.is_none_or(|deadline| deadline > now()) {
+                    return Response::from_json(&json!({
+                        "sub": sub,
+                        "account_id": AccountId::from_oidc(&self.settings.issuer, &sub).as_str(),
+                        "delete_after": delete_after,
+                    }));
+                }
+            }
+        }
+        self.api_error("invalid_token", 401)
     }
 
     pub(super) async fn pending_closures(&self, req: &Request) -> Result<Response> {
@@ -127,6 +274,73 @@ impl Auth<'_> {
                 "DELETE FROM account_closure_deliveries WHERE client_id = ? AND closure_id = ?",
                 &[client.into(), id.as_str().into()],
             )?
+            .run()
+            .await?;
+        Ok(Response::empty()?.with_status(204))
+    }
+
+    pub(super) async fn app_closures(&self, req: &Request) -> Result<Response> {
+        let Some(keys) = self.closure_keys()? else {
+            return self.api_error("not_found", 404);
+        };
+        let Some(client) = consumer(req, &keys)? else {
+            return self.api_error("invalid_token", 401);
+        };
+        let time = now();
+        let deliveries = self
+            .db
+            .statement(
+                "SELECT w.id, w.sub, w.delete_after, 'window' AS phase
+             FROM account_closure_window_deliveries d JOIN account_closure_windows w ON w.id = d.closure_id
+             WHERE d.client_id = ?1 AND d.announced = 0 AND w.delete_after > ?2
+             UNION ALL
+             SELECT c.id, c.sub, c.closed_at AS delete_after, 'purge' AS phase
+             FROM account_closure_deliveries d JOIN account_closures c ON c.id = d.closure_id
+             WHERE d.client_id = ?1
+             ORDER BY phase DESC, delete_after, id LIMIT 100",
+                &[client.into(), epoch(time)],
+            )?
+            .all()
+            .await?
+            .results::<Delivery>()?;
+        let closures: Vec<_> = deliveries
+            .into_iter()
+            .map(|event| {
+                json!({
+                    "id": event.id,
+                    "account_id": AccountId::from_oidc(&self.settings.issuer, &event.sub).as_str(),
+                    "delete_after": event.delete_after,
+                    "phase": event.phase,
+                })
+            })
+            .collect();
+        Response::from_json(&json!({ "closures": closures }))
+    }
+
+    pub(super) async fn ack_app_closure(&self, req: &mut Request) -> Result<Response> {
+        let Some(keys) = self.closure_keys()? else {
+            return self.api_error("not_found", 404);
+        };
+        let Some(client) = consumer(req, &keys)? else {
+            return self.api_error("invalid_token", 401);
+        };
+        let params = form(req).await?.unwrap_or_default();
+        let Some(id) = params.get("id").filter(|id| token_shape(id)) else {
+            return self.api_error("invalid_closure_id", 400);
+        };
+        let sql = match params.get("phase").map(String::as_str) {
+            Some("window") => {
+                "UPDATE account_closure_window_deliveries SET announced = 1
+                               WHERE client_id = ?1 AND closure_id = ?2"
+            }
+            Some("purge") => {
+                "DELETE FROM account_closure_deliveries
+                              WHERE client_id = ?1 AND closure_id = ?2"
+            }
+            _ => return self.api_error("invalid_phase", 400),
+        };
+        self.db
+            .statement(sql, &[client.into(), id.as_str().into()])?
             .run()
             .await?;
         Ok(Response::empty()?.with_status(204))

@@ -43,6 +43,8 @@ def config_for(target, sha):
         raise RuntimeError("Account sign-in requires the live launch release")
     if config["vars"]["MAIL_OIDC_ENABLED"] != "false":
         raise RuntimeError("Mail sign-in requires the live launch release")
+    if config["vars"]["ACCOUNT_CLOSURE_REQUESTS_ENABLED"] != "false":
+        raise RuntimeError("Member-initiated account closure requires the live launch release")
     return config
 
 

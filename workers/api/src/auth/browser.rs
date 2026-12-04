@@ -54,6 +54,9 @@ impl Auth<'_> {
         if self.env.service("ACCOUNT_SHELL").is_ok() {
             content.push_str(r#"<p><a href="/account/sessions">Manage sessions</a></p>"#);
         }
+        if self.closure_requests_enabled() {
+            content.push_str(r#"<p><a href="/account/close">Close your account</a></p>"#);
+        }
         content.push_str(r#"<a href="/logout">Sign out</a>"#);
         self.page("Your account", &content)
     }
@@ -246,7 +249,7 @@ impl Auth<'_> {
             .with_status(status))
     }
 
-    fn page(&self, title: &str, content: &str) -> Result<Response> {
+    pub(super) fn page(&self, title: &str, content: &str) -> Result<Response> {
         let response = Response::from_html(format!(
             r#"<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
