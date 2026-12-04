@@ -240,6 +240,9 @@ impl Totals {
     fn new(active_members: u64, usage: Usage, infra_usd: f64, revenue_cents: u64) -> Self {
         let per_member = |value| value / active_members as f64;
         let has_members = active_members > 0;
+        let threshold = revenue_cents as f64;
+        // Allow only for floating-point summation error at the exact boundary.
+        let at_or_over = threshold - infra_usd * 250.0 <= threshold * f64::EPSILON * 16.0;
         Self {
             active_members,
             usage_per_active_member: has_members.then(|| {
@@ -254,7 +257,7 @@ impl Totals {
             revenue_cents,
             infra_percent_of_revenue: (revenue_cents > 0)
                 .then(|| infra_usd * 10_000.0 / revenue_cents as f64),
-            investigate: revenue_cents > 0 && infra_usd * 250.0 >= revenue_cents as f64,
+            investigate: revenue_cents > 0 && at_or_over,
         }
     }
 }
@@ -493,6 +496,8 @@ mod tests {
     #[test]
     fn forty_percent_is_inclusive_and_zero_denominators_are_unavailable() {
         assert!(Totals::new(1, Usage::new(), 4.0, 1000).investigate);
+        let rounded_down = f64::from_bits(4.0_f64.to_bits() - 1);
+        assert!(Totals::new(1, Usage::new(), rounded_down, 1000).investigate);
         assert!(!Totals::new(1, Usage::new(), 3.9999, 1000).investigate);
         let empty = Totals::new(0, Usage::new(), 2.0, 0);
         assert!(empty.infra_usd_per_active_member.is_none());

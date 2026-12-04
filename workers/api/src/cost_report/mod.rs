@@ -1,9 +1,9 @@
 mod provider;
 mod report;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
-use chrono::{DateTime, Datelike, NaiveDate, Weekday};
+use chrono::{DateTime, Datelike, Days, NaiveDate};
 use serde::Deserialize;
 use suite_core::billing::Catalog;
 use worker::{D1Database, Env};
@@ -15,7 +15,9 @@ use self::{
 
 const DAILY_CRON: &str = "0 6 * * *";
 const SYNTHETIC_CRON: &str = "* * * * *";
-const SYNTHETIC_END: &str = "2026-12-07";
+const SYNTHETIC_TICK: &str = "2026-12-08";
+// At 06:00 UTC, this range fits within seven days of log retention.
+const CAPTURE_DAYS: u64 = 6;
 const SYNTHETIC_CATALOG: &str =
     include_str!("../../../../crates/core/tests/fixtures/billing-test-mode.json");
 
@@ -41,7 +43,7 @@ pub(crate) async fn run(
     let (source, end) = match (mode, cron) {
         ("synthetic", SYNTHETIC_CRON | DAILY_CRON) => (
             Source::Synthetic,
-            SYNTHETIC_END.parse().map_err(|_| invalid())?,
+            SYNTHETIC_TICK.parse().map_err(|_| invalid())?,
         ),
         ("live", DAILY_CRON) => (
             Source::Live(env),
@@ -54,29 +56,46 @@ pub(crate) async fn run(
     let db = env
         .d1("COST_REPORT_DB")
         .map_err(|_| "Report database binding")?;
-    let yesterday = end.pred_opt().ok_or_else(invalid)?;
-    capture(&db, &source, yesterday).await?;
-    if end.weekday() == Weekday::Mon {
-        publish(&db, env, source, end, request_id).await?;
+    let week_end = end
+        .checked_sub_days(Days::new(u64::from(end.weekday().num_days_from_monday())))
+        .ok_or_else(invalid)?;
+    let collected = capture_recent(&db, &source, Window::from_end(end, CAPTURE_DAYS)?).await;
+    // A provider error for a new day can coexist with a complete prior week.
+    publish(&db, env, source, week_end, request_id)
+        .await
+        .and(collected)
+}
+
+async fn capture_recent(db: &D1Database, source: &Source<'_>, window: Window) -> Result<()> {
+    #[derive(Deserialize)]
+    struct Day {
+        day: NaiveDate,
     }
-    Ok(())
+
+    let captured: BTreeSet<_> = db
+        .prepare("SELECT day FROM cost_report_cloudflare_days WHERE day >= ?1 AND day < ?2")
+        .bind(&[
+            window.start.to_string().into(),
+            window.end.to_string().into(),
+        ])
+        .map_err(|_| "Cloudflare daily lookup")?
+        .all()
+        .await
+        .and_then(|result| result.results::<Day>())
+        .map_err(|_| "Cloudflare daily lookup")?
+        .into_iter()
+        .map(|row| row.day)
+        .collect();
+    let mut result = Ok(());
+    for day in window.dates().filter(|day| !captured.contains(day)) {
+        // Keep collecting other days even if one provider read fails.
+        result = result.and(capture(db, source, day).await);
+    }
+    result
 }
 
 async fn capture(db: &D1Database, source: &Source<'_>, day: NaiveDate) -> Result<()> {
     let day_key = day.to_string();
-    let statement =
-        db.prepare("SELECT 1 AS present FROM cost_report_cloudflare_days WHERE day = ?1");
-    if statement
-        .bind(&[day_key.clone().into()])
-        .map_err(|_| "Cloudflare daily lookup")?
-        .first::<u32>(Some("present"))
-        .await
-        .map_err(|_| "Cloudflare daily lookup")?
-        .is_some()
-    {
-        return Ok(());
-    }
-
     let usage = serde_json::to_string(&source.cloudflare(day).await?).map_err(|_| invalid())?;
     db.prepare("INSERT INTO cost_report_cloudflare_days (day, usage_json) VALUES (?1, ?2) ON CONFLICT(day) DO NOTHING")
         .bind(&[day_key.into(), usage.into()])
