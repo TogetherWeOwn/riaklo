@@ -22,10 +22,12 @@
   },
   "scripts": {
     "dev": "vite dev",
-    "check": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json",
-    "build": "vite build",
+    "check": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json && node --test scripts/legal.test.mjs",
+    "build": "vite build --mode staging",
     "worker:dev": "wrangler dev",
-    "worker:deploy": "wrangler deploy"
+    "worker:deploy": "wrangler deploy",
+    "build:production": "npm run check:legal-production && vite build",
+    "check:legal-production": "node scripts/check-legal-production.mjs"
   },
   "devDependencies": {
     "@opentelemetry/api": "^1.9.0",
@@ -37,5 +39,8 @@
     "typescript": "^6.0.3",
     "vite": "^8.4.1",
     "wrangler": "^4.171.0"
+  },
+  "dependencies": {
+    "marked": "18.4.0"
   }
 }
