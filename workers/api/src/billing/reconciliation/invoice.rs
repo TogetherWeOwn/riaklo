@@ -77,15 +77,20 @@ struct Charge {
 }
 
 impl Stripe {
-    pub(super) async fn invoices(&self, period: &Period, checked_at: u64) -> Result<InvoiceList> {
-        if !stripe_id(&period.subscription, "sub_") || !stripe_id(&period.price_id, "price_") {
+    pub(super) async fn invoices(
+        &self,
+        subscription: &str,
+        earliest_start: u64,
+        checked_at: u64,
+    ) -> Result<InvoiceList> {
+        if !stripe_id(subscription, "sub_") {
             return Err(unavailable());
         }
         let query = Serializer::new(String::new())
-            .append_pair("subscription", &period.subscription)
+            .append_pair("subscription", subscription)
             .append_pair(
                 "created[gte]",
-                &period.period_start.saturating_sub(86_400).to_string(),
+                &earliest_start.saturating_sub(86_400).to_string(),
             )
             .append_pair("created[lte]", &checked_at.to_string())
             .append_pair("expand[]", "data.charge")
@@ -96,46 +101,113 @@ impl Stripe {
 }
 
 impl InvoiceList {
-    pub(super) fn compare(self, period: &Period, check: &mut Check) {
-        if self.has_more
-            || self.data.iter().any(|invoice| {
-                invoice.livemode
-                    || invoice.subscription != period.subscription
-                    || !stripe_id(&invoice.id, "in_")
-                    || invoice.lines.has_more
+    pub(super) fn complete_for(&self, subscription: &str) -> bool {
+        !self.has_more
+            && self.data.iter().all(|invoice| {
+                !invoice.livemode
+                    && invoice.subscription == subscription
+                    && stripe_id(&invoice.id, "in_")
+                    && !invoice.lines.has_more
             })
-        {
-            check.findings.insert(Finding::IncompleteStripeData);
-            return;
-        }
+    }
 
-        let mut count = 0;
-        for invoice in self.data {
-            if invoice.status.as_deref() != Some("void")
-                && invoice
-                    .lines
-                    .data
+    fn active_invoices(&self) -> impl Iterator<Item = &Invoice> {
+        self.data
+            .iter()
+            .filter(|invoice| invoice.status.as_deref() != Some("void"))
+    }
+
+    pub(super) fn paid_invoices(&self) -> impl Iterator<Item = (String, u64)> + '_ {
+        self.active_invoices()
+            .filter(|invoice| invoice.currency == "usd" && invoice.amount_paid > 0)
+            .map(|invoice| (invoice.id.clone(), invoice.amount_paid))
+    }
+
+    pub(super) fn unexpected_invoices(
+        &self,
+        periods: &[&Period],
+        earliest_start: u64,
+        closed_through: u64,
+    ) -> usize {
+        self.active_invoices()
+            .filter(|invoice| {
+                let lines = &invoice.lines.data;
+                let expected =
+                    |line: &Line| periods.iter().any(|period| line.period.matches(period));
+                let relevant = lines
                     .iter()
-                    .any(|line| line.kind == "subscription" && line.period.matches(period))
-            {
-                count += 1;
-                invoice.compare(period, check);
+                    .any(|line| (line.is_plan() || line.is_storage()) && expected(line));
+                let unknown_storage = lines.iter().any(|line| {
+                    line.is_storage() && line.period.end > earliest_start && !expected(line)
+                });
+                // A normal advance renewal may precede the next closed window's input.
+                let advance_renewal = lines.iter().filter(|line| line.is_plan()).count() == 1
+                    && lines.iter().all(Line::valid_component)
+                    && lines
+                        .iter()
+                        .any(|line| line.is_plan() && line.period.end > closed_through);
+                unknown_storage || (!relevant && !advance_renewal)
+            })
+            .count()
+    }
+
+    pub(super) fn compare(&self, period: &Period, check: &mut Check) {
+        let mut plan_invoices = 0;
+        let mut storage_lines = Vec::new();
+        // Stripe charges the plan in advance. A settled storage line for this
+        // period may be on that invoice, a renewal, or another linked invoice.
+        for invoice in self.active_invoices() {
+            let (plan, storage): (Vec<_>, Vec<_>) = invoice
+                .lines
+                .data
+                .iter()
+                .filter(|line| (line.is_plan() || line.is_storage()) && line.period.matches(period))
+                .partition(|line| line.is_plan());
+            if !plan.is_empty() {
+                plan_invoices += 1;
+                if !matches!(plan.as_slice(), [line] if line.matches_plan(period)) {
+                    check.findings.insert(Finding::EntitlementMismatch);
+                }
+            }
+            if !plan.is_empty() || !storage.is_empty() {
+                invoice.check_payment(check);
+                storage_lines.extend(storage);
             }
         }
-        match count {
-            0 => check.findings.insert(Finding::MissingInvoice),
-            1 => false,
-            _ => check.findings.insert(Finding::DuplicateInvoice),
-        };
+        if plan_invoices == 0 {
+            check.findings.insert(Finding::MissingInvoice);
+        }
+        if plan_invoices > 1 {
+            check.findings.insert(Finding::DuplicateInvoice);
+        }
+        if let Some(expected) = period.metered_cents {
+            let storage_matches = match storage_lines.as_slice() {
+                [] => expected == 0,
+                [line] => line.valid_component() && line.amount == expected as i64,
+                _ => false,
+            };
+            if !storage_matches {
+                check.findings.insert(Finding::StorageMismatch);
+            }
+        }
     }
 }
 
 impl Invoice {
-    fn compare(&self, period: &Period, check: &mut Check) {
-        if self.currency == "usd" {
-            check.payments.insert(self.id.clone(), self.amount_paid);
-        }
-        if self.currency != "usd" || self.status.as_deref() != Some("paid") {
+    fn check_payment(&self, check: &mut Check) {
+        let line_total = self.lines.data.iter().try_fold(0i64, |total, line| {
+            if line.valid_component() {
+                total.checked_add(line.amount)
+            } else {
+                None
+            }
+        });
+        if self.currency != "usd"
+            || self.status.as_deref() != Some("paid")
+            || line_total != Some(self.total)
+            || u64::try_from(self.total).ok() != Some(self.amount_paid)
+            || self.lines.data.iter().filter(|line| line.is_plan()).count() > 1
+        {
             check.findings.insert(Finding::InvoicePaymentMismatch);
         }
         if self
@@ -144,33 +216,6 @@ impl Invoice {
             .is_none_or(|charge| !charge.matches(self))
         {
             check.findings.insert(Finding::ReceiptMismatch);
-        }
-
-        let (plan_lines, items): (Vec<_>, Vec<_>) = self
-            .lines
-            .data
-            .iter()
-            .partition(|line| line.kind == "subscription");
-        if !matches!(plan_lines.as_slice(), [line] if line.matches_plan(period)) {
-            check.findings.insert(Finding::EntitlementMismatch);
-        }
-        if let Some(expected) = period.metered_cents {
-            let storage_matches = match items.as_slice() {
-                [] => expected == 0,
-                [line] => {
-                    line.kind == "invoiceitem"
-                        && line.metadata.billing_component.as_deref() == Some("storage")
-                        && line.matches_amount(period, expected)
-                }
-                _ => false,
-            };
-            if !storage_matches {
-                check.findings.insert(Finding::StorageMismatch);
-            }
-            let total = period.plan_cents as i64 + expected as i64;
-            if self.total != total || self.amount_paid != total as u64 {
-                check.findings.insert(Finding::InvoicePaymentMismatch);
-            }
         }
     }
 }
@@ -182,20 +227,33 @@ impl LinePeriod {
 }
 
 impl Line {
-    fn matches_amount(&self, period: &Period, cents: u64) -> bool {
+    fn is_plan(&self) -> bool {
+        self.kind == "subscription"
+    }
+
+    fn is_storage(&self) -> bool {
+        self.kind == "invoiceitem" && self.metadata.billing_component.as_deref() == Some("storage")
+    }
+
+    fn valid_component(&self) -> bool {
         !self.livemode
             && !self.proration
             && self.currency == "usd"
             && self.quantity == Some(1)
-            && self.amount == cents as i64
-            && self.period.matches(period)
+            && self.amount >= 0
+            && (self.is_storage()
+                || self.is_plan()
+                    && self
+                        .price
+                        .as_ref()
+                        .is_some_and(|price| !price.livemode && stripe_id(&price.id, "price_")))
     }
 
     fn matches_plan(&self, period: &Period) -> bool {
-        self.matches_amount(period, period.plan_cents)
+        self.valid_component()
+            && self.amount == period.plan_cents as i64
             && self.price.as_ref().is_some_and(|price| {
-                !price.livemode
-                    && price.id == period.price_id
+                price.id == period.price_id
                     && price
                         .lookup_key
                         .as_deref()

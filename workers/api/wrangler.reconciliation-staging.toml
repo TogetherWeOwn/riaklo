@@ -21,11 +21,16 @@ enabled = true
 [build]
 command = "worker-build --release . --locked"
 
+[triggers]
+crons = ["7 * * * *"]
+
 [vars]
 APP_NAME = "Account"
 AUTH_ENABLED = "true"
 BILLING_TEST_ENABLED = "true"
 BILLING_RECON_TEST_ENABLED = "false"
+BILLING_RECON_TEST_CRON = "7 * * * *"
+BILLING_RECON_SPEND_LIMIT_CENTS = "2500"
 # Supply the test site's actual issuer, registered beacon, and test catalog.
 AUTH_ISSUER = "https://localhost"
 AUTH_EMAIL_FROM = "fixture@example.test"
@@ -37,6 +42,10 @@ OIDC_CLIENTS = '''
 
 [secrets]
 required = ["OIDC_SIGNING_KEY", "STRIPE_TEST_SECRET_KEY", "STRIPE_WEBHOOK_SECRET"]
+
+[[services]]
+binding = "BILLING_RECON_ALERTS"
+service = "ts-riaklo-corebillingrecon-alerts"
 
 [[d1_databases]]
 binding = "ACCOUNTS_DB"

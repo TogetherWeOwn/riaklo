@@ -120,7 +120,6 @@ async fn scheduled(event: ScheduledEvent, env: Env, _ctx: ScheduleContext) {
                 console_error!("billing_reconciliation_failed {request_id}");
             }
         }
-        return;
     }
     if auth::prune(env).await.is_err() {
         if let Ok(request_id) = request_id() {

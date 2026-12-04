@@ -52,9 +52,13 @@ fn invoice(period: &Period) -> Value {
     })
 }
 
+fn invoices(data: Vec<Value>) -> InvoiceList {
+    serde_json::from_value(json!({"has_more": false, "data": data})).unwrap()
+}
+
 fn compare(period: &Period, data: Vec<Value>) -> Check {
-    let invoices: InvoiceList =
-        serde_json::from_value(json!({"has_more": false, "data": data})).unwrap();
+    let invoices = invoices(data);
+    assert!(invoices.complete_for(&period.subscription));
     let mut check = Check::for_period(period);
     invoices.compare(period, &mut check);
     check
@@ -66,9 +70,48 @@ fn a_paid_invoice_and_receipt_match_pinned_entitlements_and_metered_storage() {
     assert!(period.metered_cents.unwrap() > 0);
     let check = compare(&period, vec![invoice(&period)]);
     assert!(check.findings.is_empty());
+}
+
+#[test]
+fn storage_matches_on_the_next_renewal_and_unexpected_spend_is_counted() {
+    let period = period();
+    let mut original = invoice(&period);
+    original["lines"]["data"].as_array_mut().unwrap().pop();
+    for path in ["total", "amount_paid"] {
+        original[path] = json!(period.plan_cents);
+    }
+    original["charge"]["amount"] = json!(period.plan_cents);
+
+    let mut renewal = invoice(&period);
+    renewal["id"] = json!("in_renewal");
+    renewal["charge"]["invoice"] = json!("in_renewal");
+    renewal["lines"]["data"][0]["period"] =
+        json!({"start": period.period_end, "end": period.period_end + 2_592_000});
+    let invoices_for_renewal = invoices(vec![original.clone(), renewal.clone()]);
     assert_eq!(
-        check.payments["in_fixture"],
-        period.plan_cents + period.metered_cents.unwrap()
+        invoices_for_renewal.unexpected_invoices(
+            &[&period],
+            period.period_start,
+            period.period_end
+        ),
+        0
+    );
+    assert!(compare(&period, vec![original.clone(), renewal.clone()])
+        .findings
+        .is_empty());
+
+    let mut unexpected = original.clone();
+    unexpected["id"] = json!("in_extra");
+    unexpected["lines"]["data"][0]["proration"] = json!(true);
+    unexpected["lines"]["data"][0]["period"]["start"] = json!(period.period_start + 10);
+    let all = invoices(vec![original, renewal, unexpected]);
+    assert_eq!(
+        all.unexpected_invoices(&[&period], period.period_start, period.period_end),
+        1
+    );
+    assert_eq!(
+        all.paid_invoices().map(|(_, amount)| amount).sum::<u64>(),
+        period.plan_cents * 3 + period.metered_cents.unwrap()
     );
 }
 
@@ -99,7 +142,7 @@ fn duplicate_invoices_and_offsetting_plan_and_usage_errors_are_visible() {
     duplicate["charge"]["invoice"] = json!("in_duplicate");
     assert_eq!(
         compare(&period, vec![matched.clone(), duplicate]).findings,
-        [Finding::DuplicateInvoice].into()
+        [Finding::DuplicateInvoice, Finding::StorageMismatch].into()
     );
     let mut wrong = matched;
     wrong["lines"]["data"][0]["amount"] = json!(period.plan_cents + 1);
@@ -119,8 +162,6 @@ fn live_or_truncated_provider_data_cannot_pass_reconciliation() {
     ] {
         let mut invoice = invoice(&period);
         invoice[field] = value;
-        let report = compare(&period, vec![invoice]);
-        assert_eq!(report.findings, [Finding::IncompleteStripeData].into());
-        assert!(report.payments.is_empty());
+        assert!(!invoices(vec![invoice]).complete_for(&period.subscription));
     }
 }

@@ -8,6 +8,7 @@ use worker::{wasm_bindgen::JsValue, Env, Method, Request, RequestInit, Result};
 use super::{now, stripe::Event, unavailable, Billing, Plan};
 
 const LOOKBACK: u64 = 30 * 86_400;
+const SETTLEMENT_GRACE: u64 = 2 * 3600;
 const MAX_PERIODS: usize = 20;
 
 #[derive(Deserialize)]
@@ -22,7 +23,7 @@ struct Period {
     metered_cents: Option<u64>,
 }
 
-#[derive(Debug, Ord, PartialOrd, Eq, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, Ord, PartialOrd, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 enum Finding {
     MissingMeter,
@@ -32,6 +33,7 @@ enum Finding {
     StorageMismatch,
     InvoicePaymentMismatch,
     ReceiptMismatch,
+    UnexpectedInvoice,
     IncompleteStripeData,
     StripeUnavailable,
 }
@@ -39,7 +41,6 @@ enum Finding {
 #[derive(Default)]
 struct Check {
     findings: BTreeSet<Finding>,
-    payments: BTreeMap<String, u64>,
 }
 
 impl Check {
@@ -108,6 +109,7 @@ impl Billing<'_> {
     }
 
     async fn reconcile_invoices(&self, checked_at: u64) -> Result<()> {
+        let closed_through = checked_at.saturating_sub(SETTLEMENT_GRACE);
         let spend_limit_cents = self
             .env
             .var("BILLING_RECON_SPEND_LIMIT_CENTS")?
@@ -128,7 +130,7 @@ impl Billing<'_> {
             .bind(&[
                 self.issuer.as_str().into(),
                 number(checked_at.saturating_sub(LOOKBACK)),
-                number(checked_at.saturating_sub(900)),
+                number(closed_through),
                 number(MAX_PERIODS as u64 + 1),
             ])?
             .all()
@@ -136,37 +138,67 @@ impl Billing<'_> {
             .results::<Period>()?;
         let incomplete_run = periods.len() > MAX_PERIODS;
         periods.truncate(MAX_PERIODS);
+        let mut subscriptions = BTreeMap::<&str, Vec<&Period>>::new();
+        for period in &periods {
+            subscriptions
+                .entry(&period.subscription)
+                .or_default()
+                .push(period);
+        }
 
         let mut findings = BTreeMap::new();
         let mut updates = Vec::with_capacity(periods.len());
         let mut payments = BTreeMap::new();
-        for period in &periods {
-            let mut check = Check::for_period(period);
-            match self.stripe.invoices(period, checked_at).await {
-                Ok(invoices) => invoices.compare(period, &mut check),
-                Err(_) => {
-                    check.findings.insert(Finding::StripeUnavailable);
+        for (subscription, windows) in subscriptions {
+            let earliest_start = windows
+                .iter()
+                .map(|period| period.period_start)
+                .min()
+                .ok_or_else(unavailable)?;
+            let invoices = match self
+                .stripe
+                .invoices(subscription, earliest_start, checked_at)
+                .await
+            {
+                Ok(invoices) if invoices.complete_for(subscription) => Ok(invoices),
+                Ok(_) => Err(Finding::IncompleteStripeData),
+                Err(_) => Err(Finding::StripeUnavailable),
+            };
+            if let Ok(invoices) = &invoices {
+                payments.extend(invoices.paid_invoices());
+                let unexpected =
+                    invoices.unexpected_invoices(&windows, earliest_start, closed_through);
+                if unexpected > 0 {
+                    *findings.entry(Finding::UnexpectedInvoice).or_insert(0) += unexpected;
                 }
             }
-            payments.append(&mut check.payments);
-            let period_findings = serde_json::to_string(&check.findings)?;
-            updates.push(
-                self.db
-                    .0
-                    .prepare(
-                        "UPDATE billing_recon_periods SET checked_at = ?1, findings = ?2
+            for period in windows {
+                let mut check = Check::for_period(period);
+                match &invoices {
+                    Ok(invoices) => invoices.compare(period, &mut check),
+                    Err(finding) => {
+                        check.findings.insert(*finding);
+                    }
+                }
+                let period_findings = serde_json::to_string(&check.findings)?;
+                updates.push(
+                    self.db
+                        .0
+                        .prepare(
+                            "UPDATE billing_recon_periods SET checked_at = ?1, findings = ?2
                          WHERE checkout_id = ?3 AND period_start = ?4
                            AND (checked_at IS NULL OR checked_at <= ?1)",
-                    )
-                    .bind(&[
-                        number(checked_at),
-                        period_findings.into(),
-                        period.checkout_id.as_str().into(),
-                        number(period.period_start),
-                    ])?,
-            );
-            for finding in check.findings {
-                *findings.entry(finding).or_insert(0) += 1;
+                        )
+                        .bind(&[
+                            number(checked_at),
+                            period_findings.into(),
+                            period.checkout_id.as_str().into(),
+                            number(period.period_start),
+                        ])?,
+                );
+                for finding in check.findings {
+                    *findings.entry(finding).or_insert(0) += 1;
+                }
             }
         }
         if !updates.is_empty() {
