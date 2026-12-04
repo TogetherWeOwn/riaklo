@@ -147,3 +147,21 @@ class Stateless(unittest.TestCase):
         rc, _ = run(cf, "--workers-only", "--apply", prs={8: "merged"})
         self.assertEqual(rc, 0)
         self.assertEqual(cf.deleted, ["workers/scripts/ts-sonari-pr8-web?force=true"])
+
+    def test_completed_site_cleanup_does_not_wait_for_pr_close(self):
+        cf = FakeCF(scripts=[
+            {"id": "ts-sonari-pr8-web", "created_on": iso(1)},
+            {"id": "ts-sonari-pr89-web", "created_on": iso(1)},
+        ])
+        rc, output = run(cf, "--workers-only", "--apply", "--delete-site", "--only", "ts-sonari-pr8")
+        self.assertEqual(rc, 0)
+        self.assertIn("proof recorded", output)
+        self.assertEqual(cf.deleted, ["workers/scripts/ts-sonari-pr8-web?force=true"])
+
+    def test_completed_site_cleanup_requires_exact_key(self):
+        cf = FakeCF()
+        for key in ("ts-sonari-pr8-web", "ts-sonari-", "ts-other-pr8", ""):
+            with self.subTest(key=key), contextlib.redirect_stderr(io.StringIO()):
+                with self.assertRaises(SystemExit):
+                    run(cf, "--workers-only", "--apply", "--delete-site", "--only", key)
+        self.assertEqual(cf.deleted, [])
