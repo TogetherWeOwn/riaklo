@@ -1,0 +1,122 @@
+name: Core API release
+
+on:
+  workflow_dispatch:
+    inputs:
+      target:
+        description: Deploy the core API to the isolated test site or release it through the production gate
+        required: true
+        type: choice
+        options: [test, production]
+      ci_run:
+        description: Successful CI run ID for the exact main commit
+        required: true
+        type: string
+      staging_run:
+        description: Successful core API test-site run ID for this CI artifact (production only)
+        type: string
+      release_record:
+        description: T3 thread link with §2 step 8 evidence and approval (production only)
+        type: string
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: deploy-core-api-${{ inputs.target }}
+  cancel-in-progress: false
+
+jobs:
+  candidate:
+    name: Verify the release artifact
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Verify main CI and release evidence
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARGET: ${{ inputs.target }}
+          CI_RUN: ${{ inputs.ci_run }}
+          STAGING_RUN: ${{ inputs.staging_run }}
+          RELEASE_RECORD: ${{ inputs.release_record }}
+        run: |
+          [[ "$CI_RUN" =~ ^[0-9]+$ ]]
+          repo="repos/$GITHUB_REPOSITORY"
+          gh api "$repo/actions/runs/$CI_RUN" |
+            jq -e --arg sha "$GITHUB_SHA" 'select(
+              .path == ".github/workflows/ci.yml" and .event == "push" and
+              .head_branch == "main" and .head_sha == $sha and .conclusion == "success"
+            ) | true'
+          case "$TARGET" in
+            test)
+              [[ -z "$STAGING_RUN" && -z "$RELEASE_RECORD" ]]
+              ;;
+            production)
+              [[ "$STAGING_RUN" =~ ^[0-9]+$ ]]
+              [[ "$RELEASE_RECORD" =~ ^(mcp:[0-9a-f-]{36}|https://[^[:space:]]+)$ ]]
+              gh api "$repo/actions/runs/$STAGING_RUN" |
+                jq -e --arg sha "$GITHUB_SHA" 'select(
+                  .path == ".github/workflows/core-api-release.yml" and .event == "workflow_dispatch" and
+                  .head_branch == "main" and .head_sha == $sha and .conclusion == "success"
+                ) | true'
+              gh api "$repo/actions/runs/$STAGING_RUN/jobs" |
+                jq -e 'any(.jobs[]; .name == "Deploy and verify the core API test site" and .conclusion == "success")'
+              printf 'Release record %s\nStaged build %s at %s\n' "$RELEASE_RECORD" "$STAGING_RUN" "$GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
+              ;;
+            *) exit 2 ;;
+          esac
+
+  deploy:
+    name: ${{ inputs.target == 'test' && 'Deploy and verify the core API test site' || 'Deploy core API production' }}
+    needs: candidate
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment:
+      name: ${{ inputs.target == 'test' && 'staging' || 'production' }}
+      deployment: ${{ inputs.target == 'production' }}
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: workers/api/package-lock.json
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: core-api-worker
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.ci_run }}
+      - run: npm ci --prefix workers/api --ignore-scripts --no-audit --no-fund
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        if: inputs.target == 'production'
+        with:
+          name: core-api-stage-proof
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.staging_run }}
+          path: ${{ runner.temp }}/stage-proof
+      - name: Match the production bundle to the staged bundle
+        if: inputs.target == 'production'
+        run: sha256sum --strict --check "$RUNNER_TEMP/stage-proof/core-api.sha256"
+      - run: tar -xzf core-api-worker.tar.gz
+      - name: Apply D1 migrations and deploy the core API
+        env:
+          TARGET: ${{ inputs.target }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CORE_API_CLOUDFLARE_API_TOKEN || secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          CORE_API_D1_ID: ${{ vars.CORE_API_D1_ID }}
+          WRANGLER_SEND_METRICS: 'false'
+        run: python3 -B .github/scripts/deploy_core_api.py "$TARGET"
+      - name: Record the staged artifact digest
+        if: inputs.target == 'test'
+        run: sha256sum core-api-worker.tar.gz > "$RUNNER_TEMP/core-api.sha256"
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        if: inputs.target == 'test'
+        with:
+          name: core-api-stage-proof
+          path: ${{ runner.temp }}/core-api.sha256
+          if-no-files-found: error
+          retention-days: 14

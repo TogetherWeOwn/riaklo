@@ -8,7 +8,7 @@ use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use futures_util::StreamExt;
 use serde_json::json;
 use url::Url;
-use worker::{console_error, Env, Error, Method, Request, Response, Result};
+use worker::{Env, Error, Method, Request, Response, Result};
 
 use protocol::{digest, token_shape, Client, Params, Signing};
 use store::{Store, SESSION_TTL};
@@ -99,30 +99,22 @@ pub(super) async fn serve(req: Request, env: &Env, request_id: &str) -> Result<R
     .await;
     match result {
         Ok(response) => Ok(response),
-        Err(_) => {
-            console_error!("authentication request failed ({request_id})");
-            plain_error(
-                "The account service is temporarily unavailable.",
-                503,
-                request_id,
-            )
-        }
+        Err(_) => plain_error(
+            "The account service is temporarily unavailable.",
+            503,
+            request_id,
+        ),
     }
 }
 
-pub(super) async fn prune(env: Env) {
+pub(super) async fn prune(env: Env) -> Result<()> {
     if env
         .var("AUTH_ENABLED")
         .is_ok_and(|var| var.to_string() == "true")
     {
-        let result = match env.d1("ACCOUNTS_DB") {
-            Ok(db) => Store(db).prune().await,
-            Err(error) => Err(error),
-        };
-        if result.is_err() {
-            console_error!("expired authentication record cleanup failed");
-        }
+        Store(env.d1("ACCOUNTS_DB")?).prune().await?;
     }
+    Ok(())
 }
 
 impl Auth<'_> {

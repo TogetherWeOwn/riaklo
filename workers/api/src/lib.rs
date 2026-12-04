@@ -1,46 +1,99 @@
 mod auth;
 
-use worker::*;
+use worker::{
+    js_sys::{futures::JsFuture, Promise},
+    wasm_bindgen::{prelude::wasm_bindgen, JsValue},
+    *,
+};
+
+#[wasm_bindgen(inline_js = "
+export function logRequestId(ctx, requestId, serverError) {
+    return ctx.exports.default.writeRequestId(requestId, serverError);
+}
+")]
+extern "C" {
+    #[wasm_bindgen(catch, js_name = logRequestId)]
+    fn log_request_id(
+        ctx: &worker_sys::Context,
+        request_id: &str,
+        server_error: bool,
+    ) -> std::result::Result<Promise, JsValue>;
+}
+
+#[wasm_bindgen(js_name = writeRequestId)]
+pub async fn write_request_id(request_id: String, server_error: bool) {
+    if request_id.len() != 32 || !request_id.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return;
+    }
+    if server_error {
+        console_error!("{request_id}");
+    } else {
+        console_log!("{request_id}");
+    }
+}
 
 #[event(fetch)]
-async fn fetch(req: Request, env: Env, _ctx: Context) -> Result<Response> {
-    let request_id = req
-        .headers()
-        .get("CF-Ray")?
-        .filter(|value| {
-            value.len() <= 64
-                && value
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b == b'-')
-        })
-        .unwrap_or(auth::random_token()?);
-    let response = if req.path() == "/health" {
-        let app = env
-            .var("APP_NAME")
-            .map(|v| v.to_string())
-            .unwrap_or_default();
-        let sha = env
-            .var("GIT_SHA")
-            .map(|v| v.to_string())
-            .unwrap_or_default();
-        let mut response = Response::ok(suite_core::health_body(&app, &sha))?;
-        response
-            .headers_mut()
-            .set("Content-Type", "application/json")?;
-        response
-    } else {
-        auth::serve(req, &env, &request_id).await?
+async fn fetch(req: Request, env: Env, ctx: Context) -> Result<Response> {
+    let request_id = request_id()?;
+    let mut response = match serve(req, &env, &request_id).await {
+        Ok(response) => response,
+        Err(_) => request_error("The service is temporarily unavailable.", 503, &request_id)?,
     };
-    response.headers().set("X-Request-ID", &request_id)?;
-    response.headers().set("Cache-Control", "no-store")?;
-    response.headers().set("Referrer-Policy", "same-origin")?;
+    let status = response.status_code();
+    if status >= 400 {
+        // The loopback RPC receives only the ID and severity. A console log made
+        // in the fetch handler also gets the inbound request URL in its metadata.
+        if let Ok(log) = log_request_id(ctx.as_ref(), &request_id, status >= 500) {
+            ctx.wait_until(async move {
+                let _ = JsFuture::from(log).await;
+            });
+        }
+    }
+    response.headers_mut().set("X-Request-ID", &request_id)?;
+    response.headers_mut().set("Cache-Control", "no-store")?;
     response
-        .headers()
+        .headers_mut()
+        .set("Referrer-Policy", "same-origin")?;
+    response
+        .headers_mut()
         .set("X-Content-Type-Options", "nosniff")?;
     Ok(response)
 }
 
+async fn serve(req: Request, env: &Env, request_id: &str) -> Result<Response> {
+    if req.path() != "/health" {
+        return auth::serve(req, env, request_id).await;
+    }
+    let app = env
+        .var("APP_NAME")
+        .map(|v| v.to_string())
+        .unwrap_or_default();
+    let sha = env
+        .var("GIT_SHA")
+        .map(|v| v.to_string())
+        .unwrap_or_default();
+    let mut response = Response::ok(suite_core::health_body(&app, &sha))?;
+    response
+        .headers_mut()
+        .set("Content-Type", "application/json")?;
+    Ok(response)
+}
+
+fn request_error(message: &str, status: u16, request_id: &str) -> Result<Response> {
+    Response::error(format!("{message}\nRequest ID {request_id}"), status)
+}
+
+fn request_id() -> Result<String> {
+    let mut random = [0; 16];
+    getrandom::fill(&mut random).map_err(|_| Error::RustError("Request ID unavailable".into()))?;
+    Ok(format!("{:032x}", u128::from_be_bytes(random)))
+}
+
 #[event(scheduled)]
 async fn scheduled(_event: ScheduledEvent, env: Env, _ctx: ScheduleContext) {
-    auth::prune(env).await;
+    if auth::prune(env).await.is_err() {
+        if let Ok(request_id) = request_id() {
+            console_error!("{request_id}");
+        }
+    }
 }
