@@ -1,14 +1,15 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { createHash, generateKeyPairSync, randomBytes } from "node:crypto";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { once } from "node:events";
 import { test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
-import { chromium } from "playwright";
+import { chromium, request as createRequest } from "playwright";
+import { assertSessions, sessionFixture } from "./session-fixture.mjs";
 
 const wrangler = "./node_modules/.bin/wrangler";
 const config = "wrangler.auth-staging.toml";
@@ -22,27 +23,47 @@ async function openPort() {
   return port;
 }
 
-async function startWorker(t, client) {
+async function startWorker(t, clients, fixture) {
   const directory = await mkdtemp(join(tmpdir(), "account-worker-"));
   const port = await openPort();
   const issuer = `https://localhost:${port}`;
   const secretFile = join(directory, "fixture.env");
   const { privateKey } = generateKeyPairSync("ec", { namedCurve: "prime256v1" });
-  await writeFile(secretFile, `OIDC_SIGNING_KEY=${privateKey.export({ format: "jwk" }).d}\n`, { mode: 0o600 });
+  const secrets = [`OIDC_SIGNING_KEY=${privateKey.export({ format: "jwk" }).d}`];
+  if (fixture) secrets.push(`ACCOUNT_CLOSURE_KEYS=${JSON.stringify(fixture.keys)}`);
+  await writeFile(secretFile, secrets.join("\n") + "\n", { mode: 0o600 });
   const env = {
     ...process.env,
     WRANGLER_SEND_METRICS: "false",
     CLOUDFLARE_LOAD_DEV_VARS_FROM_DOT_ENV: "true",
   };
   t.after(() => rm(directory, { recursive: true, force: true }));
+  let workerConfig = config;
+  if (fixture) {
+    workerConfig = join(directory, "wrangler.toml");
+    const source = await readFile(config, "utf8");
+    await writeFile(workerConfig, source
+      .replace(/^main = .*$/m, `main = ${JSON.stringify(resolve("build/index.js"))}`)
+      .replace(/^command = .*$/m, `$&\ncwd = ${JSON.stringify(resolve("."))}`)
+      .replace(/^migrations_dir = .*$/m, `migrations_dir = ${JSON.stringify(resolve("migrations"))}`)
+      .replace('["OIDC_SIGNING_KEY"]', '["OIDC_SIGNING_KEY", "ACCOUNT_CLOSURE_KEYS"]'));
+  }
   execFileSync(wrangler, [
-    "d1", "migrations", "apply", "ACCOUNTS_DB", "--local", "--config", config,
+    "d1", "migrations", "apply", "ACCOUNTS_DB", "--local", "--config", workerConfig,
     "--persist-to", directory,
   ], { env });
+  if (fixture) {
+    const seed = join(directory, "fixture.sql");
+    await writeFile(seed, fixture.sql, { mode: 0o600 });
+    execFileSync(wrangler, [
+      "d1", "execute", "ACCOUNTS_DB", "--local", "--config", workerConfig,
+      "--persist-to", directory, "--file", seed,
+    ], { env });
+  }
   const processGroup = spawn(wrangler, [
-    "dev", "--local", "--config", config, "--local-protocol", "https",
+    "dev", "--local", "--config", workerConfig, "--local-protocol", "https",
     "--ip", "127.0.0.1", "--port", String(port), "--persist-to", directory,
-    "--var", `AUTH_ISSUER:${issuer}`, "--var", `OIDC_CLIENTS:${JSON.stringify([client])}`,
+    "--var", `AUTH_ISSUER:${issuer}`, "--var", `OIDC_CLIENTS:${JSON.stringify(clients)}`,
     "--env-file", secretFile, "--show-interactive-dev-session=false",
   ], { env, detached: true, stdio: ["ignore", "pipe", "pipe"] });
   let output = "";
@@ -72,10 +93,10 @@ test("magic link and passkey issue the same OIDC subject, with one-time grants a
   const clientOrigin = `http://localhost:${relyingParty.address().port}`;
   const redirect = `${clientOrigin}/callback`;
   const signout = `${clientOrigin}/signed-out`;
-  const issuer = await startWorker(t, {
+  const issuer = await startWorker(t, [{
     id: "staging-client", name: "Staging client",
     redirect_uris: [redirect], post_logout_redirect_uris: [signout],
-  });
+  }]);
   const browser = await chromium.launch();
   t.after(() => browser.close());
   const context = await browser.newContext({ ignoreHTTPSErrors: true });
@@ -228,4 +249,17 @@ test("magic link and passkey issue the same OIDC subject, with one-time grants a
   await page.waitForURL(`${redirect}?*`);
   const second = await checkToken(await exchange(codeFromCallback()));
   assert.equal(second.identity.sub, first.identity.sub);
+  const sessionList = await request.get(`${issuer}/api/sessions`);
+  assert.equal(sessionList.status(), 200);
+  const { sessions: [current] } = await sessionList.json();
+  assert.match(current.device, /^Chrome/);
+  assert.equal(current.current, true);
+});
+
+test("manage sessions, rotate or revoke app grants, and deliver closure events", { timeout: 240_000 }, async (t) => {
+  const fixture = sessionFixture();
+  const issuer = await startWorker(t, fixture.clients, fixture);
+  const request = await createRequest.newContext({ ignoreHTTPSErrors: true });
+  t.after(() => request.dispose());
+  await assertSessions(request, issuer, fixture);
 });

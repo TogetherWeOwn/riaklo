@@ -1,7 +1,9 @@
 mod browser;
+mod closures;
 mod oidc;
 mod passkeys;
 mod protocol;
+mod sessions;
 mod store;
 
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
@@ -124,7 +126,10 @@ impl Auth<'_> {
         }
         let method = req.method();
         if method == Method::Post
-            && !matches!(path, "/token" | "/userinfo")
+            && !matches!(
+                path,
+                "/token" | "/userinfo" | "/api/account-closures" | "/api/account-closures/ack"
+            )
             && req.headers().get("origin")?.as_deref() != Some(&self.settings.issuer)
         {
             return self.api_error("invalid_origin", 403);
@@ -149,12 +154,32 @@ impl Auth<'_> {
 
         match (method, path) {
             (Method::Get, "/.well-known/openid-configuration") => {
-                Response::from_json(&protocol::discovery(&self.settings.issuer))
+                Response::from_json(&protocol::discovery(
+                    &self.settings.issuer,
+                    self.settings
+                        .clients
+                        .iter()
+                        .any(|client| client.allow_refresh),
+                ))
             }
             (Method::Get, "/jwks.json") => Response::from_json(&self.settings.signing.jwks()),
             (Method::Get, "/authorize") => self.authorize(&req).await,
             (Method::Post, "/token") => self.token(&mut req).await,
             (Method::Get | Method::Post, "/userinfo") => self.userinfo(&req).await,
+            (Method::Get, "/api/sessions" | "/account/sessions") => {
+                self.sessions(&req, path == "/account/sessions").await
+            }
+            (Method::Post, "/api/sessions/revoke" | "/account/sessions/revoke") => {
+                self.revoke_sessions(&mut req, path.starts_with("/account/"), false)
+                    .await
+            }
+            (Method::Post, "/api/sessions/revoke-all" | "/account/sessions/revoke-all") => {
+                self.revoke_sessions(&mut req, path.starts_with("/account/"), true)
+                    .await
+            }
+            (Method::Post, "/api/account-closures") => self.publish_closure(&mut req).await,
+            (Method::Get, "/api/account-closures") => self.pending_closures(&req).await,
+            (Method::Post, "/api/account-closures/ack") => self.ack_closure(&mut req).await,
             (Method::Get, "/") => self.account(&req).await,
             (Method::Get, "/signin") => self.signin(&req).await,
             (Method::Post, "/signin/email") => self.send_magic_link(&mut req).await,
@@ -193,9 +218,11 @@ impl Auth<'_> {
 
     async fn signed_in(&self, req: &Request, sub: &str, flow_hash: &str) -> Result<Response> {
         let old = cookie_hash(req, SESSION_COOKIE)?;
+        let agent = req.headers().get("user-agent")?.unwrap_or_default();
+        let device = sessions::device_label(&agent);
         let Some(token) = self
             .db
-            .start_session(sub, old.as_deref(), flow_hash)
+            .start_session(sub, old.as_deref(), flow_hash, &device)
             .await?
         else {
             return self.api_error("expired_signin", 400);

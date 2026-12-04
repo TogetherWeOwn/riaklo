@@ -58,6 +58,8 @@ pub(super) struct Client {
     pub redirect_uris: Vec<String>,
     #[serde(default)]
     pub post_logout_redirect_uris: Vec<String>,
+    #[serde(default)]
+    pub allow_refresh: bool,
 }
 
 pub(super) fn issuer(value: &str) -> Option<Url> {
@@ -118,7 +120,12 @@ pub(super) fn callback(redirect: &str, pairs: &[(&str, &str)]) -> url::Url {
     url
 }
 
-pub(super) fn discovery(iss: &str) -> Value {
+pub(super) fn discovery(iss: &str, refresh: bool) -> Value {
+    let grants = if refresh {
+        &["authorization_code", "refresh_token"][..]
+    } else {
+        &["authorization_code"][..]
+    };
     json!({
         "issuer": iss,
         "authorization_endpoint": format!("{iss}/authorize"),
@@ -128,7 +135,7 @@ pub(super) fn discovery(iss: &str) -> Value {
         "end_session_endpoint": format!("{iss}/logout"),
         "response_types_supported": ["code"],
         "response_modes_supported": ["query"],
-        "grant_types_supported": ["authorization_code"],
+        "grant_types_supported": grants,
         "scopes_supported": ["openid"],
         "subject_types_supported": ["public"],
         "id_token_signing_alg_values_supported": ["ES256"],

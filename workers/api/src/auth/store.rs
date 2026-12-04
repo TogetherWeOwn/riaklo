@@ -1,4 +1,4 @@
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use worker::{wasm_bindgen::JsValue, D1Database, D1PreparedStatement, Result};
 
 use super::protocol::{digest, Authorization, CODE_TTL, TOKEN_TTL};
@@ -9,12 +9,27 @@ pub(super) const SESSION_TTL: u64 = 7 * 24 * 60 * 60;
 const MAGIC_TTL: u64 = 10 * 60;
 const CHALLENGE_TTL: u64 = 5 * 60;
 const EMAIL_WINDOW: u64 = 10 * 60;
+const SEEN_INTERVAL: u64 = 60;
 
 #[derive(Deserialize)]
 pub(super) struct Session {
     pub sub: String,
     pub email: String,
     pub auth_time: u64,
+}
+
+#[derive(Deserialize, Serialize)]
+pub(super) struct SessionDetails {
+    pub id: String,
+    pub device: String,
+    pub created_at: u64,
+    pub last_seen_at: u64,
+    #[serde(deserialize_with = "sqlite_bool")]
+    pub current: bool,
+}
+
+fn sqlite_bool<'de, D: serde::Deserializer<'de>>(input: D) -> std::result::Result<bool, D::Error> {
+    Ok(u8::deserialize(input)? != 0)
 }
 
 #[derive(Deserialize)]
@@ -39,10 +54,18 @@ pub(super) struct Grant {
     pub authorization: String,
 }
 
+#[derive(Serialize)]
+pub(super) struct Tokens {
+    pub access_token: String,
+    pub expires_in: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub refresh_token: Option<String>,
+}
+
 pub(super) struct Store(pub D1Database);
 
 impl Store {
-    fn statement(&self, sql: &str, values: &[JsValue]) -> Result<D1PreparedStatement> {
+    pub(super) fn statement(&self, sql: &str, values: &[JsValue]) -> Result<D1PreparedStatement> {
         self.0.prepare(sql).bind(values)
     }
 
@@ -54,7 +77,7 @@ impl Store {
         self.statement(sql, values)?.first(None).await
     }
 
-    async fn scalar<T: for<'a> Deserialize<'a>>(
+    pub(super) async fn scalar<T: for<'a> Deserialize<'a>>(
         &self,
         sql: &str,
         values: &[JsValue],
@@ -64,12 +87,80 @@ impl Store {
     }
 
     pub async fn session(&self, hash: &str) -> Result<Option<Session>> {
-        self.row(
-            "SELECT s.sub, a.email, s.auth_time FROM auth_sessions s JOIN accounts a USING (sub)
-             WHERE s.token_hash = ? AND s.expires_at > ?",
-            &[hash.into(), epoch(now())],
+        let time = now();
+        let results = self
+            .0
+            .batch(vec![
+            self.touch_session(hash, time)?,
+            self.statement(
+                "SELECT s.sub, a.email, s.auth_time FROM auth_sessions s JOIN accounts a USING (sub)
+                 WHERE s.token_hash = ? AND s.expires_at > ?",
+                &[hash.into(), epoch(time)],
+            )?,
+        ])
+            .await?;
+        Ok(results[1].results::<Session>()?.into_iter().next())
+    }
+
+    fn touch_session(&self, hash: &str, time: u64) -> Result<D1PreparedStatement> {
+        self.statement(
+            "UPDATE session_details SET last_seen_at = ? WHERE last_seen_at <= ?
+             AND session_hash = (SELECT token_hash FROM auth_sessions
+                                 WHERE token_hash = ? AND expires_at > ?)",
+            &[
+                epoch(time),
+                epoch(time.saturating_sub(SEEN_INTERVAL)),
+                hash.into(),
+                epoch(time),
+            ],
+        )
+    }
+
+    pub async fn active_sessions(&self, hash: &str) -> Result<Vec<SessionDetails>> {
+        let time = now();
+        let results = self.0.batch(vec![
+            self.touch_session(hash, time)?,
+            self.statement(
+                "SELECT d.id, d.device, s.auth_time AS created_at, d.last_seen_at,
+                        (s.token_hash = ?) AS current
+                 FROM auth_sessions s JOIN session_details d ON d.session_hash = s.token_hash
+                 WHERE s.sub = (SELECT sub FROM auth_sessions WHERE token_hash = ? AND expires_at > ?)
+                   AND s.expires_at > ?
+                 ORDER BY current DESC, d.last_seen_at DESC, d.id",
+                &[hash.into(), hash.into(), epoch(time), epoch(time)],
+            )?,
+        ]).await?;
+        results[1].results()
+    }
+
+    pub async fn revoke_session(&self, caller: &str, id: &str) -> Result<Option<String>> {
+        let time = epoch(now());
+        self.scalar(
+            "DELETE FROM auth_sessions
+             WHERE sub = (SELECT sub FROM auth_sessions WHERE token_hash = ? AND expires_at > ?)
+               AND token_hash = (SELECT session_hash FROM session_details WHERE id = ?)
+               AND expires_at > ? RETURNING token_hash",
+            &[caller.into(), time.clone(), id.into(), time],
+            "token_hash",
         )
         .await
+    }
+
+    pub async fn revoke_all_sessions(&self, caller: &str) -> Result<bool> {
+        // Materialize the initiating account before deleting any row, including its calling session.
+        let result = self
+            .statement(
+                "WITH member AS MATERIALIZED
+                 (SELECT sub FROM auth_sessions WHERE token_hash = ? AND expires_at > ?)
+             DELETE FROM auth_sessions WHERE sub = (SELECT sub FROM member)",
+                &[caller.into(), epoch(now())],
+            )?
+            .run()
+            .await?;
+        Ok(result
+            .meta()?
+            .and_then(|meta| meta.changes)
+            .is_some_and(|count| count > 0))
     }
 
     pub async fn start_session(
@@ -77,6 +168,7 @@ impl Store {
         sub: &str,
         previous: Option<&str>,
         flow: &str,
+        device: &str,
     ) -> Result<Option<String>> {
         let session = random_token()?;
         let hash = digest(&session);
@@ -87,9 +179,14 @@ impl Store {
             self.statement(
                 "INSERT INTO auth_sessions
                  SELECT ?, ?, ?, ? FROM signin_flows
-                 WHERE token_hash = ? AND expires_at > ? AND ready_session_hash IS NULL",
+                 WHERE token_hash = ? AND expires_at > ? AND ready_session_hash IS NULL
+                 RETURNING token_hash",
                 &[hash.as_str().into(), sub.into(), epoch(auth_time), epoch(auth_time + SESSION_TTL),
                   flow.into(), epoch(auth_time)],
+            )?,
+            self.statement(
+                "UPDATE session_details SET device = ? WHERE session_hash = ?",
+                &[device.into(), hash.as_str().into()],
             )?,
             self.statement(
                 "UPDATE signin_flows SET ready_session_hash = ? WHERE token_hash = ?
@@ -102,11 +199,7 @@ impl Store {
                 &[nullable(previous), hash.into()],
             )?,
         ]).await?;
-        Ok(results[0]
-            .meta()?
-            .and_then(|meta| meta.changes)
-            .filter(|changes| *changes == 1)
-            .map(|_| session))
+        Ok((!results[0].results::<serde_json::Value>()?.is_empty()).then_some(session))
     }
 
     pub async fn logout(&self, session: Option<&str>, flow: Option<&str>) -> Result<()> {
@@ -325,22 +418,25 @@ impl Store {
         let token = random_token()?;
         let auth = serde_json::to_string(auth)?;
         let time = now();
-        Ok(self
-            .scalar::<String>(
-                "INSERT INTO authorization_codes
+        let results = self
+            .0
+            .batch(vec![
+                self.touch_session(session, time)?,
+                self.statement(
+                    "INSERT INTO authorization_codes
              SELECT ?, token_hash, ?, MIN(expires_at, ?) FROM auth_sessions
              WHERE token_hash = ? AND expires_at > ? RETURNING token_hash",
-                &[
-                    digest(&token).into(),
-                    auth.into(),
-                    epoch(time + CODE_TTL),
-                    session.into(),
-                    epoch(time),
-                ],
-                "token_hash",
-            )
-            .await?
-            .map(|_| token))
+                    &[
+                        digest(&token).into(),
+                        auth.into(),
+                        epoch(time + CODE_TTL),
+                        session.into(),
+                        epoch(time),
+                    ],
+                )?,
+            ])
+            .await?;
+        Ok((!results[1].results::<serde_json::Value>()?.is_empty()).then_some(token))
     }
 
     pub async fn redeem_code(
@@ -380,36 +476,146 @@ impl Store {
         Ok(consumed.map(|_| grant))
     }
 
-    pub async fn issue_access_token(&self, grant: &Grant) -> Result<Option<(String, u64)>> {
+    pub async fn issue_tokens(
+        &self,
+        grant: &Grant,
+        client_id: &str,
+        allow_refresh: bool,
+    ) -> Result<Option<Tokens>> {
         let token = random_token()?;
+        let token_hash = digest(&token);
+        let refresh = allow_refresh.then(random_token).transpose()?;
         let time = now();
         let expires_at = grant.expires_at.min(time + TOKEN_TTL);
-        Ok(self
-            .scalar::<String>(
+        let mut statements = vec![
+            self.touch_session(&grant.session_hash, time)?,
+            self.statement(
                 "INSERT INTO access_tokens
-             SELECT ?, token_hash, ? FROM auth_sessions WHERE token_hash = ? AND expires_at > ?
-             RETURNING token_hash",
+                 SELECT ?, token_hash, ? FROM auth_sessions WHERE token_hash = ? AND expires_at > ?",
                 &[
-                    digest(&token).into(),
+                    token_hash.into(),
                     epoch(expires_at),
                     grant.session_hash.as_str().into(),
                     epoch(time),
                 ],
-                "token_hash",
-            )
-            .await?
-            .map(|_| (token, expires_at - time)))
+            )?,
+        ];
+        if let Some(refresh) = &refresh {
+            let hash = digest(refresh);
+            statements.push(self.statement(
+                "INSERT INTO refresh_tokens (token_hash, session_hash, client_id, family)
+                 SELECT ?, token_hash, ?, ? FROM auth_sessions WHERE token_hash = ? AND expires_at > ?",
+                &[hash.as_str().into(), client_id.into(), hash.into(),
+                  grant.session_hash.as_str().into(), epoch(time)],
+            )?);
+        }
+        let results = self.0.batch(statements).await?;
+        Ok(results[1]
+            .meta()?
+            .and_then(|meta| meta.changes)
+            .filter(|count| *count == 1)
+            .map(|_| Tokens {
+                access_token: token,
+                expires_in: expires_at - time,
+                refresh_token: refresh,
+            }))
+    }
+
+    pub async fn rotate_refresh(&self, token: &str, client_id: &str) -> Result<Option<Tokens>> {
+        let old = digest(token);
+        let refresh = random_token()?;
+        let next = digest(&refresh);
+        let access = random_token()?;
+        let hash = digest(&access);
+        let time = now();
+        let results = self
+            .0
+            .batch(vec![
+                self.statement(
+                    "UPDATE refresh_tokens SET rotated_to = ?
+                 WHERE token_hash = ? AND client_id = ? AND rotated_to IS NULL
+                   AND session_hash IN (SELECT token_hash FROM auth_sessions WHERE expires_at > ?)",
+                    &[
+                        next.as_str().into(),
+                        old.as_str().into(),
+                        client_id.into(),
+                        epoch(time),
+                    ],
+                )?,
+                // Replay of a consumed token invalidates that client's entire refresh family.
+                self.statement(
+                    "DELETE FROM refresh_tokens WHERE family = (
+                    SELECT family FROM refresh_tokens
+                    WHERE token_hash = ? AND client_id = ? AND rotated_to <> ?
+                 )",
+                    &[old.as_str().into(), client_id.into(), next.as_str().into()],
+                )?,
+                self.statement(
+                    "INSERT INTO refresh_tokens (token_hash, session_hash, client_id, family)
+                 SELECT rotated_to, session_hash, client_id, family FROM refresh_tokens
+                 WHERE token_hash = ? AND rotated_to = ?",
+                    &[old.into(), next.as_str().into()],
+                )?,
+                self.statement(
+                    "INSERT INTO access_tokens
+                 SELECT ?, s.token_hash, MIN(s.expires_at, ?) FROM refresh_tokens r
+                 JOIN auth_sessions s ON r.session_hash = s.token_hash WHERE r.token_hash = ?
+                 RETURNING expires_at",
+                    &[hash.into(), epoch(time + TOKEN_TTL), next.as_str().into()],
+                )?,
+                self.statement(
+                    "UPDATE session_details SET last_seen_at = ? WHERE last_seen_at <= ?
+                 AND session_hash = (SELECT session_hash FROM refresh_tokens WHERE token_hash = ?)",
+                    &[
+                        epoch(time),
+                        epoch(time.saturating_sub(SEEN_INTERVAL)),
+                        next.into(),
+                    ],
+                )?,
+            ])
+            .await?;
+        #[derive(Deserialize)]
+        struct Expiry {
+            expires_at: u64,
+        }
+        Ok(results[3]
+            .results::<Expiry>()?
+            .into_iter()
+            .next()
+            .map(|row| Tokens {
+                access_token: access,
+                expires_in: row.expires_at - time,
+                refresh_token: Some(refresh),
+            }))
     }
 
     pub async fn userinfo(&self, token: &str) -> Result<Option<String>> {
         let time = now();
-        self.scalar(
-            "SELECT s.sub FROM access_tokens t JOIN auth_sessions s ON t.session_hash = s.token_hash
-             WHERE t.token_hash = ? AND t.expires_at > ? AND s.expires_at > ?",
-            &[digest(token).into(), epoch(time), epoch(time)],
-            "sub",
-        )
-        .await
+        let hash = digest(token);
+        let results = self.0.batch(vec![
+            self.statement(
+                "UPDATE session_details SET last_seen_at = ? WHERE last_seen_at <= ?
+                 AND session_hash = (
+                     SELECT s.token_hash FROM access_tokens t JOIN auth_sessions s ON t.session_hash = s.token_hash
+                     WHERE t.token_hash = ? AND t.expires_at > ? AND s.expires_at > ?
+                 )",
+                &[epoch(time), epoch(time.saturating_sub(SEEN_INTERVAL)), hash.as_str().into(), epoch(time), epoch(time)],
+            )?,
+            self.statement(
+                "SELECT s.sub FROM access_tokens t JOIN auth_sessions s ON t.session_hash = s.token_hash
+                 WHERE t.token_hash = ? AND t.expires_at > ? AND s.expires_at > ?",
+                &[hash.into(), epoch(time), epoch(time)],
+            )?,
+        ]).await?;
+        #[derive(Deserialize)]
+        struct Subject {
+            sub: String,
+        }
+        Ok(results[1]
+            .results::<Subject>()?
+            .into_iter()
+            .next()
+            .map(|row| row.sub))
     }
 
     pub async fn prune(&self) -> Result<()> {
@@ -456,7 +662,7 @@ impl Store {
     }
 }
 
-fn epoch(value: u64) -> JsValue {
+pub(super) fn epoch(value: u64) -> JsValue {
     JsValue::from_f64(value as f64)
 }
 

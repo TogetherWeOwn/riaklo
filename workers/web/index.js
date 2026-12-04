@@ -1,3 +1,4 @@
+import { WorkerEntrypoint } from 'cloudflare:workers';
 import app from '../../.svelte-kit/cloudflare/_worker.js';
 import errorPage from '../../src/error.html';
 
@@ -10,6 +11,44 @@ function fallback(status) {
     status,
     headers: { 'content-type': 'text/html; charset=utf-8' }
   });
+}
+
+function decorateHtml(response, token, requestId) {
+  if (!response.body || !isHtml(response.headers.get('content-type'))) {
+    return response;
+  }
+  response.headers.delete('etag');
+  const rewriter = new HTMLRewriter().on('[data-request-id]', {
+    element(element) {
+      element.setInnerContent(requestId);
+    }
+  });
+  if (/^[a-f0-9]{32}$/i.test(token ?? '')) {
+    const beacon = `<script defer src="https://static.cloudflareinsights.com/beacon.min.js" data-cf-beacon='{"token":"${token}"}'></script>`;
+    rewriter.on('body', {
+      element(element) {
+        element.append(beacon, { html: true });
+      }
+    });
+  }
+  return rewriter.transform(response);
+}
+
+// Only the account Worker's named service binding reaches this entry point.
+export class SessionPage extends WorkerEntrypoint {
+  async fetch(request) {
+    if (request.method !== 'POST' || new URL(request.url).pathname !== '/account/sessions') {
+      return new Response(null, { status: 404 });
+    }
+    const { view, appName, rumToken } = await request.json();
+    const response = await app.fetch(
+      new Request(request.url),
+      { ...this.env, MEMBER_SESSIONS: view, APP_NAME: appName },
+      this.ctx
+    );
+    if (response.status !== 200) return new Response(null, { status: 503 });
+    return decorateHtml(new Response(response.body, response), rumToken, '');
+  }
 }
 
 export default {
@@ -41,27 +80,6 @@ export default {
       console.warn('Web request returned an error', { requestId, status: result.status });
     }
 
-    if (!result.body || !isHtml(result.headers.get('content-type'))) {
-      return result;
-    }
-
-    result.headers.delete('etag');
-    const rewriter = new HTMLRewriter().on('[data-request-id]', {
-      element(element) {
-        element.setInnerContent(requestId);
-      }
-    });
-
-    const token = env.CF_WEB_ANALYTICS_TOKEN;
-    if (/^[a-f0-9]{32}$/i.test(token ?? '')) {
-      const beacon = `<script defer src="https://static.cloudflareinsights.com/beacon.min.js" data-cf-beacon='{"token":"${token}"}'></script>`;
-      rewriter.on('body', {
-        element(element) {
-          element.append(beacon, { html: true });
-        }
-      });
-    }
-
-    return rewriter.transform(result);
+    return decorateHtml(result, env.CF_WEB_ANALYTICS_TOKEN, requestId);
   }
 };

@@ -1,10 +1,11 @@
 use serde_json::json;
 use worker::{Request, Response, Result};
 
+use super::protocol::Params;
 use super::protocol::{
     bounded, callback, digest, parameters, token_shape, verifier_shape, Authorization,
 };
-use super::store::FLOW_TTL;
+use super::store::{Tokens, FLOW_TTL};
 use super::{cookie_hash, form, now, redirect_to, set_cookie, Auth, FLOW_COOKIE, SESSION_COOKIE};
 
 impl Auth<'_> {
@@ -169,9 +170,14 @@ impl Auth<'_> {
         let Some(params) = form(req).await? else {
             return self.api_error("invalid_request", 400);
         };
-        if params.get("grant_type").map(String::as_str) != Some("authorization_code") {
-            return self.api_error("unsupported_grant_type", 400);
+        match params.get("grant_type").map(String::as_str) {
+            Some("authorization_code") => self.exchange_code(&params).await,
+            Some("refresh_token") => self.exchange_refresh(&params).await,
+            _ => self.api_error("unsupported_grant_type", 400),
         }
+    }
+
+    async fn exchange_code(&self, params: &Params) -> Result<Response> {
         let (Some(client), Some(redirect), Some(code), Some(verifier)) = (
             params.get("client_id"),
             params.get("redirect_uri"),
@@ -194,7 +200,11 @@ impl Auth<'_> {
             return self.api_error("invalid_grant", 400);
         };
         let auth: Authorization = serde_json::from_str(&grant.authorization)?;
-        let Some((access_token, expires_in)) = self.db.issue_access_token(&grant).await? else {
+        let allow_refresh = self
+            .settings
+            .client(client)
+            .is_some_and(|client| client.allow_refresh);
+        let Some(tokens) = self.db.issue_tokens(&grant, client, allow_refresh).await? else {
             return self.api_error("invalid_grant", 400);
         };
         let id_token = self.settings.signing.id_token(
@@ -205,13 +215,44 @@ impl Auth<'_> {
             grant.auth_time,
             now(),
         );
-        Response::from_json(&json!({
-            "access_token": access_token,
-            "token_type": "Bearer",
-            "expires_in": expires_in,
-            "scope": "openid",
-            "id_token": id_token
-        }))
+        self.token_response(&tokens, Some(id_token))
+    }
+
+    async fn exchange_refresh(&self, params: &Params) -> Result<Response> {
+        let (Some(client), Some(token)) = (params.get("client_id"), params.get("refresh_token"))
+        else {
+            return self.api_error("invalid_request", 400);
+        };
+        if params.contains_key("client_secret") || self.settings.client(client).is_none() {
+            return self.api_error("invalid_client", 400);
+        }
+        if !self
+            .settings
+            .client(client)
+            .is_some_and(|client| client.allow_refresh)
+        {
+            return self.api_error("unauthorized_client", 400);
+        }
+        if params.get("scope").is_some_and(|scope| scope != "openid") {
+            return self.api_error("invalid_scope", 400);
+        }
+        if !token_shape(token) {
+            return self.api_error("invalid_grant", 400);
+        }
+        let Some(tokens) = self.db.rotate_refresh(token, client).await? else {
+            return self.api_error("invalid_grant", 400);
+        };
+        self.token_response(&tokens, None)
+    }
+
+    fn token_response(&self, tokens: &Tokens, id_token: Option<String>) -> Result<Response> {
+        let mut body = serde_json::to_value(tokens)?;
+        body["token_type"] = json!("Bearer");
+        body["scope"] = json!("openid");
+        if let Some(id_token) = id_token {
+            body["id_token"] = json!(id_token);
+        }
+        Response::from_json(&body)
     }
 
     pub(super) async fn userinfo(&self, req: &Request) -> Result<Response> {
