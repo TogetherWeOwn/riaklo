@@ -8,6 +8,7 @@ preview_urls = false
 [assets]
 directory = ".svelte-kit/cloudflare"
 binding = "ASSETS"
+run_worker_first = ["/*", "!/_app/*"]
 
 [observability]
 enabled = true

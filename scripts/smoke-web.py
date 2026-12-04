@@ -3,8 +3,8 @@
 import json
 import os
 import re
-import sys
 import subprocess
+import sys
 import time
 from email import message_from_bytes
 from html import unescape
@@ -36,7 +36,8 @@ def check_page(url, status, *, fallback=False):
     actual_status = int(status_line.split()[1])
     headers = message_from_bytes(fields)
     assert actual_status == status, f'{url} returned {actual_status}, expected {status}'
-    assert headers.get_content_type() == 'text/html', f'{url} did not return HTML'
+    content_type = headers.get_content_type()
+    assert content_type == 'text/html', f'{url} returned {content_type}, expected HTML'
     assert headers.get('x-app-revision') == os.environ['GIT_SHA'], f'{url} served a different revision'
     request_id = headers.get('x-request-id', '')
     assert re.fullmatch(r'[0-9a-f-]{36}', request_id), f'{url} has no request ID'
@@ -51,15 +52,18 @@ def check_page(url, status, *, fallback=False):
     print(f'{url} returned {status} with the expected revision and RUM beacon')
 
 
-base = sys.argv[1].rstrip('/')
-for attempt in range(15):
-    try:
-        check_page(base + '/', 200)
-        break
-    except (AssertionError, subprocess.CalledProcessError):
-        if attempt == 14:
-            raise
-        time.sleep(2)
+def check_after_deploy(url, status, *, fallback=False):
+    for attempt in range(15):
+        try:
+            check_page(url, status, fallback=fallback)
+            return
+        except (AssertionError, subprocess.CalledProcessError):
+            if attempt == 14:
+                raise
+            time.sleep(2)
 
-check_page(base + '/shell-smoke-missing', 404)
-check_page(base + '/shell-smoke-missing', 404, fallback=True)
+
+base = sys.argv[1].rstrip('/')
+check_after_deploy(base + '/', 200)
+check_after_deploy(base + '/shell-smoke-missing', 404)
+check_after_deploy(base + '/shell-smoke-missing', 404, fallback=True)

@@ -9,8 +9,8 @@
 - **Branding:** the product name lives only in the APP_NAME var. [`workers/api/wrangler.toml:12`] `APP_NAME = "Riaklo"`
 - **API environment:** one workers.dev deployment configuration with preview URLs off and no custom domain. [`workers/api/wrangler.toml:4`] `workers_dev = true` [`workers/api/wrangler.toml:5`] `preview_urls = false`
 - **Observability:** Workers Logs on at full sampling. [`workers/api/wrangler.toml:8`] `enabled = true`
-- **Web environments:** staging uses workers.dev and production uses a custom domain through the release gate. [`wrangler.toml:19`] `[env.staging]` [`wrangler.toml:24`] `[env.production]`
-- **Web test sites:** stateless per-PR or per-row Workers live on workers.dev, with an hourly sweeper. [`wrangler.toml:29`] `[env.test]` [`.github/workflows/test-site-sweep.yml:9`] `- cron: "17 * * * *"`
+- **Web environments:** staging uses workers.dev and production uses a custom domain through the release gate. [`wrangler.toml:20`] `[env.staging]` [`wrangler.toml:25`] `[env.production]`
+- **Web test sites:** stateless per-PR or per-row Workers live on workers.dev, with an hourly sweeper. [`wrangler.toml:30`] `[env.test]` [`.github/workflows/test-site-sweep.yml:9`] `- cron: "17 * * * *"`
 - **Deploy path:** CI checks Rust and web on PRs and main pushes, then deploys and smoke-tests the web build on main. The production web job is manually dispatched through the release gate. [`.github/workflows/ci.yml:6`] `branches: [main]`
 
 ## What this project is
