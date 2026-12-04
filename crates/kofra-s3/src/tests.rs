@@ -185,9 +185,9 @@ fn lists_pages_and_preserves_opaque_token() {
             r#"<?xml version="1.0"?>
             <ListBucketResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/">
               <EncodingType>url</EncodingType><IsTruncated>true</IsTruncated>
-              <Contents><Key>dir%2Fa%2Bb%25</Key><LastModified>2026-12-04T00:00:00Z</LastModified>
+              <Contents><Key>dir%2Fmy+file%2B%25</Key><LastModified>2026-12-04T00:00:00Z</LastModified>
                 <ETag>&quot;example&quot;</ETag><Size>4294967296</Size></Contents>
-              <CommonPrefixes><Prefix>dir%2Fother%20files%2F</Prefix></CommonPrefixes>
+              <CommonPrefixes><Prefix>dir%2Fother+files%20here%2B%2F</Prefix></CommonPrefixes>
               <NextContinuationToken>a+/=&amp;%20</NextContinuationToken>
             </ListBucketResult>"#,
         ),
@@ -206,10 +206,10 @@ fn lists_pages_and_preserves_opaque_token() {
             ..ListOptions::default()
         };
         let page = client.list(BUCKET, options).await.unwrap();
-        assert_eq!(page.objects[0].key, "dir/a+b%");
+        assert_eq!(page.objects[0].key, "dir/my file+%");
         assert_eq!(page.objects[0].size, 4_294_967_296);
         assert_eq!(page.objects[0].etag, "\"example\"");
-        assert_eq!(page.common_prefixes, ["dir/other files/"]);
+        assert_eq!(page.common_prefixes, ["dir/other files here+/"]);
         options.continuation_token = page.next_continuation_token.as_deref();
         let page = client.list(BUCKET, options).await.unwrap();
         assert!(page.objects.is_empty());

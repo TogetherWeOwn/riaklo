@@ -102,7 +102,9 @@ impl ListOutput {
                 .map(|object| &mut object.key)
                 .chain(&mut common_prefixes)
             {
-                *value = percent_decode_str(value)
+                // Decode form-style spaces before percent escapes so %2B stays a plus.
+                let encoded = value.replace('+', " ");
+                *value = percent_decode_str(&encoded)
                     .decode_utf8()
                     .map_err(|_| Error::InvalidResponse("URL-encoded key or prefix"))?
                     .into_owned();
