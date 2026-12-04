@@ -6,16 +6,18 @@
     appName,
     home = '/',
     navigation,
+    footer,
     children
   }: {
     appName: string;
     home?: string;
     navigation?: Snippet;
+    footer?: Snippet;
     children: Snippet;
   } = $props();
 </script>
 
-<div class="shell">
+<div class="shell" class:with-footer={footer}>
   {#if navigation}
     <a class="skip" href="#main-content">Skip to content</a>
   {/if}
@@ -29,6 +31,11 @@
   <main class="container" id="main-content" tabindex="-1">
     {@render children()}
   </main>
+  {#if footer}
+    <footer>
+      <div class="container">{@render footer()}</div>
+    </footer>
+  {/if}
 </div>
 
 <style>
@@ -42,6 +49,11 @@
     color: var(--suite-color-text);
     font-family: var(--suite-font-body);
     line-height: 1.55;
+  }
+
+  .with-footer {
+    display: flex;
+    flex-direction: column;
   }
 
   header {
@@ -72,6 +84,17 @@
 
   main {
     padding-block: var(--suite-space-4);
+  }
+
+  .with-footer main {
+    inline-size: calc(100% - 2 * var(--suite-space-3));
+  }
+
+  footer {
+    margin-block-start: auto;
+    padding-block: var(--suite-space-2);
+    border-block-start: 1px solid var(--suite-color-border);
+    background: var(--suite-color-surface);
   }
 
   .skip {

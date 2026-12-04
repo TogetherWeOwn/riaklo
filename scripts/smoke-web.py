@@ -9,6 +9,7 @@ import time
 from email import message_from_bytes
 from html import unescape
 from html.parser import HTMLParser
+from urllib.parse import urlencode
 
 
 class Beacon(HTMLParser):
@@ -22,13 +23,15 @@ class Beacon(HTMLParser):
             self.tokens.append(json.loads(attrs.get('data-cf-beacon', '{}')).get('token'))
 
 
-def check_page(url, status, *, fallback=False):
+def check_page(url, status, *, fallback=False, title=None, fields=None):
     command = [
         'curl', '--silent', '--show-error', '--max-time', '5',
         '--include', '--suppress-connect-headers', '--header', 'Accept: text/html',
     ]
     if fallback:
         command += ['--header', 'x-sveltekit-error: true']
+    if fields is not None:
+        command += ['--header', f'Origin: {base}', '--data', urlencode(fields)]
     response = subprocess.run([*command, url], check=True, capture_output=True).stdout
     head, separator, body = response.partition(b'\r\n\r\n')
     assert separator, f'{url} did not return HTTP headers'
@@ -48,15 +51,20 @@ def check_page(url, status, *, fallback=False):
     if status >= 400:
         assert re.search(r'<code data-request-id(?:="")?>' + request_id + '</code>', html), f'{url} did not display its request ID'
     else:
-        assert f'<title>{os.environ["APP_NAME"]}</title>' in unescape(html), f'{url} did not display APP_NAME'
+        assert f'<title>{title}</title>' in unescape(html), f'{url} did not display {title}'
+        assert 'href="/legal/privacy"' in html and 'href="/legal/terms"' in html, f'{url} omitted legal links'
+        if '/legal/' in url:
+            article = html.partition('<article')[2].partition('</article>')[0]
+            assert f'<h1>{title}</h1>' in unescape(article), f'{url} omitted the legal document'
+            assert not re.search(r'\{[^{}]+\}|%7b[^%]+%7d|\[\[', unescape(article), re.I), f'{url} rendered a placeholder'
     print(f'{url} returned {status} with the expected revision and RUM beacon')
+    return html
 
 
-def check_after_deploy(url, status, *, fallback=False):
+def check_after_deploy(url, status, **options):
     for attempt in range(15):
         try:
-            check_page(url, status, fallback=fallback)
-            return
+            return check_page(url, status, **options)
         except (AssertionError, subprocess.CalledProcessError):
             if attempt == 14:
                 raise
@@ -64,6 +72,18 @@ def check_after_deploy(url, status, *, fallback=False):
 
 
 base = sys.argv[1].rstrip('/')
-check_after_deploy(base + '/', 200)
+app = os.environ['APP_NAME']
+check_after_deploy(base + '/', 200, title=app)
+check_after_deploy(base + '/legal/privacy', 200, title=f'{app} Privacy Policy')
+check_after_deploy(base + '/legal/terms', 200, title=f'{app} Terms of Service')
+signup = base + '/signup'
+signup_title = f'Sign up · {app}'
+html = check_after_deploy(signup, 200, title=signup_title)
+if 'Synthetic sign-up preview' in html:
+    version = re.search(r'name="termsVersion" value="([0-9a-f]{64})"', html)
+    assert version, 'Sign-up preview omitted the current Terms version'
+    check_page(signup, 400, fields={'termsVersion': version[1]})
+    accepted = check_page(signup, 200, title=signup_title, fields={'termsVersion': version[1], 'acceptTerms': 'yes'})
+    assert re.search(r'<time datetime="\d{4}-\d{2}-\d{2}T[\d:.]+Z">', accepted), 'Sign-up omitted the UTC acceptance timestamp'
 check_after_deploy(base + '/shell-smoke-missing', 404)
 check_after_deploy(base + '/shell-smoke-missing', 404, fallback=True)

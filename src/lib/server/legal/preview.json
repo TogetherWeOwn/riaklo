@@ -1,0 +1,13 @@
+{
+  "LEGAL_EFFECTIVE_DATE": "2026-01-01",
+  "PRIVACY_EMAIL": "privacy@example.test",
+  "SUPPORT_EMAIL": "support@example.test",
+  "ABUSE_EMAIL": "abuse@example.test",
+  "KOFRA_MAIL_PRIVACY_URL": "https://mail.example.test/privacy",
+  "EMAIL_PROVIDER": "Synthetic email provider",
+  "EMAIL_PROVIDER_LOCATION": "Synthetic provider location",
+  "SERVICE_LOG_DAYS": "1",
+  "BACKUP_PURGE_DAYS": "2",
+  "KEY_ERASURE_DAYS": "3",
+  "DMCA_AGENT": "Synthetic copyright agent, abuse@example.test"
+}

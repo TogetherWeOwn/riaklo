@@ -3,6 +3,7 @@ declare global {
     interface Platform {
       env: {
         APP_NAME?: string;
+        LEGAL_PREVIEW?: string;
       };
     }
   }

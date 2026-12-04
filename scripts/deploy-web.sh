@@ -39,8 +39,14 @@ if [[ "$target" != test ]]; then
   GIT_SHA="$(git rev-parse HEAD)"
 fi
 export APP_NAME GIT_SHA
+legal_preview=true
+if [[ "$target" == production ]]; then
+  npm run check:legal-production
+  legal_preview=false
+fi
 npm run worker:deploy -- --env "$target" "${deploy_args[@]}" \
-  --var "APP_NAME:$APP_NAME" --var "GIT_SHA:$GIT_SHA" --var "CF_WEB_ANALYTICS_TOKEN:$CF_WEB_ANALYTICS_TOKEN"
+  --var "APP_NAME:$APP_NAME" --var "GIT_SHA:$GIT_SHA" --var "CF_WEB_ANALYTICS_TOKEN:$CF_WEB_ANALYTICS_TOKEN" \
+  --var "LEGAL_PREVIEW:$legal_preview"
 python3 scripts/smoke-web.py "$WEB_URL"
 
 if [[ "$target" == test ]]; then
