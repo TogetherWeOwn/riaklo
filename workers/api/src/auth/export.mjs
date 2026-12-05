@@ -24,7 +24,10 @@ function appClient([binding, root, cookie], signal) {
       if (url.origin !== origin || url.username || url.password || url.hash) throw invalid();
       const headers = { accept: method === 'POST' ? 'text/html' : 'application/json' };
       if (authenticated) headers.cookie = cookie;
-      if (method === 'POST') headers.origin = url.origin;
+      if (method === 'POST') {
+        headers.origin = url.origin;
+        headers['content-type'] = 'application/x-www-form-urlencoded';
+      }
       return binding.fetch(new Request(url, { method, headers, redirect: 'manual', signal: requestSignal }));
     }
   };
