@@ -217,3 +217,21 @@ async fn scheduled(event: ScheduledEvent, env: Env, _ctx: ScheduleContext) {
         wasm_bindgen::throw_str(&format!("Multipart retention failed | request {id}"));
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::error_route;
+
+    #[test]
+    fn error_routes_require_an_exact_allowlist_match() {
+        assert_eq!(error_route("/account/plan"), "/account/plan");
+        for path in [
+            "/unknown",
+            "/account/plan/",
+            "/account/plan/account-123",
+            "/account/plan?example=123",
+        ] {
+            assert_eq!(error_route(path), "/:other", "{path}");
+        }
+    }
+}
