@@ -6,16 +6,35 @@ mod multipart_retention;
 
 use suite_core::edge_security::{LOCKED_CSP, RESPONSE_HEADERS};
 use worker::{
-    js_sys::{futures::JsFuture, Promise},
+    js_sys::{futures::JsFuture, Date, Promise},
     wasm_bindgen::{prelude::wasm_bindgen, JsValue},
     *,
 };
 
-#[wasm_bindgen(inline_js = "
+#[wasm_bindgen(inline_js = r#"
 export function logRequestId(ctx, requestId, serverError) {
     return ctx.exports.default.writeRequestId(requestId, serverError);
 }
-")]
+
+export function logResponseError(ctx, requestId, status, route, durationMs) {
+    return ctx.exports.default.writeRequestId(requestId, status >= 500, status, route, durationMs);
+}
+
+export function emitRequestError(requestId, serverError, status, route, durationMs) {
+    const fields = {
+        message: "API request returned an error",
+        requestId,
+        status,
+        route,
+        duration_ms: durationMs,
+    };
+    if (serverError) {
+        console.error(fields);
+    } else {
+        console.warn(fields);
+    }
+}
+"#)]
 extern "C" {
     #[wasm_bindgen(catch, js_name = logRequestId)]
     fn log_request_id(
@@ -23,32 +42,82 @@ extern "C" {
         request_id: &str,
         server_error: bool,
     ) -> std::result::Result<Promise, JsValue>;
+    #[wasm_bindgen(catch, js_name = logResponseError)]
+    fn log_response_error(
+        ctx: &worker_sys::Context,
+        request_id: &str,
+        status: u16,
+        route: &str,
+        duration_ms: f64,
+    ) -> std::result::Result<Promise, JsValue>;
+    #[wasm_bindgen(js_name = emitRequestError)]
+    fn emit_request_error(
+        request_id: &str,
+        server_error: bool,
+        status: Option<u16>,
+        route: Option<String>,
+        duration_ms: Option<f64>,
+    );
 }
 
 #[wasm_bindgen(js_name = writeRequestId)]
-pub async fn write_request_id(request_id: String, server_error: bool) {
+pub async fn write_request_id(
+    request_id: String,
+    server_error: bool,
+    status: Option<u16>,
+    route: Option<String>,
+    duration_ms: Option<f64>,
+) {
     if request_id.len() != 32 || !request_id.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return;
     }
-    if server_error {
-        console_error!("{request_id}");
-    } else {
-        console_log!("{request_id}");
+    let route = route.map(|path| error_route(&path).to_owned());
+    emit_request_error(&request_id, server_error, status, route, duration_ms);
+}
+
+fn error_route(path: &str) -> &str {
+    match path {
+        "/"
+        | "/signin"
+        | "/signin/email"
+        | "/signin/confirm"
+        | "/signin/continue"
+        | "/authorize"
+        | "/token"
+        | "/jwks.json"
+        | "/userinfo"
+        | "/passkeys/register/options"
+        | "/passkeys/register/verify"
+        | "/passkeys/authenticate/options"
+        | "/passkeys/authenticate/verify"
+        | "/api/v1/account-session"
+        | "/billing/v1/entitlements"
+        | "/account/apps"
+        | "/account/plan"
+        | "/account/plan/manage" => path,
+        _ => "/:other",
     }
 }
 
 #[event(fetch)]
 async fn fetch(req: Request, env: Env, ctx: Context) -> Result<Response> {
+    let start = Date::now();
     let request_id = request_id()?;
+    let path = req.path();
     let mut response = match serve(req, &env, &ctx, &request_id).await {
         Ok(response) => response,
         Err(_) => request_error("The service is temporarily unavailable.", 503, &request_id)?,
     };
     let status = response.status_code();
     if status >= 400 {
-        // The loopback RPC receives only the ID and severity. A console log made
-        // in the fetch handler also gets the inbound request URL in its metadata.
-        if let Ok(log) = log_request_id(ctx.as_ref(), &request_id, status >= 500) {
+        // The loopback keeps the inbound URL out of the log metadata.
+        if let Ok(log) = log_response_error(
+            ctx.as_ref(),
+            &request_id,
+            status,
+            error_route(&path),
+            Date::now() - start,
+        ) {
             ctx.wait_until(async move {
                 let _ = JsFuture::from(log).await;
             });
