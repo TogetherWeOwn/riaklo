@@ -23,7 +23,7 @@ The `/signup` preview exercises the Terms form and server-issued acceptance reco
 
 ## Pricing
 
-`/pricing` is disabled unless `PRICING_PAGE_ENABLED=true`. The preview renders on the server from the same `BILLING_CATALOG` JSON used by the billing API. Load `crates/core/tests/fixtures/billing-test-mode.json` into that binding for a synthetic preview. Test deployments take the sign-up URL from the test Wrangler environment. The page labels all amounts as placeholders and sends sign-ups to the account flow. It has no checkout and uses the shell's RUM beacon and request IDs.
+`/pricing` is disabled unless `PRICING_PAGE_ENABLED=true`. The preview renders on the server from the same `BILLING_CATALOG` JSON used by the billing API. Set the CI dispatch input `test_pricing` on a test-site lane to verify it with `crates/core/tests/fixtures/billing-test-mode.json`. The page labels all amounts as placeholders and points the sign-up link at the configured account issuer. The issuer must launch before the link can accept public sign-ups. The page has no checkout and uses the shell's RUM beacon and request IDs.
 
 ## Isolated test sites
 

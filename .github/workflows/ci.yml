@@ -21,6 +21,10 @@ on:
       test_beacon:
         description: Public Web Analytics site token registered for this workers.dev test host
         type: string
+      test_pricing:
+        description: Enable synthetic catalog pricing on this test site
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -211,6 +215,7 @@ jobs:
           CF_WEB_ANALYTICS_TOKEN: ${{ inputs.test_beacon }}
           GIT_SHA: ${{ steps.candidate.outputs.revision }}
           LANE: ${{ inputs.lane }}
+          TEST_PRICING: ${{ inputs.test_pricing }}
           WEB_URL: ${{ vars.WEB_URL }}
           WRANGLER_SEND_METRICS: 'false'
         run: bash scripts/deploy-web.sh test "$LANE" "$RUNNER_TEMP/test-site"
