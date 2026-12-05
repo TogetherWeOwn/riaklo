@@ -3,6 +3,7 @@
 import argparse
 from datetime import datetime, timezone
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -56,7 +57,11 @@ def validate(rows):
         or report["projection_month_start"] != "2026-12-01"
         or fleet["active_members"] != 180
         or fleet["usage"] != expected
+        or not math.isclose(fleet["infra_usd"], 465.17674193548387, abs_tol=1e-8)
         or abs(fleet["usage_per_active_member"]["stored_gb"] - 38_000 / 180) > 1e-8
+        or report["catalog_payg_microusd_per_gb_month"] != 50_000
+        or bundle["catalog_monthly_cents"] != 1_200
+        or drive["catalog_monthly_cents"] != 600
         or not fleet["investigate"]
         or not bundle["weekly"]["investigate"]
         or not bundle["projected_over_ceiling"]
