@@ -34,7 +34,7 @@ permissions:
 concurrency:
   group: >-
     ${{ github.event_name == 'workflow_dispatch' && (inputs.lane != '' && format('deploy-ts-{0}', inputs.lane) || 'deploy-web-production')
-    || format('ci-{0}', github.event.pull_request.number || github.run_id) }}
+    || format('ci-{0}', github.event.pull_request.number || github.ref) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -109,16 +109,23 @@ jobs:
           node-version: '24'
           cache: ${{ github.ref == 'refs/heads/main' && 'npm' || '' }}
           package-manager-cache: false
+      - name: Locate the npm download cache
+        id: npm-cache
+        if: github.ref != 'refs/heads/main'
+        run: printf 'path=%s\n' "$(npm config get cache)" >> "$GITHUB_OUTPUT"
       - name: Restore npm downloads
         if: github.ref != 'refs/heads/main'
         uses: actions/cache/restore@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
         with:
-          path: ~/.npm
+          path: ${{ steps.npm-cache.outputs.path }}
           key: node-cache-${{ runner.os }}-${{ runner.arch == 'X64' && 'x64' || 'arm64' }}-npm-${{ hashFiles('package-lock.json') }}
       - name: Check Workers observability in every Wrangler environment
         run: python3 -B .github/scripts/check_observability.py
       - name: Test billing database idempotency
         run: node --test workers/api/tests/billing-store.test.mjs workers/api/tests/metering-store.test.mjs
+      - name: Test the test-site sweeper
+        if: github.event_name != 'pull_request'
+        run: PYTHONPATH=.github/scripts python3 -B -m unittest discover -s .github/scripts/tests -p 'test_test_site_sweep.py'
       - run: npm ci --no-audit --no-fund
       - run: npm run check
       - run: npm run build
@@ -372,11 +379,15 @@ jobs:
           cache-dependency-path: |
             package-lock.json
             workers/api/package-lock.json
+      - name: Locate the npm download cache
+        id: npm-cache
+        if: github.ref != 'refs/heads/main'
+        run: printf 'path=%s\n' "$(npm config get cache)" >> "$GITHUB_OUTPUT"
       - name: Restore npm downloads
         if: github.ref != 'refs/heads/main'
         uses: actions/cache/restore@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
         with:
-          path: ~/.npm
+          path: ${{ steps.npm-cache.outputs.path }}
           key: node-cache-${{ runner.os }}-${{ runner.arch == 'X64' && 'x64' || 'arm64' }}-npm-${{ hashFiles('package-lock.json', 'workers/api/package-lock.json') }}
       - name: Set up Rust
         run: rustup toolchain install stable --profile minimal --target wasm32-unknown-unknown
