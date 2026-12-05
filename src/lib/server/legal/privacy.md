@@ -66,7 +66,7 @@ We are based in Texas, USA, and some providers are in the United States and else
 | Drive files, names and folders | Until you delete them. Files in Trash can be restored for 30 days and are then deleted automatically |
 | Docs and Sheets content and metadata | We keep the current save until you delete the item or your account is closed. Superseded versions expire 30 days after replacement. Deleting an item removes its active database record and all its saved versions from live storage, including copies left by interrupted saves |
 | Suite content after you request account closure | You have 30 days to download your content. Docs and Sheets are read-only during that window. When it ends, we start permanent deletion from live storage, including all versions and interrupted-save copies |
-| Kofra backups and encryption keys | Our launch targets, measured from permanent deletion from live storage, are 1 day to remove recoverable backup copies and 1 day to destroy the keys that can decrypt copies on encrypted backup networks |
+| Kofra backups and encryption keys | After permanent deletion from live storage, backup retention and encryption key deletion will follow our storage provider’s published terms once available |
 | Cloudflare D1 database restore history | Deleted database records may remain in point-in-time restore history for up to 30 days |
 | Share links | Until they expire or you revoke them, or the file is deleted. The record that a link existed is kept with your security records |
 | Session records | Until the session ends or expires, then kept as security records |
