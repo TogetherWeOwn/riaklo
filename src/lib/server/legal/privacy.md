@@ -75,7 +75,7 @@ We are based in Texas, USA, and some providers are in the United States and else
 | Terms acceptance and automatic-renewal consent records | Account life + 3 years (proof in a dispute) |
 | Service logs and traces | 7 days |
 | Website measurement | Cloudflare keeps detailed data for 7 days and totals for up to 6 months |
-| Support emails and content reports | 3 years after the matter is closed. Copyright notices and counter-notices are kept for the life of the related account + 3 years (repeat-infringer records) |
+| Support emails, support form reports and content reports | 3 years after the matter is closed. Copyright notices and counter-notices are kept for the life of the related account + 3 years (repeat-infringer records) |
 | Content download cooldown record | Deleted about 24 hours after your last suite content download starts |
 | Totals not linked to any person (for example total storage per day across all members) | Indefinitely |
 

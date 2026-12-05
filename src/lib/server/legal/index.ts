@@ -7,11 +7,20 @@ import { isLegalPreview, renderLegal } from './render';
 
 const documents = { privacy, terms };
 
-export function legalDocument(document: keyof typeof documents, url: URL, appName: string, previewBinding?: string) {
+export function legalDocument(
+  document: keyof typeof documents,
+  url: URL,
+  appName: string,
+  previewBinding?: string,
+  privacyEffectiveDate?: string
+) {
   const preview = isLegalPreview(url, previewBinding);
+  const values = { ...(preview ? previewConfig : config), APP_NAME: appName };
   try {
     return {
-      html: renderLegal(documents[document], { ...(preview ? previewConfig : config), APP_NAME: appName }),
+      html: renderLegal(documents[document], !preview && document === 'privacy'
+        ? { ...values, LEGAL_EFFECTIVE_DATE: privacyEffectiveDate }
+        : values),
       preview
     };
   } catch {

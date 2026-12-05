@@ -328,6 +328,7 @@ jobs:
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
           CF_WEB_ANALYTICS_TOKEN: ${{ vars.CF_WEB_ANALYTICS_TOKEN }}
           WEB_URL: ${{ vars.WEB_URL }}
+          PRIVACY_EFFECTIVE_DATE: ${{ vars.PRIVACY_EFFECTIVE_DATE }}
           WRANGLER_SEND_METRICS: 'false'
         run: bash scripts/deploy-web.sh production
 
