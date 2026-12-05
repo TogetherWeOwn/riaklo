@@ -65,7 +65,7 @@ export async function assertSuite(request, issuer, fixture, execute, rumToken) {
     const body = await response.text();
     assert.match(ref, /^[a-f0-9]{32}$/);
     assert.equal(headers["cache-control"], "no-store");
-    assert.match(body, /static\.cloudflareinsights\.com\/beacon\.min\.js/);
+    assert.equal(body.split("static.cloudflareinsights.com/beacon.min.js").length, 2);
     assert.ok(body.includes(`<meta name="request-id" content="${ref}">`));
     if (rumToken) assert.ok(body.includes(rumToken), "expected configured RUM site");
     if (status >= 400) assert.ok(body.includes(`Request ID ${ref}`));
@@ -154,4 +154,13 @@ export async function assertSuite(request, issuer, fixture, execute, rumToken) {
   assert.ok(after.includes("Export from Drive"));
   assert.ok(!after.includes("Manage Drive"));
   assert.deepEqual(await readSuite(otherToken), drive);
+
+  // Break this ephemeral D1 fixture to exercise the real Worker error renderers.
+  execute("DROP TABLE billing_checkouts");
+  await html(await get("/account/plan", member), 503);
+  const unavailable = await api(endpoint, memberToken);
+  assert.equal(unavailable.status(), 503);
+  const id = unavailable.headers()["x-request-id"];
+  assert.match(id, /^[0-9a-f]{32}$/);
+  assert.equal((await unavailable.json()).request_id, id);
 }

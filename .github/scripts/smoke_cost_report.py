@@ -16,6 +16,7 @@ import urllib.request
 import uuid
 
 from deploy_core_api import API, ROOT, WRANGLER, cloudflare, smoke
+from check_observability import check as check_observability
 
 ASSETS = API / "cost-report"
 READ_REPORT = "SELECT request_id, summary, report_json FROM cost_reports ORDER BY week_start"
@@ -194,6 +195,7 @@ def main():
     config["compatibility_date"] = base["compatibility_date"]
     config["compatibility_flags"] = base["compatibility_flags"]
     config["observability"] = base["observability"]
+    check_observability("Cost report smoke Worker", config["observability"])
     config["vars"].update(APP_NAME=base["vars"]["APP_NAME"], GIT_SHA=sha)
     with tempfile.TemporaryDirectory(prefix="cost-report-smoke-") as directory:
         workdir = Path(directory)

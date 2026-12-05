@@ -1,0 +1,169 @@
+import assert from 'node:assert/strict';
+import { globSync } from 'node:fs';
+import { readFile, readdir, stat } from 'node:fs/promises';
+import { dirname, resolve } from 'node:path';
+import { test } from 'node:test';
+import { convertV4MiniflareOptions, Miniflare } from 'miniflare';
+
+const origin = 'https://localhost';
+const token = '0123456789abcdef0123456789abcdef';
+const revision = 'observability-fixture';
+const bundle = resolve('.svelte-kit/test-site/test-worker');
+const client = resolve('.svelte-kit/test-site/cloudflare');
+const budgetFile = new URL('./route-budgets.json', import.meta.url);
+
+const publicRoutes = {
+  '/': 'Shell fixture',
+  '/legal/privacy': 'Privacy Policy',
+  '/legal/terms': 'Terms of Service',
+  '/pricing': 'Pricing',
+  '/signup': 'Sign up',
+  '/support/report': 'Report a problem',
+  '/support/report/received': 'Report received'
+};
+
+const suite = { launcher: [], entitlements: { active_plans: [], included_storage_bytes: 0 }, exports: [] };
+const accountRoutes = {
+  '/account/apps': { view: { suite }, title: 'Apps' },
+  '/account/plan': { view: { suite, plans: [] }, title: 'Your plan' },
+  '/account/sessions': { view: { sessions: [], csrf_token: 'fixture' }, title: 'Active sessions' }
+};
+
+function requestId(response, format = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/) {
+  const id = response.headers.get('x-request-id');
+  assert.match(id ?? '', format);
+  return id;
+}
+
+async function htmlPage(response, status, title) {
+  assert.equal(response.status, status, title);
+  assert.match(response.headers.get('content-type'), /^text\/html\b/);
+  assert.equal(response.headers.get('cf-mitigated'), null);
+  const html = await response.text();
+  const beacons = [...html.matchAll(/<script\b[^>]*\bsrc="https:\/\/static\.cloudflareinsights\.com\/beacon\.min\.js"[^>]*>/g)];
+  assert.equal(beacons.length, 1, title);
+  const match = beacons[0][0].match(/\bdata-cf-beacon='([^']+)'/);
+  assert.equal(JSON.parse(match?.[1]).token, token, title);
+  assert.ok(html.match(/<title>(.*?)<\/title>/s)?.[1].includes(title), `Missing title "${title}"`);
+  if (status >= 400) {
+    assert.match(html, new RegExp(`<code data-request-id(?:="")?>${requestId(response)}</code>`));
+  }
+  return html;
+}
+
+async function measure(html) {
+  const assets = new Set();
+  const totals = { js: 0, css: 0 };
+  for (const [, attributes, body] of html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/g)) {
+    const source = attributes.match(/\bsrc="([^"]+)"/)?.[1];
+    if (source) assets.add(source);
+    else totals.js += Buffer.byteLength(body);
+  }
+  for (const [, body] of html.matchAll(/<style\b[^>]*>([\s\S]*?)<\/style>/g)) {
+    totals.css += Buffer.byteLength(body);
+  }
+  for (const [link] of html.matchAll(/<link\b[^>]+>/g)) {
+    if (/\sdisabled(?:[\s=>])/.test(link)) continue;
+    const source = link.match(/\bhref="([^"]+)"/)?.[1];
+    if (source) assets.add(source);
+  }
+  for (const asset of assets) {
+    const url = new URL(asset, origin);
+    const kind = url.pathname.match(/\.(js|css)$/)?.[1];
+    if (url.origin === origin && kind) totals[kind] += (await stat(client + url.pathname)).size;
+  }
+  return totals;
+}
+
+test('every shell route and error renderer serves RUM and stays within its bundle budget', async (t) => {
+  const inventory = globSync('src/routes/**/+page.svelte').map((file) => '/' + dirname(file).slice('src/routes'.length + 1));
+  assert.deepEqual(inventory.sort(), [...Object.keys(publicRoutes), ...Object.keys(accountRoutes)].sort());
+  const files = await readdir(bundle);
+  const catalog = await readFile('crates/core/tests/fixtures/billing-test-mode.json', 'utf8');
+  const app = {
+    compatibilityDate: '2026-11-01',
+    compatibilityFlags: ['nodejs_compat'],
+    modulesRoot: bundle,
+    modules: [
+      { type: 'ESModule', path: resolve(bundle, 'index.js') },
+      ...files.filter((file) => file.endsWith('.html')).map((file) => ({ type: 'Text', path: resolve(bundle, file) }))
+    ],
+    serviceBindings: { ASSETS: () => new Response(null, { status: 404 }) },
+    bindings: {
+      APP_NAME: 'Shell fixture',
+      GIT_SHA: revision,
+      PRICING_PAGE_ENABLED: 'true',
+      BILLING_CATALOG: catalog,
+      ACCOUNT_SIGNUP_URL: 'https://accounts.example.test/signin',
+      CF_WEB_ANALYTICS_TOKEN: token
+    }
+  };
+  const runtime = new Miniflare(convertV4MiniflareOptions({ workers: [
+    { ...app, name: 'shell' },
+    { ...app, name: 'unavailable-pricing', bindings: { ...app.bindings, BILLING_CATALOG: '{' } },
+    {
+      name: 'account-fixture',
+      compatibilityDate: app.compatibilityDate,
+      modules: true,
+      script: 'export default { fetch(request, env) { return env.SHELL.fetch(request); } };',
+      serviceBindings: { SHELL: { name: 'shell', entrypoint: 'SessionPage' } }
+    }
+  ] }));
+  t.after(() => runtime.dispose());
+  const web = await runtime.getWorker('shell');
+  const accept = { accept: 'text/html' };
+  const get = (path, headers = accept) => web.fetch(origin + path, { headers, redirect: 'manual' });
+  const measured = {};
+  for (const [path, title] of Object.entries(publicRoutes)) {
+    const response = await get(path);
+    assert.equal(response.headers.get('x-app-revision'), revision);
+    requestId(response);
+    measured[path] = await measure(await htmlPage(response, 200, title));
+  }
+  const account = await runtime.getWorker('account-fixture');
+  for (const [path, status] of [['/missing', 404], ['/account/sessions', 503]]) {
+    const response = await account.fetch(origin + path, { method: 'POST', body: '{}' });
+    assert.equal(response.status, status);
+    assert.equal((await response.json()).requestId, requestId(response, /^[0-9a-f]{32}$/));
+  }
+  for (const [path, { view, title }] of Object.entries(accountRoutes)) {
+    await htmlPage(await get(path), 404, 'Page not found');
+    const id = crypto.randomUUID().replaceAll('-', '');
+    const response = await account.fetch(origin + path, {
+      method: 'POST',
+      body: JSON.stringify({ view, appName: 'Account fixture', rumToken: token, requestId: id })
+    });
+    assert.equal(requestId(response, /^[0-9a-f]{32}$/), id);
+    measured[path] = await measure(await htmlPage(response, 200, title));
+  }
+
+  measured['@not-found'] = await measure(await htmlPage(await get('/missing-observability-page'), 404, 'Page not found'));
+  measured['@fallback'] = await measure(await htmlPage(await get('/missing-observability-page', {
+    ...accept, 'x-sveltekit-error': 'true'
+  }), 404, 'Request failed'));
+
+  // The only fault injection is the invalid catalog binding inside this ephemeral runtime.
+  const unavailable = await runtime.getWorker('unavailable-pricing');
+  const failed = await unavailable.fetch(origin + '/pricing', { headers: accept });
+  measured['@unavailable'] = await measure(await htmlPage(failed, 503, 'Request failed'));
+  for (const [method, status] of [['POST', 404], ['GET', 405]]) {
+    const response = await web.fetch(origin + '/support/staff/cases', { method, headers: { accept: 'application/json', origin } });
+    assert.equal(response.status, status);
+    assert.match(response.headers.get('content-type'), /^application\/json\b/);
+    assert.equal((await response.json()).requestId, requestId(response));
+  }
+
+  if (process.env.PRINT_ROUTE_BUDGETS === '1') {
+    console.log(JSON.stringify(measured, null, 2));
+    return;
+  }
+  const baseline = JSON.parse(await readFile(budgetFile, 'utf8'));
+  assert.deepEqual(Object.keys(measured).sort(), Object.keys(baseline).sort(), 'Update the route budget inventory');
+  for (const [route, totals] of Object.entries(measured)) {
+    for (const [kind, size] of Object.entries(totals)) {
+      const bytes = baseline[route][kind];
+      assert.ok(Number.isInteger(bytes) && bytes >= 0, `Invalid ${kind} baseline for ${route}`);
+      assert.ok(size * 10 <= bytes * 11, `${route} ${kind}: ${size} bytes exceeds 110% of ${bytes}`);
+    }
+  }
+});
