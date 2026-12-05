@@ -14,3 +14,4 @@ dist/
 
 /workers/api/.auth-staging-*.json
 __pycache__/
+/.purge-proof/

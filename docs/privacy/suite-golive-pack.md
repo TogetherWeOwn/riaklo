@@ -58,6 +58,8 @@ The Docs/Sheets rehearsal used 15 distinct synthetic Core accounts, ten per app 
 
 The separate Drive rehearsal reported 21 revoked sessions and invalidated export URLs, zero pending deliveries, entries, usage rows and occupied seats, and HTTP 404 on all 105 synthetic object keys. The scheduled purge removed 21 objects, and a manual sweep removed the other 84 transfer objects. This used a mock S3 store and had its own NO-GO decision at the time. [Drive rehearsal evidence](https://github.com/TogetherWeOwn/riaklo-drive/pull/18#issuecomment-7427952680)
 
+The [Kofra purge proof](purge-proof.md) now runs the current Core, Drive, Docs and Sheets builds with one command. It covers compaction, incomplete-upload cleanup and account erasure, then lists the member prefixes as empty. On December 5 it passed against the local Kofra stand-in, with Core both local and on a deleted workers.dev test site. The Kofra-backed run waits on a fresh scoped grant, because the RIAKLO-REVRETENTION grant was revoked after the Docs and Sheets rehearsal.
+
 ## December 5 telemetry evidence
 
 The Core and Drive rehearsal tested service telemetry and visible request IDs against the notice. The evidence records the provider retention windows and the Core web redaction fix. Item 7 remains open for review of raw paths in automatic traces and browser beacons, and for a registered Web Analytics ingestion check. [Item 7 evidence](./suite-telemetry-evidence.md)
