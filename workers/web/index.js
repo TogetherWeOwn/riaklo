@@ -44,7 +44,7 @@ function decorateHtml(response, token, requestId) {
     });
   }
   if (/^[a-f0-9]{32}$/i.test(token ?? '')) {
-    const beacon = `<script nonce="${nonce}" defer src="https://static.cloudflareinsights.com/beacon.min.js" data-cf-beacon='{"token":"${token}"}'></script>`;
+    const beacon = `<script nonce="${nonce}" defer fetchpriority="low" src="https://static.cloudflareinsights.com/beacon.min.js" data-cf-beacon='{"token":"${token}"}'></script>`;
     rewriter.on('body', {
       element(element) {
         element.append(beacon, { html: true });

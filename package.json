@@ -15,7 +15,8 @@
     "src/lib/edge-security.js",
     "src/lib/support-navigation.d.ts",
     "src/lib/support-navigation.js",
-    "src/lib/tokens.css"
+    "src/lib/tokens.css",
+    "scripts/mobile-vitals-runner.mjs"
   ],
   "exports": {
     "./Shell.svelte": {
@@ -24,7 +25,8 @@
     },
     "./tokens.css": "./src/lib/tokens.css",
     "./edge-security": "./src/lib/edge-security.js",
-    "./support-navigation": "./src/lib/support-navigation.js"
+    "./support-navigation": "./src/lib/support-navigation.js",
+    "./test/mobile-vitals": "./scripts/mobile-vitals-runner.mjs"
   },
   "peerDependencies": {
     "svelte": "^5.0.0"
@@ -52,6 +54,7 @@
     "svelte-check": "^4.7.9",
     "typescript": "^6.0.3",
     "vite": "^8.4.1",
+    "web-vitals": "6.2.3",
     "wrangler": "^4.171.0"
   },
   "dependencies": {

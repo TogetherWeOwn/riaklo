@@ -42,6 +42,8 @@ async function htmlPage(response, status, title) {
   const html = await response.text();
   const beacons = [...html.matchAll(/<script\b[^>]*\bsrc="https:\/\/static\.cloudflareinsights\.com\/beacon\.min\.js"[^>]*>/g)];
   assert.equal(beacons.length, 1, title);
+  assert.match(beacons[0][0], /\sdefer\b/);
+  assert.match(beacons[0][0], /\sfetchpriority="low"/);
   const match = beacons[0][0].match(/\bdata-cf-beacon='([^']+)'/);
   assert.equal(JSON.parse(match?.[1]).token, token, title);
   const csp = response.headers.get('content-security-policy');
