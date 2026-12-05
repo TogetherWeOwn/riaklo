@@ -42,4 +42,5 @@ The Riaklo shared core: Kofra S3 client, accounts and auth, billing (bundles, à
 
 ## Engineering discipline
 - Follow `/home/ubuntu/t3-handoff/T3-WORKING-MODEL.md` for task execution, reviews and the release gate.
-- Run `cargo fmt --check`, `cargo clippy -- -D warnings`, `cargo test` and the wasm32 build locally before pushing. Keep CI lean with concurrency cancellation.
+- Before pushing, run `bash .github/scripts/potato.sh --rust PACKAGE` for the affected Rust packages, `--worker` for Rust Worker changes, or `--web` for web changes. The web lane uses the locked dependencies from `npm ci` and checks Svelte, shell lint, Wrangler binding types and the local bundle. Use Node 24, ShellCheck and stable Rust with `rustfmt`, `clippy` and `wasm32-unknown-unknown`.
+- `t3-prereview-check` calls the script's `--prereview` lane for the committed diff against `origin/main`. Workspace-wide tests, browser sign-in and Worker integration run in GitHub Actions. The required `Rust checks` summary reports the result for each selected job.

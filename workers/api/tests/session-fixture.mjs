@@ -243,8 +243,7 @@ export function sessionPageChecks(browser, issuer, ignoreHTTPSErrors = false) {
       assert.ok(await page.locator("style").count());
       assert.equal(await page.locator("time[datetime]").count(), 6);
       await page.getByRole("button", { name: "Sign out this session " + target }).click();
-      await page.getByRole("heading", { name: "Active sessions" }).waitFor();
-      assert.equal(await page.getByRole("heading", { name: target }).count(), 0);
+      await page.getByRole("heading", { name: target }).waitFor({ state: "detached" });
 
       const invalid = await context.request.post(issuer + "/account/sessions/revoke", {
         headers: { Origin: issuer }, form: { session_id: "invalid" },

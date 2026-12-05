@@ -111,15 +111,12 @@ def local(config_path, workdir):
         )
         try:
             url = f"http://127.0.0.1:{port}/cdn-cgi/local/scheduled?cron=*+*+*+*+*"
-            for attempt in range(30):
-                try:
-                    with urllib.request.urlopen(url, timeout=5) as response:
-                        response.read()
-                    break
-                except urllib.error.URLError:
-                    if proc.poll() is not None or attempt == 29:
-                        raise
-                    time.sleep(1)
+            subprocess.run(
+                ["node", ROOT / "scripts/wait-for-worker.mjs", f"http://127.0.0.1:{port}/health", str(proc.pid)],
+                check=True,
+            )
+            with urllib.request.urlopen(url, timeout=5) as response:
+                response.read()
             first = validate(reports())
             with urllib.request.urlopen(url, timeout=5) as response:
                 response.read()

@@ -63,6 +63,8 @@ def check_page(url, status, *, fallback=False, title=None, fields=None):
 
 
 def check_after_deploy(url, status, **options):
+    if local_ready:
+        return check_page(url, status, **options)
     for attempt in range(15):
         try:
             return check_page(url, status, **options)
@@ -94,9 +96,11 @@ def check_pricing(home):
 
 
 base = sys.argv[1].rstrip('/')
+options = sys.argv[2:]
+local_ready = '--local-ready' in options
 app = os.environ['APP_NAME']
 home = check_after_deploy(base + '/', 200, title=app)
-if sys.argv[2:] == ['--pricing']:
+if '--pricing' in options:
     check_pricing(home)
 else:
     assert 'href="/pricing"' not in home, 'Home linked to disabled pricing'

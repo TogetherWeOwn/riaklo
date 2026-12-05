@@ -7,8 +7,8 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { once } from "node:events";
 import { test } from "node:test";
-import { setTimeout as delay } from "node:timers/promises";
 import { chromium, request as createRequest } from "playwright";
+import { waitForWorker } from "../../../scripts/wait-for-worker.mjs";
 import { assertSessions, sessionFixture, sessionPageChecks } from "./session-fixture.mjs";
 import { assertSuite, suiteFixture, suiteVars } from "./suite-fixture.mjs";
 
@@ -106,32 +106,33 @@ entrypoint = "SessionPage"
     "--env-file", secretFile, "--show-interactive-dev-session=false",
   ], { env, detached: true, stdio: ["ignore", "pipe", "pipe"] });
   let output = "";
+  let startError;
+  processGroup.on("error", (error) => { startError = error; });
   processGroup.stdout.on("data", (chunk) => { output = (output + chunk).slice(-6000); });
   processGroup.stderr.on("data", (chunk) => { output = (output + chunk).slice(-6000); });
   t.after(async () => {
-    if (processGroup.exitCode === null && processGroup.signalCode === null) {
+    if (processGroup.pid && processGroup.exitCode === null && processGroup.signalCode === null) {
       const completed = once(processGroup, "exit");
       process.kill(-processGroup.pid, "SIGTERM");
       await completed;
     }
   });
-  const until = Date.now() + 180_000;
+  const url = `${issuer}/.well-known/openid-configuration`;
   const readiness = await createRequest.newContext({ ignoreHTTPSErrors: true });
-  let probe = "Wrangler has not reported its listener";
   try {
-    while (processGroup.exitCode === null && Date.now() < until) {
-      if (output.includes("Ready on")) {
-        try {
-          const response = await readiness.get(`${issuer}/.well-known/openid-configuration`, { timeout: 2_000 });
-          if (response.ok() && (await response.json()).issuer === issuer) return issuer;
-          probe = `Discovery returned HTTP ${response.status()} for ${issuer}`;
-        } catch (error) {
-          probe = `Discovery request failed: ${error.message}`;
-        }
-      }
-      await delay(250);
-    }
-    assert.fail(`Local Worker did not serve discovery. ${probe}\n${output}`);
+    await waitForWorker({
+      url,
+      timeout: 180_000,
+      running: () => !startError && processGroup.exitCode === null && processGroup.signalCode === null,
+      async probe(timeout) {
+        const response = await readiness.get(url, { timeout, maxRedirects: 0 });
+        if (!response.ok()) return `discovery returned HTTP ${response.status()}`;
+        return (await response.json()).issuer === issuer ? null : "discovery reported a different issuer";
+      },
+    });
+    return issuer;
+  } catch (error) {
+    assert.fail(`${startError ?? error}\n${output}`);
   } finally {
     await readiness.dispose();
   }
