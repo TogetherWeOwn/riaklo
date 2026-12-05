@@ -22,7 +22,7 @@
   },
   "scripts": {
     "dev": "vite dev",
-    "check": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json && node --test scripts/legal.test.mjs",
+    "check": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json && node --test scripts/legal.test.mjs scripts/pricing.test.mjs",
     "build": "vite build --mode staging",
     "worker:dev": "wrangler dev",
     "worker:deploy": "wrangler deploy",

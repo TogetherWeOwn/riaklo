@@ -21,6 +21,10 @@ Before publishing, reconcile the session, export and account closure promises wi
 
 The `/signup` preview exercises the Terms form and server-issued acceptance record using synthetic configuration. CORE-AUTH #3 creates accounts after verified magic-link redemption in `redeem_magic_link`, through `Store::upsert_account`. In the member sign-up flow, include the legal links, tie the checked version to the verified sign-up flow, then persist `termsVersion` and UTC `acceptedAt` for the opaque `accounts.sub` with account creation. Preserve the initial record on retries and routine sign-ins. Keep the matching Terms revision available for later reference. The Privacy & Legal Officer must check the member-data path before it goes live.
 
+## Pricing
+
+`/pricing` is disabled unless `PRICING_PAGE_ENABLED=true`. The preview renders on the server from the same `BILLING_CATALOG` JSON used by the billing API. Set the CI dispatch input `test_pricing` on a test-site lane to verify it with `crates/core/tests/fixtures/billing-test-mode.json`. The page labels all amounts as placeholders and points the sign-up link at the configured account issuer. The issuer must launch before the link can accept public sign-ups. The page has no checkout and uses the shell's RUM beacon and request IDs.
+
 ## Isolated test sites
 
 Run CI from `main` with `lane` set to `pr<N>` or a lowercase, hyphen-free row slug. Supply the successful PR CI `test_run` ID and the public `test_beacon` token for the exact `ts-riaklo-<lane>-web.<account>.workers.dev` hostname. The deployment uses the PR's prebuilt Worker and assets on that hostname. Credentials and deployment config come from main. The web shell is stateless, so its test site needs only the Worker.
