@@ -29,6 +29,7 @@ async function local(t, enabled = true) {
       compatibility_flags: ["enable_ctx_exports"],
       vars: {
         APP_NAME: "Account", AUTH_ENABLED: "true", AUTH_ISSUER: localIssuer,
+        AUTH_TERMS_URL: "https://localhost/legal/terms",
         AUTH_EMAIL_FROM: "signin@example.test", AUTH_STAGING_RECIPIENT: initialEmail,
         CF_RUM_TOKEN: "0".repeat(32), OIDC_CLIENTS: registry(localClient),
         OIDC_SIGNING_KEY: privateKey.export({ format: "jwk" }).d,
