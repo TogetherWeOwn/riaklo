@@ -204,6 +204,8 @@ export async function assertSuite(request, issuer, fixture, execute, rumToken) {
   assert.equal(readOnly.suite.entitlements.access, "read_only");
   assert.equal(readOnly.suite.entitlements.dunning.code, "payment_failed_read_only");
   assert.equal(readOnly.suite.storage.uploads_paused, true);
+  assert.equal(readOnly.suite.storage.can_quote, false);
+  assert.ok(readOnly.suite.storage.storage_limit_bytes <= (readOnly.suite.storage.retained_bytes ?? 0));
   assert.deepEqual(readOnly.suite.launcher, bundle.launcher);
   assert.deepEqual(readOnly.suite.exports, bundle.exports);
   assert.ok((await html(await get("/account/plan", member))).includes("Your files are read-only"));

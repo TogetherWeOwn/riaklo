@@ -143,9 +143,20 @@ impl Cycle {
         }
     }
 
-    /// `invoice.paid`. Only payment of the invoice that opened the cycle ends it.
+    /// `invoice.paid`. Only payment of the invoice that opened the cycle ends it. With no
+    /// cycle yet, payment is stored as a closed cycle so a failure that was created
+    /// earlier but delivered later cannot open one.
     pub fn paid(previous: Option<&Self>, invoice: &str, created: u64) -> Transition {
         match previous {
+            None => Transition::Apply(Self {
+                state: CycleState::Recovered,
+                invoice: invoice.to_owned(),
+                first_failed_at: created,
+                last_failed_at: created,
+                last_event_at: created,
+                attempts: 0,
+                recovered_at: Some(created),
+            }),
             Some(cycle)
                 if cycle.state == CycleState::Open
                     && cycle.invoice == invoice
@@ -159,6 +170,28 @@ impl Cycle {
                 })
             }
             _ => Transition::Ignore,
+        }
+    }
+
+    /// The subscription ended or is active again: close any open cycle as of `now`.
+    pub fn closed(previous: Option<&Self>, now: u64) -> Transition {
+        match previous {
+            Some(cycle) if cycle.state == CycleState::Recovered => Transition::Ignore,
+            Some(cycle) => Transition::Apply(Self {
+                state: CycleState::Recovered,
+                last_event_at: now.max(cycle.last_event_at),
+                recovered_at: Some(now),
+                ..cycle.clone()
+            }),
+            None => Transition::Apply(Self {
+                state: CycleState::Recovered,
+                invoice: "none".to_owned(),
+                first_failed_at: now,
+                last_failed_at: now,
+                last_event_at: now,
+                attempts: 0,
+                recovered_at: Some(now),
+            }),
         }
     }
 
@@ -289,7 +322,10 @@ mod tests {
             Cycle::paid(Some(&first), "in_other", T + 1),
             Transition::Ignore
         );
-        assert_eq!(Cycle::paid(None, "in_a", T + 1), Transition::Ignore);
+        let Transition::Apply(paid) = Cycle::paid(Some(&first), "in_a", T + 1) else {
+            panic!("payment recovers the cycle");
+        };
+        assert_eq!(Cycle::paid(Some(&paid), "in_a", T + 2), Transition::Ignore);
         assert_eq!(Cycle::paid(Some(&first), "in_a", T - 1), Transition::Ignore);
     }
 
@@ -311,5 +347,33 @@ mod tests {
         assert!([&retrying, &read_only, &lapsed]
             .iter()
             .all(|notice| notice.exports_kept));
+    }
+
+    #[test]
+    fn a_payment_before_any_failure_blocks_a_late_failure() {
+        let Transition::Apply(paid) = Cycle::paid(None, "in_a", T + DAY) else {
+            panic!("payment is stored as a closed cycle");
+        };
+        assert_eq!(paid.state, CycleState::Recovered);
+        assert_eq!(Cycle::failed(Some(&paid), "in_a", T, 1), Transition::Ignore);
+        assert!(matches!(
+            Cycle::failed(Some(&paid), "in_b", T + 2 * DAY, 1),
+            Transition::Apply(next) if next.state == CycleState::Open
+        ));
+    }
+
+    #[test]
+    fn an_ended_subscription_closes_its_cycle() {
+        let first = open();
+        let Transition::Apply(closed) = Cycle::closed(Some(&first), T + 7 * DAY) else {
+            panic!("an open cycle closes");
+        };
+        assert_eq!(closed.state, CycleState::Recovered);
+        assert_eq!(closed.phase(&DunningPolicy::default(), T + 30 * DAY), None);
+        assert_eq!(
+            Cycle::closed(Some(&closed), T + 8 * DAY),
+            Transition::Ignore
+        );
+        assert!(matches!(Cycle::closed(None, T), Transition::Apply(_)));
     }
 }

@@ -202,8 +202,11 @@ impl Billing<'_> {
             } else {
                 None
             };
-            if snapshot.status() == SubscriptionStatus::Active {
-                self.dunning_recover(&row.checkout.id).await?;
+            if matches!(
+                snapshot.status(),
+                SubscriptionStatus::Active | SubscriptionStatus::Terminal
+            ) {
+                self.dunning_close(&row.checkout.id).await?;
             }
             let grant = Grant::new(&row, plan, snapshot.status(), catalog);
             // Stripe event payloads can arrive out of order. Fetch current

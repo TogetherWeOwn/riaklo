@@ -167,24 +167,66 @@ impl Billing<'_> {
         })
     }
 
-    /// An active subscription has paid, whatever order Stripe's events arrived in.
-    pub(super) async fn dunning_recover(&self, checkout: &str) -> Result<()> {
+    /// The subscription is active again or has ended, whatever order Stripe's events
+    /// arrived in. Close its cycle so a stale one cannot restrict the account.
+    pub(super) async fn dunning_close(&self, checkout: &str) -> Result<()> {
         if !self.dunning_enabled() {
             return Ok(());
         }
-        let current = super::now();
-        self.db
-            .0
-            .prepare(
-                "UPDATE billing_dunning
-                 SET state = 'recovered', recovered_at = ?2,
-                     last_event_at = MAX(last_event_at, ?2), version = version + 1, request_id = ?3
-                 WHERE checkout_id = ?1 AND state = 'open'",
-            )
-            .bind(&[checkout.into(), number(current), self.request_id.into()])?
-            .run()
-            .await?;
-        Ok(())
+        for _ in 0..WRITE_RETRIES {
+            let previous = self.cycle(checkout).await?;
+            let Transition::Apply(cycle) =
+                Cycle::closed(previous.as_ref().map(|(cycle, _)| cycle), super::now())
+            else {
+                return Ok(());
+            };
+            let version = previous.as_ref().map_or(0, |(_, version)| *version);
+            let results = self
+                .db
+                .0
+                .batch(vec![self.upsert_statement(
+                    checkout,
+                    &cycle,
+                    "reconciled",
+                    version,
+                )?])
+                .await?;
+            let changed = results
+                .last()
+                .ok_or_else(unavailable)?
+                .meta()?
+                .and_then(|meta| meta.changes);
+            if changed == Some(1) {
+                return Ok(());
+            }
+        }
+        Err(unavailable())
+    }
+
+    fn upsert_statement(
+        &self,
+        checkout: &str,
+        cycle: &Cycle,
+        event_id: &str,
+        version: u64,
+    ) -> Result<worker::D1PreparedStatement> {
+        self.db.0.prepare(include_str!("upsert_cycle.sql")).bind(&[
+            checkout.into(),
+            match cycle.state {
+                CycleState::Open => "open",
+                CycleState::Recovered => "recovered",
+            }
+            .into(),
+            cycle.invoice.as_str().into(),
+            number(cycle.first_failed_at),
+            number(cycle.last_failed_at),
+            number(cycle.last_event_at),
+            event_id.into(),
+            number(u64::from(cycle.attempts)),
+            cycle.recovered_at.map_or(JsValue::NULL, number),
+            self.request_id.into(),
+            number(version),
+        ])
     }
 
     async fn cycle(&self, checkout: &str) -> Result<Option<(Cycle, u64)>> {
@@ -289,26 +331,14 @@ impl Billing<'_> {
             };
             let applied = matches!(transition, Transition::Apply(_));
             let mut statements = Vec::with_capacity(2);
+            let version = previous.as_ref().map_or(0, |(_, version)| *version);
             if let Transition::Apply(cycle) = &transition {
-                statements.push(
-                    self.db.0.prepare(include_str!("upsert_cycle.sql")).bind(&[
-                        checkout.into(),
-                        match cycle.state {
-                            CycleState::Open => "open",
-                            CycleState::Recovered => "recovered",
-                        }
-                        .into(),
-                        cycle.invoice.as_str().into(),
-                        number(cycle.first_failed_at),
-                        number(cycle.last_failed_at),
-                        number(cycle.last_event_at),
-                        event.id.as_str().into(),
-                        number(u64::from(cycle.attempts)),
-                        cycle.recovered_at.map_or(JsValue::NULL, number),
-                        self.request_id.into(),
-                        number(previous.as_ref().map_or(0, |(_, version)| *version)),
-                    ])?,
-                );
+                statements.push(self.upsert_statement(
+                    checkout,
+                    cycle,
+                    event.id.as_str(),
+                    version,
+                )?);
             }
             statements.push(self.db.0.prepare(include_str!("record_event.sql")).bind(&[
                 event.id.as_str().into(),
@@ -318,6 +348,7 @@ impl Billing<'_> {
                 number(super::now()),
                 self.request_id.into(),
                 number(u64::from(applied)),
+                number(version),
             ])?);
             let results = self.db.0.batch(statements).await?;
             // The event row is only written when its cycle write won, so a lost race

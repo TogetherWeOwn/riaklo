@@ -34,7 +34,7 @@ function write(db, event, { state = "open", at = 1000, previous = 0, applied = 1
             : 0;
         const receipt = record(db).run({
             "?1": event, "?2": "checkout", "?3": "invoice.payment_failed", "?4": at,
-            "?5": at, "?6": "req-fixture", "?7": applied,
+            "?5": at, "?6": "req-fixture", "?7": applied, "?8": previous,
         }).changes;
         db.exec("COMMIT");
         return { cycle: Number(cycle), receipt: Number(receipt) };
@@ -71,9 +71,26 @@ test("a lost version race leaves no receipt so Stripe can redeliver", () => {
 test("a stale event is recorded without touching the cycle", () => {
     const db = database();
     write(db, "evt_1");
-    assert.deepEqual(write(db, "evt_old", { applied: 0 }), { cycle: 0, receipt: 1 });
+    assert.deepEqual(write(db, "evt_old", { applied: 0, previous: 1 }), { cycle: 0, receipt: 1 });
     assert.equal(events(db), 2);
     assert.equal(cycle(db).version, 1);
+    db.close();
+});
+
+test("an ignored event decided on a stale read leaves no receipt", () => {
+    const db = database();
+    // The decision was made when no cycle existed, then another delivery opened one.
+    write(db, "evt_1");
+    assert.deepEqual(write(db, "evt_paid", { applied: 0, previous: 0 }), { cycle: 0, receipt: 0 });
+    assert.equal(events(db), 1);
+    assert.deepEqual(write(db, "evt_paid", { applied: 0, previous: 1 }), { cycle: 0, receipt: 1 });
+    db.close();
+});
+
+test("a payment can be stored as a closed cycle before any failure", () => {
+    const db = database();
+    assert.deepEqual(write(db, "evt_paid", { state: "recovered", at: 2000 }), { cycle: 1, receipt: 1 });
+    assert.equal(cycle(db).state, "recovered");
     db.close();
 });
 
