@@ -53,8 +53,10 @@ export async function runLoad({
   origin, client, redirect, cookies, concurrency, durationS, thinkMs, signInParallel = 10, billing = true,
 }) {
   const stats = {};
+  const setup = {};
+  let target = setup;
   const record = (route, status, ms) => {
-    const entry = (stats[route] ??= { statuses: {}, latencies: [] });
+    const entry = (target[route] ??= { statuses: {}, latencies: [] });
     entry.statuses[status] = (entry.statuses[status] ?? 0) + 1;
     entry.latencies.push(Math.round(ms));
   };
@@ -109,7 +111,8 @@ export async function runLoad({
   }
   await Promise.all(Array.from({ length: Math.min(signInParallel, cookies.length) }, signIn));
 
-  // Phase 2: closed-loop virtual members.
+  // Phase 2: closed-loop virtual members. Only these requests count toward throughput.
+  target = stats;
   const mix = billing ? MIX : MIX.filter(([route]) => !route.includes("/billing/"));
   const deadline = performance.now() + durationS * 1000;
   async function virtualMember(id) {
@@ -131,13 +134,15 @@ export async function runLoad({
   const seconds = (performance.now() - started) / 1000;
   const routes = summarize(stats);
   const requests = Object.values(routes).reduce((sum, route) => sum + route.requests, 0);
-  const serverErrors = Object.values(routes).reduce((sum, route) => sum
-    + Object.entries(route.statuses).filter(([status]) => /^5/.test(status) || status === "network_error")
-      .reduce((inner, [, count]) => inner + count, 0), 0);
+  const count = (test) => Object.values(routes).reduce((sum, route) => sum
+    + Object.entries(route.statuses).filter(([status]) => test(status)).reduce((inner, [, n]) => inner + n, 0), 0);
+  const serverErrors = count((status) => /^5/.test(status) || status === "network_error");
+  const clientErrors = count((status) => /^4/.test(status));
   const all = Object.values(stats).flatMap((entry) => entry.latencies).sort((a, b) => a - b);
   return {
     concurrency, pool: cookies.length, seconds: Math.round(seconds), requests,
     requests_per_second: Math.round(requests / seconds), server_errors: serverErrors,
+    client_errors: clientErrors, sign_in: summarize(setup),
     p50_ms: percentile(all, 50), p95_ms: percentile(all, 95), p99_ms: percentile(all, 99),
     routes,
   };

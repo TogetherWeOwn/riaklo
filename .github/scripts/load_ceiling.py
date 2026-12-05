@@ -36,8 +36,11 @@ from footprint import (
 JOURNEY = API / "tests/load-journey.mjs"
 CATALOG = ROOT / "crates/core/tests/fixtures/billing-test-mode.json"
 ROW_CAP = 5000
-SEED_ROWS = 3
-SIGN_IN_ROWS = 14
+# D1 counts one written row per index touched, so these are deliberately high:
+# a seeded member writes about 10 rows and a code-grant sign-in about 17.
+SEED_ROWS = 11
+SIGN_IN_ROWS = 28
+MAX_POOL = 100
 RATE_LIMIT = 1_000_000
 # Access tokens last five minutes and this run does not refresh them.
 MAX_DURATION = 200
@@ -96,7 +99,7 @@ def rank_queries(rows, limit=10):
 def hosted_site(args):
     """One workers.dev Worker and D1 database, always deleted on exit."""
     planned = planned_rows(args.pool, args.duration)
-    if not 1 <= args.pool <= 150 or not 10 <= args.duration <= MAX_DURATION or planned > ROW_CAP:
+    if not 1 <= args.pool <= MAX_POOL or not 10 <= args.duration <= MAX_DURATION or planned > ROW_CAP:
         raise SystemExit(f"Plan of about {planned} D1 rows is outside the {ROW_CAP}-row test cap")
     worker_dir = Path(args.worker_dir).resolve()
     sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=worker_dir, text=True).strip()
@@ -163,11 +166,13 @@ def hosted(args):
         rows = insights(site["worker_dir"], site["config_path"], site["database"], time.monotonic() + 15 * 60)
         written = sum(int(row["totalRowsWritten"]) for row in rows)
         read = sum(int(row["totalRowsRead"]) for row in rows)
+        # Per-request figures leave migration and seed statements out.
+        steady = [row for row in rows if classify(row["query"]) != "setup"]
         requests = max(report["load"]["requests"], 1)
         report["d1"] = {
             "rows_written_total": written, "rows_read_total": read,
-            "rows_read_per_request": round(read / requests, 2),
-            "rows_written_per_request": round(written / requests, 3),
+            "rows_read_per_request": round(sum(int(row["totalRowsRead"]) for row in steady) / requests, 2),
+            "rows_written_per_request": round(sum(int(row["totalRowsWritten"]) for row in steady) / requests, 3),
             "top_queries": rank_queries(rows),
         }
         if written > ROW_CAP:
@@ -175,6 +180,10 @@ def hosted(args):
         report["workers"] = invocation_stats(site["name"], started, ended)
     Path(args.out).write_text(json.dumps(report, indent=2))
     note(f"Measured {args.label}: {json.dumps(summary(report), sort_keys=True)}")
+    # 4xx under load means a broken run (expired token, auth or limit fault), so its
+    # latencies would look faster, not slower. Fail it after the report is saved.
+    if report["load"]["client_errors"]:
+        raise SystemExit(f"{args.label}: {report['load']['client_errors']} requests returned 4xx; the run is not comparable")
 
 
 def local(args):
@@ -229,6 +238,7 @@ def summary(report):
     d1 = report.get("d1", {})
     return {
         "requests": load["requests"], "rps": load["requests_per_second"], "server_errors": load["server_errors"],
+        "client_errors": load["client_errors"],
         "p50_ms": load["p50_ms"], "p95_ms": load["p95_ms"], "p99_ms": load["p99_ms"],
         "cpu_p50_ms": cpu_ms(workers.get("cpu_time_p50_us")), "cpu_p99_ms": cpu_ms(workers.get("cpu_time_p99_us")),
         "d1_rows_read": d1.get("rows_read_total"), "d1_rows_written": d1.get("rows_written_total"),
@@ -246,7 +256,7 @@ def fmt(value):
 def compare(args):
     """One table: each report is a row, plus the per-route latency and top D1 statements."""
     reports = [json.loads(Path(path).read_text()) for path in args.reports]
-    keys = ["requests", "rps", "server_errors", "p50_ms", "p95_ms", "p99_ms", "cpu_p50_ms", "cpu_p99_ms",
+    keys = ["requests", "rps", "server_errors", "client_errors", "p50_ms", "p95_ms", "p99_ms", "cpu_p50_ms", "cpu_p99_ms",
             "d1_rows_read", "d1_rows_written"]
     lines = ["| Run | Concurrency | " + " | ".join(keys) + " |", "|---|---|" + "---|" * len(keys)]
     for report in reports:

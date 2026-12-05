@@ -23,7 +23,7 @@ on:
         default: '120'
         type: string
       pool:
-        description: Distinct synthetic members signed in per site (each writes about 17 D1 rows)
+        description: Distinct synthetic members signed in per site (each writes about 40 D1 rows, 100 at most)
         required: false
         default: '100'
         type: string
@@ -36,7 +36,7 @@ jobs:
   measure:
     name: Measure the core API ceiling on workers.dev
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 150
     environment:
       name: staging
       deployment: false
@@ -50,7 +50,7 @@ jobs:
         run: |
           [[ "$BEFORE" =~ ^[0-9a-f]{40}$ && "$AFTER" =~ ^[0-9a-f]{40}$ ]]
           [[ "$DURATION" =~ ^[0-9]+$ && "$DURATION" -ge 10 && "$DURATION" -le 200 ]]
-          [[ "$POOL" =~ ^[0-9]+$ && "$POOL" -ge 1 && "$POOL" -le 150 ]]
+          [[ "$POOL" =~ ^[0-9]+$ && "$POOL" -ge 1 && "$POOL" -le 100 ]]
       - name: Require both commits to be on main
         env:
           GH_TOKEN: ${{ github.token }}

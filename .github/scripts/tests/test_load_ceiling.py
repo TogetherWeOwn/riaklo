@@ -14,8 +14,7 @@ def row(query, read, written, runs):
 
 class LoadCeilingTests(unittest.TestCase):
     def test_plan_for_the_largest_pool_stays_under_the_cap(self):
-        self.assertLess(load_ceiling.planned_rows(100, load_ceiling.MAX_DURATION), load_ceiling.ROW_CAP)
-        self.assertLess(load_ceiling.planned_rows(150, load_ceiling.MAX_DURATION), load_ceiling.ROW_CAP)
+        self.assertLess(load_ceiling.planned_rows(load_ceiling.MAX_POOL, load_ceiling.MAX_DURATION), load_ceiling.ROW_CAP)
 
     def test_a_thousand_members_do_not_need_a_thousand_sign_ins(self):
         self.assertGreater(load_ceiling.planned_rows(1000, 120), load_ceiling.ROW_CAP)
@@ -34,7 +33,7 @@ class LoadCeilingTests(unittest.TestCase):
     def test_summary_and_compare_read_the_same_report(self):
         report = {
             "label": "after", "concurrency": 200,
-            "load": {"requests": 100, "requests_per_second": 10, "server_errors": 0, "p50_ms": 5, "p95_ms": 9, "p99_ms": 12,
+            "load": {"requests": 100, "requests_per_second": 10, "server_errors": 0, "client_errors": 0, "p50_ms": 5, "p95_ms": 9, "p99_ms": 12,
                      "routes": {"GET /x": {"requests": 100, "p50_ms": 5, "p95_ms": 9, "p99_ms": 12, "statuses": {"200": 100}}}},
             "workers": {"cpu_time_p50_us": 1500, "cpu_time_p99_us": 4000},
             "d1": {"rows_read_total": 7, "rows_written_total": 3, "top_queries": []},
