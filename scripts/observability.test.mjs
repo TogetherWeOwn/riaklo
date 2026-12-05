@@ -44,6 +44,10 @@ async function htmlPage(response, status, title) {
   assert.equal(beacons.length, 1, title);
   const match = beacons[0][0].match(/\bdata-cf-beacon='([^']+)'/);
   assert.equal(JSON.parse(match?.[1]).token, token, title);
+  const csp = response.headers.get('content-security-policy');
+  const nonce = csp?.match(/\bscript-src\s+'nonce-([^']+)'/)?.[1];
+  assert.ok(nonce, `Missing script nonce for ${title}`);
+  assert.equal(beacons[0][0].match(/\snonce="([^"]+)"/)?.[1], nonce, `CSP blocks the beacon for ${title}`);
   assert.ok(html.match(/<title>(.*?)<\/title>/s)?.[1].includes(title), `Missing title "${title}"`);
   if (status >= 400) {
     assert.match(html, new RegExp(`<code data-request-id(?:="")?>${requestId(response)}</code>`));
