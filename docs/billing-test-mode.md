@@ -43,6 +43,21 @@ After a checkout is linked, the signed webhook records delivery counts and flags
 
 Workers Logs receive a summary with a request ID, counts, and USD totals. A mismatch, incomplete scan or spend-limit breach also sends that summary to the alert receiver. The summary contains no account IDs, Stripe IDs or receipt URLs. The job uses read-only Stripe calls. Keep the feature off outside synthetic staging. Live billing requires Privacy & Legal review.
 
+## Failed-renewal handling (dormant)
+
+`BILLING_DUNNING_ENABLED=true` turns on dunning for a synthetic workers.dev test site (`workers/api/wrangler.dunning-staging.toml`) next to `PAID_BILLING_ENABLED` and `BILLING_TEST_ENABLED`. It is off by default and absent from production config. Register `invoice.payment_failed` and `invoice.paid` on the Stripe sandbox webhook. In the sandbox's subscription settings, retry failed payments on days 1, 3, 5 and 7 and cancel the subscription when the retries run out. The core policy (`DunningPolicy`) mirrors that schedule and decides access from the age of the first failure:
+
+- **Days 0–7, retrying.** Full access. The member notice shows the next retry and the date read-only starts.
+- **Days 7–21, read-only.** The plan stays entitled but `entitlements.access` is `read_only` and `storage.uploads_paused` is `true`. Apps must reject writes. Open, download and export keep working.
+- **After day 21, lapsed.** Paid access ends (`access` is `suspended`, no active plans or launcher links). Export rights stay, as for any ended plan.
+- **Payment.** `invoice.paid` for the invoice that opened the cycle, or an active subscription snapshot, closes it and restores everything.
+
+Every phase carries a member notice (`entitlements.dunning`) with a stable `code`, the dates, `exports_kept: true` and the `request_id` of the response. The account plan page shows it as a support reference. The notice holds no Stripe or account identifiers.
+
+Webhook deliveries are recorded by Stripe event ID in `billing_dunning_events`, so a replay changes nothing. Events older than the stored cycle are recorded and ignored, so out-of-order delivery cannot reopen a paid cycle. The cycle row is written with a version check and the receipt is written in the same batch only when that write wins, so a lost race returns a retryable error and Stripe redelivers. A first charge that fails (`billing_reason=subscription_create`) is not a renewal and is ignored.
+
+Synthetic journey: `python3 scripts/dunning-journey.py` signs test events with the site's webhook secret and backdates their Stripe `created` time to move through the phases on one site. It checks each phase, a replayed event, a stale event, a bad signature (which must carry a request ID) and recovery, then prints request IDs only. Delete the Worker, D1 database and Stripe webhook afterwards. Live use needs the Privacy & Legal Officer's check.
+
 ## Drive paid smoke
 
 The paired smoke uses freshly seeded synthetic accounts and a Stripe sandbox. It opens hosted Checkout through Drive and pays the exact session with the Stripe CLI test fixture flow. It checks the Core entitlement and Stripe receipt, uploads a small file through Drive, and cancels the subscription in Stripe. The same signed-in workspace must then reject writes and export the original bytes. The smoke exercises cancellation via the sandbox API. It uses Drive's isolated storage fixture and records request IDs without writing checkout URLs, receipts, or credentials to the run output. [Stripe CLI Checkout fixture](https://github.com/stripe/stripe-cli/blob/master/pkg/fixtures/triggers/checkout.session.completed.json)

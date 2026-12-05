@@ -5,7 +5,7 @@ use p256::elliptic_curve::subtle::ConstantTimeEq;
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use serde_json::json;
 use suite_core::billing::{
-    AccountId, BillingPeriod, Catalog, Entitlements, StorageEvent, StorageMeter,
+    Access, AccountId, BillingPeriod, Catalog, Entitlements, StorageEvent, StorageMeter,
 };
 use worker::{wasm_bindgen::JsValue, Method, Request, Response, Result};
 
@@ -400,7 +400,9 @@ impl Billing<'_> {
             cap_notice_percent: retained_bytes
                 .zip(cap)
                 .and_then(|(retained, _)| cap_notice(retained, included, limit)),
-            uploads_paused: if limit == 0 {
+            uploads_paused: if limit == 0
+                || matches!(view.access, Some(Access::ReadOnly | Access::Suspended))
+            {
                 Some(true)
             } else {
                 retained_bytes.map(|retained| retained >= limit)

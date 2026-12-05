@@ -16,6 +16,7 @@ export const suiteVars = {
   BILLING_TEST_ENABLED: "true",
   PAID_BILLING_ENABLED: "true",
   BILLING_METERING_TEST_ENABLED: "true",
+  BILLING_DUNNING_ENABLED: "true",
   BILLING_CATALOG: JSON.stringify(catalog),
   SUITE_APP_LINKS: JSON.stringify(destinations),
   STRIPE_TEST_PORTAL_CONFIGURATION: "bpc_fixture",
@@ -44,6 +45,14 @@ export function suiteFixture() {
   fixture.setBundlePlan = (plan) => plan
     ? `UPDATE billing_checkouts SET active_plan = 'drive', entitlement_revision = 2 WHERE id = '${ids.bundle}';`
     : `UPDATE billing_checkouts SET active_plan = NULL, state = 'closed', entitlement_revision = 3 WHERE id = '${ids.bundle}';`;
+  fixture.failedRenewal = (daysAgo, state = "open") => {
+    const failed = Math.floor(Date.now() / 1000) - daysAgo * 86_400;
+    return `INSERT OR REPLACE INTO billing_dunning
+      (checkout_id, state, invoice_id, first_failed_at, last_failed_at, last_event_at, last_event_id,
+       attempts, recovered_at, version, request_id)
+      VALUES ('${ids.bundle}', '${state}', 'in_fixture', ${failed}, ${failed}, ${failed}, 'evt_fixture',
+       1, ${state === "open" ? "NULL" : failed}, 1, 'fixture-webhook');`;
+  };
   fixture.storageSnapshot = (sub, sequence, bytes) => `INSERT INTO billing_storage_snapshots VALUES
     ('${sub}', ${month}, 'usage-${sequence}', ${month}, ${sequence}, ${bytes});`;
   return Object.assign(fixture, { ids });
@@ -169,6 +178,49 @@ export async function assertSuite(request, issuer, fixture, execute, rumToken) {
       assert.match(pausedPlan, /Export from Docs/);
     }
   }
+
+  // Failed renewal: full access while retrying, read-only after grace, suspended after
+  // the read-only window, and everything back once the invoice is paid. Exports stay.
+  const dunning = async (daysAgo, state) => {
+    await execute(fixture.failedRenewal(daysAgo, state));
+    const response = await api(endpoint, memberToken);
+    assert.equal(response.status(), 200);
+    const requestId = response.headers()["x-request-id"];
+    return { suite: await response.json(), requestId };
+  };
+  const retrying = await dunning(1, "open");
+  assert.equal(retrying.suite.entitlements.access, "full");
+  assert.equal(retrying.suite.entitlements.dunning.code, "payment_failed_retrying");
+  assert.equal(retrying.suite.entitlements.dunning.request_id, retrying.requestId);
+  assert.equal(retrying.suite.entitlements.dunning.exports_kept, true);
+  assert.deepEqual(retrying.suite.launcher, bundle.launcher);
+  assert.equal(retrying.suite.storage.uploads_paused, false);
+  assert.ok(!JSON.stringify(retrying.suite).includes("in_fixture"));
+  const retryPage = await html(await get("/account/plan", member));
+  assert.ok(retryPage.includes("Your last payment did not go through"));
+  assert.ok(retryPage.includes("Support reference"));
+
+  const readOnly = await dunning(8, "open");
+  assert.equal(readOnly.suite.entitlements.access, "read_only");
+  assert.equal(readOnly.suite.entitlements.dunning.code, "payment_failed_read_only");
+  assert.equal(readOnly.suite.storage.uploads_paused, true);
+  assert.deepEqual(readOnly.suite.launcher, bundle.launcher);
+  assert.deepEqual(readOnly.suite.exports, bundle.exports);
+  assert.ok((await html(await get("/account/plan", member))).includes("Your files are read-only"));
+
+  const lapsed = await dunning(22, "open");
+  assert.equal(lapsed.suite.entitlements.access, "suspended");
+  assert.deepEqual(lapsed.suite.entitlements.active_plans, []);
+  assert.deepEqual(lapsed.suite.launcher, []);
+  assert.deepEqual(lapsed.suite.exports, bundle.exports);
+  assert.ok((await html(await get("/account/plan", member))).includes("Export from Docs"));
+
+  const recovered = await dunning(22, "recovered");
+  assert.equal(recovered.suite.entitlements.access, undefined);
+  assert.equal(recovered.suite.entitlements.dunning, undefined);
+  assert.deepEqual(recovered.suite.entitlements, bundle.entitlements);
+  assert.deepEqual(recovered.suite.launcher, bundle.launcher);
+  assert.deepEqual(await readSuite(otherToken), drive);
 
   await execute(fixture.setBundlePlan("drive"));
   const changed = await readSuite(memberToken);

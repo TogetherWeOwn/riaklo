@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 
 use serde::Serialize;
-use suite_core::billing::{AccountId, App, Catalog, Subscriptions};
+use suite_core::billing::{Access, AccountId, App, Catalog, Notice, Subscriptions};
 use worker::Result;
 
 use super::{
@@ -25,6 +25,11 @@ pub(super) struct View<'a> {
     pub apps: BTreeSet<App>,
     pub included_storage_bytes: u64,
     pub export_apps: BTreeSet<App>,
+    /// Present only while a failed renewal is open (`BILLING_DUNNING_ENABLED`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub access: Option<Access>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dunning: Option<Notice>,
 }
 
 impl<'a> View<'a> {
@@ -57,6 +62,8 @@ impl<'a> View<'a> {
             apps: entitlements.apps,
             included_storage_bytes: entitlements.included_storage_bytes,
             export_apps,
+            access: super::dunning::access(rows),
+            dunning: None,
         })
     }
 }
@@ -125,6 +132,15 @@ impl Billing<'_> {
         sub: &str,
         catalog: &Catalog,
     ) -> Result<Vec<EntitlementRow>> {
+        let rows = self.initialized_entitlements(sub, catalog).await?;
+        self.apply_dunning(sub, rows).await
+    }
+
+    async fn initialized_entitlements(
+        &self,
+        sub: &str,
+        catalog: &Catalog,
+    ) -> Result<Vec<EntitlementRow>> {
         let rows = self.db.entitlements(&self.issuer, sub).await?;
         let mut initialized = false;
         // Before this migration, checkout fulfillment stored the subscription
@@ -179,9 +195,16 @@ impl Billing<'_> {
                     }
                     None => None,
                 }
+            } else if snapshot.past_due() && self.dunning_keeps_plan(&row).await? {
+                // A failed renewal keeps the plan through retries and the read-only
+                // window. The dunning cycle decides when it lapses.
+                row.active_plan
             } else {
                 None
             };
+            if snapshot.status() == SubscriptionStatus::Active {
+                self.dunning_recover(&row.checkout.id).await?;
+            }
             let grant = Grant::new(&row, plan, snapshot.status(), catalog);
             // Stripe event payloads can arrive out of order. Fetch current
             // state and retry if another fetch committed after our read.

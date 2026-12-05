@@ -1,3 +1,4 @@
+mod dunning;
 mod entitlements;
 mod metering;
 mod reconciliation;
@@ -258,7 +259,7 @@ impl<'a> Billing<'a> {
         }
 
         let rows = self.account_entitlements(&sub, &catalog).await?;
-        let view = entitlements::View::from_rows(&account, &catalog, &rows)?;
+        let view = self.entitlement_view(&account, &catalog, &rows)?;
         if path == suite::API_V1 {
             return Response::from_json(&self.suite_view(&sub, &catalog, &rows, &view).await?);
         }
@@ -396,6 +397,16 @@ impl<'a> Billing<'a> {
             self.reconcile(id, Some(&event.id), &self.catalog()?)
                 .await?;
             return Response::ok("received");
+        }
+        if dunning::enabled(self.env)
+            && matches!(
+                event.kind.as_str(),
+                "invoice.payment_failed" | "invoice.paid"
+            )
+        {
+            if let Some(response) = self.dunning_event(&event).await? {
+                return Ok(response);
+            }
         }
         if reconciliation::enabled(self.env)
             && matches!(

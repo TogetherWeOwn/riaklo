@@ -178,7 +178,7 @@ pub(crate) async fn account_page(
     let catalog = billing.catalog()?;
     let account = AccountId::from_oidc(&billing.issuer, sub);
     let rows = billing.account_entitlements(sub, &catalog).await?;
-    let view = View::from_rows(&account, &catalog, &rows)?;
+    let view = billing.entitlement_view(&account, &catalog, &rows)?;
     let storage_quote = if let Some(change) = change {
         match billing
             .change_storage(change, sub, &catalog, &rows, &view)
@@ -263,6 +263,8 @@ mod tests {
                     apps: selected_apps(entitlement_mask),
                     included_storage_bytes: 0,
                     export_apps: APPS.into_iter().collect(),
+                    access: None,
+                    dunning: None,
                 };
                 let (launcher, exports) = links(&destinations, &catalog, &view);
                 assert_eq!(

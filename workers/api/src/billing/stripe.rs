@@ -191,6 +191,10 @@ impl Subscription {
         }
     }
 
+    pub fn past_due(&self) -> bool {
+        self.status == "past_due"
+    }
+
     pub fn active_price(&self) -> Option<&Price> {
         if self.status() != SubscriptionStatus::Active {
             return None;

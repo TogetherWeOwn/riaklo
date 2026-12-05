@@ -1,0 +1,315 @@
+//! Failed-renewal handling: retry schedule, grace period, read-only access.
+//!
+//! Pure policy and state transitions. Persistence, Stripe delivery and request IDs
+//! belong to the account API. Exports are never withdrawn by a failed renewal.
+
+use serde::{Deserialize, Serialize};
+
+const DAY: u64 = 86_400;
+
+/// Days after the first failed payment, measured from that failure.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DunningPolicy {
+    /// Expected payment retries, in days after the first failure.
+    pub retry_days: [u64; 4],
+    /// Full access continues until this many days after the first failure.
+    pub grace_days: u64,
+    /// Read-only access continues for this many further days.
+    pub read_only_days: u64,
+}
+
+impl Default for DunningPolicy {
+    fn default() -> Self {
+        Self {
+            retry_days: [1, 3, 5, 7],
+            grace_days: 7,
+            read_only_days: 14,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Phase {
+    /// Payment failed. Access is unchanged while retries run.
+    Retrying,
+    /// Retries and grace ended. The member can read and export, not write.
+    ReadOnly,
+    /// Paid access has ended. Export rights stay.
+    Lapsed,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Access {
+    Full,
+    ReadOnly,
+    Suspended,
+}
+
+impl Phase {
+    pub fn access(self) -> Access {
+        match self {
+            Self::Retrying => Access::Full,
+            Self::ReadOnly => Access::ReadOnly,
+            Self::Lapsed => Access::Suspended,
+        }
+    }
+}
+
+impl DunningPolicy {
+    fn grace_end(&self, first_failed_at: u64) -> u64 {
+        first_failed_at.saturating_add(self.grace_days.saturating_mul(DAY))
+    }
+
+    fn lapse_at(&self, first_failed_at: u64) -> u64 {
+        self.grace_end(first_failed_at)
+            .saturating_add(self.read_only_days.saturating_mul(DAY))
+    }
+
+    pub fn phase(&self, first_failed_at: u64, now: u64) -> Phase {
+        if now < self.grace_end(first_failed_at) {
+            Phase::Retrying
+        } else if now < self.lapse_at(first_failed_at) {
+            Phase::ReadOnly
+        } else {
+            Phase::Lapsed
+        }
+    }
+
+    /// The next scheduled retry strictly after `now`, if any remain.
+    pub fn next_retry_at(&self, first_failed_at: u64, now: u64) -> Option<u64> {
+        self.retry_days
+            .iter()
+            .map(|days| first_failed_at.saturating_add(days.saturating_mul(DAY)))
+            .find(|&at| at > now)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CycleState {
+    Open,
+    Recovered,
+}
+
+/// One failed-renewal cycle for a subscription.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Cycle {
+    pub state: CycleState,
+    pub invoice: String,
+    pub first_failed_at: u64,
+    pub last_failed_at: u64,
+    pub last_event_at: u64,
+    pub attempts: u32,
+    pub recovered_at: Option<u64>,
+}
+
+/// What a webhook event did to the stored cycle.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Transition {
+    /// Store this cycle.
+    Apply(Cycle),
+    /// The event carries nothing new. Record its delivery only.
+    Ignore,
+}
+
+impl Cycle {
+    /// `invoice.payment_failed`. `created` is the Stripe event time. Events older than
+    /// the stored cycle cannot reopen it, and a later cycle begins after recovery.
+    pub fn failed(
+        previous: Option<&Self>,
+        invoice: &str,
+        created: u64,
+        attempts: u32,
+    ) -> Transition {
+        match previous {
+            Some(cycle) if created < cycle.last_event_at => Transition::Ignore,
+            Some(cycle) if cycle.state == CycleState::Open => Transition::Apply(Self {
+                last_failed_at: created.max(cycle.last_failed_at),
+                last_event_at: created,
+                attempts: attempts.max(cycle.attempts),
+                ..cycle.clone()
+            }),
+            _ => Transition::Apply(Self {
+                state: CycleState::Open,
+                invoice: invoice.to_owned(),
+                first_failed_at: created,
+                last_failed_at: created,
+                last_event_at: created,
+                attempts,
+                recovered_at: None,
+            }),
+        }
+    }
+
+    /// `invoice.paid`. Only payment of the invoice that opened the cycle ends it.
+    pub fn paid(previous: Option<&Self>, invoice: &str, created: u64) -> Transition {
+        match previous {
+            Some(cycle)
+                if cycle.state == CycleState::Open
+                    && cycle.invoice == invoice
+                    && created >= cycle.last_event_at =>
+            {
+                Transition::Apply(Self {
+                    state: CycleState::Recovered,
+                    last_event_at: created,
+                    recovered_at: Some(created),
+                    ..cycle.clone()
+                })
+            }
+            _ => Transition::Ignore,
+        }
+    }
+
+    pub fn phase(&self, policy: &DunningPolicy, now: u64) -> Option<Phase> {
+        (self.state == CycleState::Open).then(|| policy.phase(self.first_failed_at, now))
+    }
+}
+
+/// The member-facing summary. `request_id` is the request that produced it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Notice {
+    pub code: &'static str,
+    pub phase: Phase,
+    pub access: Access,
+    pub exports_kept: bool,
+    pub first_failed_at: u64,
+    pub next_retry_at: Option<u64>,
+    pub read_only_at: u64,
+    pub lapses_at: u64,
+    pub request_id: String,
+}
+
+impl DunningPolicy {
+    pub fn notice(&self, cycle: &Cycle, now: u64, request_id: &str) -> Option<Notice> {
+        let phase = cycle.phase(self, now)?;
+        Some(Notice {
+            code: match phase {
+                Phase::Retrying => "payment_failed_retrying",
+                Phase::ReadOnly => "payment_failed_read_only",
+                Phase::Lapsed => "payment_failed_lapsed",
+            },
+            phase,
+            access: phase.access(),
+            exports_kept: true,
+            first_failed_at: cycle.first_failed_at,
+            next_retry_at: (phase == Phase::Retrying)
+                .then(|| self.next_retry_at(cycle.first_failed_at, now))
+                .flatten(),
+            read_only_at: self.grace_end(cycle.first_failed_at),
+            lapses_at: self.lapse_at(cycle.first_failed_at),
+            request_id: request_id.to_owned(),
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const T: u64 = 1_800_000_000;
+
+    fn open() -> Cycle {
+        let Transition::Apply(cycle) = Cycle::failed(None, "in_a", T, 1) else {
+            panic!("a first failure opens a cycle");
+        };
+        cycle
+    }
+
+    #[test]
+    fn access_follows_the_grace_and_read_only_windows() {
+        let policy = DunningPolicy::default();
+        assert_eq!(policy.phase(T, T).access(), Access::Full);
+        assert_eq!(policy.phase(T, T + 7 * DAY - 1).access(), Access::Full);
+        assert_eq!(policy.phase(T, T + 7 * DAY).access(), Access::ReadOnly);
+        assert_eq!(policy.phase(T, T + 21 * DAY - 1).access(), Access::ReadOnly);
+        assert_eq!(policy.phase(T, T + 21 * DAY).access(), Access::Suspended);
+    }
+
+    #[test]
+    fn retries_follow_the_schedule_and_end_with_grace() {
+        let policy = DunningPolicy::default();
+        assert_eq!(policy.next_retry_at(T, T), Some(T + DAY));
+        assert_eq!(policy.next_retry_at(T, T + DAY), Some(T + 3 * DAY));
+        assert_eq!(policy.next_retry_at(T, T + 6 * DAY), Some(T + 7 * DAY));
+        assert_eq!(policy.next_retry_at(T, T + 7 * DAY), None);
+    }
+
+    #[test]
+    fn a_failed_payment_keeps_the_first_failure_time_and_the_highest_attempt() {
+        let first = open();
+        let Transition::Apply(second) = Cycle::failed(Some(&first), "in_a", T + 3 * DAY, 2) else {
+            panic!("a later failure updates the cycle");
+        };
+        assert_eq!(second.first_failed_at, T);
+        assert_eq!(second.last_failed_at, T + 3 * DAY);
+        assert_eq!(second.attempts, 2);
+        let Transition::Apply(third) = Cycle::failed(Some(&second), "in_a", T + 3 * DAY, 1) else {
+            panic!("a same-second redelivery still applies");
+        };
+        assert_eq!(third, second);
+    }
+
+    #[test]
+    fn stale_events_never_reopen_or_change_a_cycle() {
+        let first = open();
+        let Transition::Apply(paid) = Cycle::paid(Some(&first), "in_a", T + DAY) else {
+            panic!("payment recovers the cycle");
+        };
+        assert_eq!(paid.state, CycleState::Recovered);
+        assert_eq!(paid.recovered_at, Some(T + DAY));
+        // A failure delivered after payment but created before it is out of order.
+        assert_eq!(
+            Cycle::failed(Some(&paid), "in_a", T + 100, 2),
+            Transition::Ignore
+        );
+        assert_eq!(paid.phase(&DunningPolicy::default(), T + 30 * DAY), None);
+    }
+
+    #[test]
+    fn a_new_failure_after_recovery_starts_a_fresh_cycle() {
+        let first = open();
+        let Transition::Apply(paid) = Cycle::paid(Some(&first), "in_a", T + DAY) else {
+            panic!("payment recovers the cycle");
+        };
+        let Transition::Apply(next) = Cycle::failed(Some(&paid), "in_b", T + 31 * DAY, 1) else {
+            panic!("a later failure opens a new cycle");
+        };
+        assert_eq!(next.state, CycleState::Open);
+        assert_eq!(next.invoice, "in_b");
+        assert_eq!(next.first_failed_at, T + 31 * DAY);
+        assert_eq!(next.recovered_at, None);
+    }
+
+    #[test]
+    fn only_the_opening_invoice_recovers_a_cycle() {
+        let first = open();
+        assert_eq!(
+            Cycle::paid(Some(&first), "in_other", T + 1),
+            Transition::Ignore
+        );
+        assert_eq!(Cycle::paid(None, "in_a", T + 1), Transition::Ignore);
+        assert_eq!(Cycle::paid(Some(&first), "in_a", T - 1), Transition::Ignore);
+    }
+
+    #[test]
+    fn the_notice_carries_the_request_id_and_always_keeps_exports() {
+        let policy = DunningPolicy::default();
+        let cycle = open();
+        let retrying = policy.notice(&cycle, T + DAY, "req-1").unwrap();
+        assert_eq!(retrying.code, "payment_failed_retrying");
+        assert_eq!(retrying.access, Access::Full);
+        assert_eq!(retrying.next_retry_at, Some(T + 3 * DAY));
+        assert_eq!(retrying.read_only_at, T + 7 * DAY);
+        assert_eq!(retrying.request_id, "req-1");
+        let read_only = policy.notice(&cycle, T + 8 * DAY, "req-2").unwrap();
+        assert_eq!(read_only.access, Access::ReadOnly);
+        assert_eq!(read_only.next_retry_at, None);
+        let lapsed = policy.notice(&cycle, T + 22 * DAY, "req-3").unwrap();
+        assert_eq!(lapsed.access, Access::Suspended);
+        assert!([&retrying, &read_only, &lapsed]
+            .iter()
+            .all(|notice| notice.exports_kept));
+    }
+}
