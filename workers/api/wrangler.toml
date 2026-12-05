@@ -34,6 +34,9 @@ routes = []
 # routes = [{ pattern = "account.riaklo.com", custom_domain = true }]
 
 [env.production.vars]
+# Closed beta: only addresses in the AUTH_INVITE_ALLOWLIST Worker secret can
+# sign in. Opening sign-up belongs to the public launch gate.
+SIGNUP_OPEN = "false"
 AUTH_ENABLED = "false"
 MAIL_OIDC_ENABLED = "false"
 ACCOUNT_CLOSURE_REQUESTS_ENABLED = "false"

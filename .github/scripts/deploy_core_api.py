@@ -42,6 +42,8 @@ def config_for(target, sha):
         raise RuntimeError("The core API release config must keep all custom routes and previews off")
     if config["vars"]["AUTH_ENABLED"] != "false":
         raise RuntimeError("Account sign-in requires the live launch release")
+    if config["vars"].get("SIGNUP_OPEN", "false") != "false":
+        raise RuntimeError("Public sign-up stays closed until the public launch gate")
     if config["vars"]["MAIL_OIDC_ENABLED"] != "false":
         raise RuntimeError("Mail sign-in requires the live launch release")
     if config["vars"]["ACCOUNT_CLOSURE_REQUESTS_ENABLED"] != "false":

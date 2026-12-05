@@ -13,3 +13,4 @@ dist/
 /.svelte-kit/
 
 /workers/api/.auth-staging-*.json
+__pycache__/

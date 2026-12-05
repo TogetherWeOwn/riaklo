@@ -104,25 +104,29 @@ impl Auth<'_> {
             return self.page_error("This sign-in has expired. Start again.", 400);
         }
 
-        if address == self.settings.recipient {
-            let Some(token) = self.db.create_magic(&flow, &address).await? else {
-                return self
-                    .page_error("Too many sign-in emails. Try again in a few minutes.", 429);
-            };
-            let url = format!("{}/signin/confirm#{token}", self.settings.issuer);
-            let name = &self.settings.name;
-            let message = SendEmailBuilder::builder(&self.settings.sender, &address, &format!("Sign in to {name}"))
-                .text(&format!("Open this link in the same browser to sign in to {name}. It expires in 10 minutes.\n\n{url}\n\nIf you did not request a sign-in link, you can ignore this email."))
-                .build();
-            self.env
-                .send_email("AUTH_EMAIL")?
-                .send_with_builder(&message)
-                .await?;
+        if !self.settings.invites.allows(&address) {
+            // No link is created and no account row can exist for this address.
+            return self.page_error(
+                "Sign-up is closed while the private beta is invite-only. This email address has not been invited.",
+                403,
+            );
         }
+        let Some(token) = self.db.create_magic(&flow, &address).await? else {
+            return self.page_error("Too many sign-in emails. Try again in a few minutes.", 429);
+        };
+        let url = format!("{}/signin/confirm#{token}", self.settings.issuer);
+        let name = &self.settings.name;
+        let message = SendEmailBuilder::builder(&self.settings.sender, &address, &format!("Sign in to {name}"))
+            .text(&format!("Open this link in the same browser to sign in to {name}. It expires in 10 minutes.\n\n{url}\n\nIf you did not request a sign-in link, you can ignore this email."))
+            .build();
+        self.env
+            .send_email("AUTH_EMAIL")?
+            .send_with_builder(&message)
+            .await?;
         self.page(
             "Check your inbox",
             r#"<h1>Check your inbox</h1>
-            <p>If your email address can sign in here, you’ll receive a link. Open it in this browser.</p>
+            <p>We sent a sign-in link to that address. Open it in this browser.</p>
             <a href="/signin">Back to sign in</a>"#,
         )
     }
@@ -161,9 +165,18 @@ impl Auth<'_> {
         if params.get("terms_version") != Some(&version) {
             return self.api_error("terms_acceptance_required", 400);
         }
+        // A revoked invitation must not redeem a link sent before the revocation.
+        let Some(address) = self
+            .db
+            .magic_email(&flow, token)
+            .await?
+            .filter(|address| self.settings.invites.allows(address))
+        else {
+            return self.api_error("invalid_link", 400);
+        };
         let Some(sub) = self
             .db
-            .redeem_magic(&flow, token, &self.settings.recipient, &version)
+            .redeem_magic(&flow, token, &address, &version)
             .await?
         else {
             return self.api_error("invalid_link", 400);
@@ -307,6 +320,7 @@ impl Auth<'_> {
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="request-id" content="{request_id}">
+<meta name="robots" content="noindex, nofollow">
 <title>{title} · {name}</title>
 <link rel="stylesheet" href="/account.css">
 <script nonce="{nonce}" defer src="/account.js"></script>
