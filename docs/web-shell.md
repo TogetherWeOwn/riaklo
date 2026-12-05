@@ -27,6 +27,6 @@ The `/signup` preview exercises the Terms form and server-issued acceptance reco
 
 ## Isolated test sites
 
-Run CI from `main` with `lane` set to `pr<N>` or a lowercase, hyphen-free row slug. Supply the successful PR CI `test_run` ID and the public `test_beacon` token for the exact `ts-riaklo-<lane>-web.<account>.workers.dev` hostname. The deployment uses the PR's prebuilt Worker and assets on that hostname. Credentials and deployment config come from main. The web shell is stateless, so its test site needs only the Worker.
+Run CI from `main` with `lane` set to `pr<N>` or a lowercase, hyphen-free row slug. Supply the successful PR CI `test_run` ID that published `web-test-site` and the public `test_beacon` token for the exact `ts-riaklo-<lane>-web.<account>.workers.dev` hostname. The deployment uses the PR's prebuilt Worker and assets on that hostname. Credentials and deployment config come from main. The web shell is stateless, so its test site needs only the Worker.
 
 The job records the smoke result and deletes its Worker. Remove the test hostname's Web Analytics registration after recording the proof. The hourly `test-site-sweep` workflow catches Workers left by failed or interrupted runs. Enable the corresponding resource inventory and permissions in the sweep when the web shell starts binding per-site storage.
