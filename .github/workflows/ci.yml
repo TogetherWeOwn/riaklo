@@ -44,7 +44,7 @@ jobs:
       web: ${{ steps.areas.outputs.web }}
       workers: ${{ steps.areas.outputs.workers }}
     steps:
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
           fetch-depth: 2
@@ -64,7 +64,7 @@ jobs:
       (needs.changes.result == 'success' && needs.changes.outputs.rust == 'true'))
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Set up Rust
@@ -97,7 +97,7 @@ jobs:
     env:
       WRANGLER_SEND_METRICS: 'false'
     steps:
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
@@ -112,7 +112,7 @@ jobs:
         run: printf 'path=%s\n' "$(npm config get cache)" >> "$GITHUB_OUTPUT"
       - name: Restore npm downloads
         if: github.ref != 'refs/heads/main'
-        uses: actions/cache/restore@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ steps.npm-cache.outputs.path }}
           key: node-cache-${{ runner.os }}-${{ runner.arch == 'X64' && 'x64' || 'arm64' }}-npm-${{ hashFiles('package-lock.json') }}
@@ -203,7 +203,7 @@ jobs:
       name: staging
       url: ${{ vars.WEB_URL }}
     steps:
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -276,7 +276,7 @@ jobs:
             exit 1
           fi
           printf 'revision=%s\nartifact=%s\n' "$revision" "$artifact" >> "$GITHUB_OUTPUT"
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -331,7 +331,7 @@ jobs:
           gh api "repos/$GITHUB_REPOSITORY/actions/runs/$STAGING_RUN" |
             jq -e --arg sha "$GITHUB_SHA" '.path == ".github/workflows/ci.yml" and .event == "push" and .head_branch == "main" and .head_sha == $sha and .conclusion == "success"'
           printf 'Release record %s\nStaged build %s at %s\n' "$RELEASE_RECORD" "$STAGING_RUN" "$GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -363,7 +363,7 @@ jobs:
       (needs.changes.result == 'success' && needs.changes.outputs.workers == 'true'))
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -380,7 +380,7 @@ jobs:
         run: printf 'path=%s\n' "$(npm config get cache)" >> "$GITHUB_OUTPUT"
       - name: Restore npm downloads
         if: github.ref != 'refs/heads/main'
-        uses: actions/cache/restore@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ steps.npm-cache.outputs.path }}
           key: node-cache-${{ runner.os }}-${{ runner.arch == 'X64' && 'x64' || 'arm64' }}-npm-${{ hashFiles('package-lock.json', 'workers/api/package-lock.json') }}
