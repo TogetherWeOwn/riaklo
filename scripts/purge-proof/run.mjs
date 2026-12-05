@@ -153,7 +153,12 @@ const toCore = async (request) => {
   if (url.origin === core.issuer) {
     // Miniflare's Request class is not Node's, so forward its parts.
     const body = ["GET", "HEAD"].includes(request.method) ? undefined : await request.arrayBuffer();
-    const response = await fetch(url, { method: request.method, headers: Object.fromEntries(request.headers), body });
+    // Closure feed reads and acks are idempotent, so retry transient network failures.
+    let response;
+    for (let attempt = 1; !response; attempt++) {
+      response = await fetch(url, { method: request.method, headers: Object.fromEntries(request.headers), body })
+        .catch((error) => { if (attempt >= 3) throw error; return sleep(2000 * attempt).then(() => undefined); });
+    }
     const headers = new Headers(response.headers);
     for (const name of ["content-encoding", "content-length", "transfer-encoding"]) headers.delete(name);
     return new Response(await response.arrayBuffer(), { status: response.status, headers });
@@ -465,6 +470,8 @@ try {
 } catch (error) {
   evidence.result = "fail";
   evidence.error = String(error.message);
+  // The terminal gets the stack and cause, while the evidence keeps the redacted message.
+  console.error(error.stack, error.cause ?? "");
   process.exitCode = 1;
 } finally {
   evidence.finished_at = new Date().toISOString();

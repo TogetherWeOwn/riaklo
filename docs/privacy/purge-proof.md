@@ -77,3 +77,5 @@ A passing file has `"result": "pass"`. Its `kofra.mode` is `grant`, `kofra.bucke
 | --- | --- | --- | --- |
 | 2026-12-05 | Local stand-in | Local | Pass |
 | 2026-12-05 | Local stand-in | workers.dev `ts-riaklo-purgeproof-api`, deleted with its D1 after the run | Pass |
+| 2026-12-05 | Local stand-in enforcing the per-app grant, after review fixes | Local | Pass |
+| 2026-12-05 | Same, after review fixes | workers.dev, deleted with its D1 after the run | Pass. An earlier attempt failed on a transient network error to workers.dev, so the relay now retries. |
