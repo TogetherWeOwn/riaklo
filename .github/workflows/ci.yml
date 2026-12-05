@@ -46,70 +46,15 @@ jobs:
       rust: ${{ steps.areas.outputs.rust }}
       web: ${{ steps.areas.outputs.web }}
       workers: ${{ steps.areas.outputs.workers }}
-      docs: ${{ steps.areas.outputs.docs }}
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
-        continue-on-error: true
         with:
-          fetch-depth: 0
+          ref: ${{ github.sha }}
+          fetch-depth: 2
           persist-credentials: false
-      - name: Classify paths against the PR base
+      - name: Classify paths against the PR merge commit's first parent
         id: areas
-        env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        run: |
-          rust=false web=false workers=false docs=false
-          paths="$RUNNER_TEMP/changed-paths"
-          # Treat a rename as a deletion and an addition so both areas are checked.
-          if git diff --no-renames --name-only -z "$BASE_SHA...$HEAD_SHA" -- > "$paths"; then
-            while IFS= read -r -d '' path; do
-              case "$path" in
-                .github/*|crates/*|src/lib/*|*/migrations/*|*/Cargo.lock|*/package-lock.json)
-                  rust=true web=true workers=true docs=true
-                  break
-                  ;;
-                docs/*)
-                  docs=true
-                  ;;
-                workers/api/tests/billing-store.test.mjs|workers/api/tests/metering-store.test.mjs)
-                  web=true
-                  ;;
-                workers/api/src/billing/*.sql)
-                  rust=true web=true workers=true
-                  ;;
-                workers/api/tests/*|workers/api/scripts/*|workers/api/wrangler*.toml|workers/api/package.json)
-                  workers=true
-                  ;;
-                workers/api/*)
-                  rust=true workers=true
-                  ;;
-                src/*|workers/web/*)
-                  # Worker sign-in also builds and exercises the bound web shell.
-                  web=true workers=true
-                  ;;
-                scripts/*)
-                  web=true
-                  ;;
-                */*)
-                  # Unknown areas may be inputs to any job.
-                  rust=true web=true workers=true docs=true
-                  break
-                  ;;
-                *.md|*.markdown)
-                  docs=true
-                  ;;
-                *)
-                  rust=true web=true workers=true docs=true
-                  break
-                  ;;
-              esac
-            done < "$paths"
-          else
-            echo '::warning::Could not diff the PR. Running the full suite.'
-            rust=true web=true workers=true docs=true
-          fi
-          printf 'rust=%s\nweb=%s\nworkers=%s\ndocs=%s\n' "$rust" "$web" "$workers" "$docs" >> "$GITHUB_OUTPUT"
+        run: bash .github/scripts/ci_changed_areas.sh HEAD^1 HEAD >> "$GITHUB_OUTPUT"
 
   rust:
     name: Rust build and tests
@@ -124,6 +69,10 @@ jobs:
           persist-credentials: false
       - name: Set up Rust
         run: rustup toolchain install stable --profile minimal --component rustfmt,clippy --target wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          cache-bin: false
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Format
         run: cargo +stable fmt --all --check
       - name: Lint
@@ -168,27 +117,36 @@ jobs:
           CF_WEB_ANALYTICS_TOKEN: '00000000000000000000000000000000'
           GIT_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
-          npm run worker:dev -- --ip 127.0.0.1 --port 8787 --env staging \
+          node_modules/.bin/wrangler dev --config wrangler.toml --local --ip 127.0.0.1 --port 8787 --env staging \
             --var "APP_NAME:$APP_NAME" --var "GIT_SHA:$GIT_SHA" --var "CF_WEB_ANALYTICS_TOKEN:$CF_WEB_ANALYTICS_TOKEN" \
             > "$RUNNER_TEMP/web-worker.log" 2>&1 &
           worker_pid=$!
           trap 'kill "$worker_pid" 2>/dev/null || true' EXIT
-          python3 scripts/smoke-web.py http://127.0.0.1:8787 || { tail -n 50 "$RUNNER_TEMP/web-worker.log"; exit 1; }
+          if ! node scripts/wait-for-worker.mjs http://127.0.0.1:8787 "$worker_pid" "$GIT_SHA" ||
+             ! python3 scripts/smoke-web.py http://127.0.0.1:8787 --local-ready; then
+            tail -n 50 "$RUNNER_TEMP/web-worker.log"
+            exit 1
+          fi
       - name: Smoke-test catalog pricing locally
         env:
           APP_NAME: Shell test
           CF_WEB_ANALYTICS_TOKEN: '00000000000000000000000000000000'
           GIT_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
-          export BILLING_CATALOG="$(cat crates/core/tests/fixtures/billing-test-mode.json)"
-          export ACCOUNT_SIGNUP_URL="$(python3 -c 'import tomllib; print(tomllib.load(open("wrangler.toml", "rb"))["env"]["test"]["vars"]["ACCOUNT_SIGNUP_URL"])')"
-          npm run worker:dev -- --ip 127.0.0.1 --port 8788 --env test \
+          BILLING_CATALOG="$(cat crates/core/tests/fixtures/billing-test-mode.json)"
+          ACCOUNT_SIGNUP_URL="$(python3 -c 'import tomllib; print(tomllib.load(open("wrangler.toml", "rb"))["env"]["test"]["vars"]["ACCOUNT_SIGNUP_URL"])')"
+          export BILLING_CATALOG ACCOUNT_SIGNUP_URL
+          node_modules/.bin/wrangler dev --config wrangler.toml --local --ip 127.0.0.1 --port 8788 --env test \
             --var "APP_NAME:$APP_NAME" --var "GIT_SHA:$GIT_SHA" --var "CF_WEB_ANALYTICS_TOKEN:$CF_WEB_ANALYTICS_TOKEN" \
             --var "PRICING_PAGE_ENABLED:true" --var "BILLING_CATALOG:$BILLING_CATALOG" \
             > "$RUNNER_TEMP/pricing-worker.log" 2>&1 &
           worker_pid=$!
           trap 'kill "$worker_pid" 2>/dev/null || true' EXIT
-          python3 scripts/smoke-web.py http://127.0.0.1:8788 --pricing || { tail -n 50 "$RUNNER_TEMP/pricing-worker.log"; exit 1; }
+          if ! node scripts/wait-for-worker.mjs http://127.0.0.1:8788 "$worker_pid" "$GIT_SHA" ||
+             ! python3 scripts/smoke-web.py http://127.0.0.1:8788 --local-ready --pricing; then
+            tail -n 50 "$RUNNER_TEMP/pricing-worker.log"
+            exit 1
+          fi
       - name: Archive the deployable web build
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         run: tar -czf web-worker.tar.gz .svelte-kit/cloudflare
@@ -374,10 +332,17 @@ jobs:
           cache-dependency-path: |
             package-lock.json
             workers/api/package-lock.json
-      - name: Install Worker tools
+      - name: Set up Rust
+        run: rustup toolchain install stable --profile minimal --target wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: worker-build-0.9.0
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Install Worker build tool
         run: |
-          rustup toolchain install stable --profile minimal --target wasm32-unknown-unknown
-          cargo +stable install worker-build --version 0.9.0 --locked
+          if ! command -v worker-build >/dev/null || [[ "$(worker-build --version)" != 0.9.0 ]]; then
+            cargo +stable install worker-build --version 0.9.0 --locked
+          fi
       - name: Install browser harness
         working-directory: workers/api
         run: |
@@ -443,6 +408,7 @@ jobs:
 
           check_result() {
             local job=$1 selected=$2 result=$3
+            printf '%s: %s (selected: %s)\n' "$job" "$result" "$selected" >> "$GITHUB_STEP_SUMMARY"
             case "$selected:$result" in
               true:success|false:skipped) return 0 ;;
             esac
@@ -450,6 +416,8 @@ jobs:
             return 1
           }
 
-          check_result 'Rust build and tests' "$RUST_SELECTED" "$RUST_RESULT"
-          check_result 'Web checks' "$WEB_SELECTED" "$WEB_RESULT"
-          check_result 'Worker sign-in' "$WORKERS_SELECTED" "$WORKERS_RESULT"
+          failed=0
+          check_result 'Rust build and tests' "$RUST_SELECTED" "$RUST_RESULT" || failed=1
+          check_result 'Web checks' "$WEB_SELECTED" "$WEB_RESULT" || failed=1
+          check_result 'Worker sign-in' "$WORKERS_SELECTED" "$WORKERS_RESULT" || failed=1
+          exit "$failed"

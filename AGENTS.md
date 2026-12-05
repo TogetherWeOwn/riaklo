@@ -42,5 +42,6 @@ The Riaklo shared core: Kofra S3 client, accounts and auth, billing (bundles, à
 
 ## Engineering discipline
 - Follow `/home/ubuntu/t3-handoff/T3-WORKING-MODEL.md` for task execution, reviews and the release gate.
-- Before pushing web or web CI changes, install the locked dependencies with `npm ci` on Node 24 and run `bash scripts/pre-push.sh`. It syncs SvelteKit, builds the web Worker and bundles the Worker and its static assets with Wrangler in dry-run mode. It needs no Cloudflare credentials.
-- Run `cargo fmt --check`, `cargo clippy -- -D warnings`, `cargo test` and the wasm32 build locally before pushing. Keep CI lean with concurrency cancellation.
+- Before pushing, run `bash .github/scripts/potato.sh --rust PACKAGE` for the affected Rust packages and `--worker` for Rust Worker changes. Use stable Rust with `rustfmt`, `clippy` and `wasm32-unknown-unknown`.
+- For web or web CI changes, install the locked dependencies with `npm ci` on Node 24 and run `bash .github/scripts/potato.sh --web`. It checks Svelte, shell lint and Wrangler binding types, then builds and dry-runs the same test-site Worker and static asset bundle that CI uses. Run `bash scripts/pre-push.sh` for the standalone build and bundle check. Both commands work without Cloudflare credentials.
+- `t3-prereview-check` calls the script's `--prereview` lane for the committed diff against `origin/main`. Workspace-wide tests, browser sign-in and Worker integration run in GitHub Actions. The required `Rust checks` summary reports the result for each selected job.
