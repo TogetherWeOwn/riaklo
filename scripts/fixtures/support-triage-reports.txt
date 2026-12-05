@@ -1,0 +1,50 @@
+security|high|drive|Someone I don't know has been accessing my private Drive folders since this morning.
+security|high|docs|My private draft in Docs can suddenly be read by anyone with a link, although I disabled sharing.
+security|high|sheets|An unknown editor is changing access permissions on our private Sheets workbook right now.
+security|high|suite|My account was taken over and I can see sign-in alerts from devices that aren't mine.
+security|high|drive|A stranger just downloaded a restricted folder from Drive without an invitation.
+security|normal|suite|Could support confirm whether last month's suspicious sign-in attempt was blocked? I have access and no changes occurred.
+security|normal|docs|The Docs access report shows an unfamiliar name from yesterday. The editor was removed and no private text was shared.
+account|normal|suite|I'm signed in on my laptop, but the account verification link for my phone has expired.
+account|normal|suite|On the account site, changing my backup address loops back to the verification screen.
+account|normal|suite|My passkey works on one browser and I want to recover access in another.
+account|high|suite|I cannot log in anywhere after password recovery and the account recovery page is also failing. I have no workaround.
+account|normal|drive|Drive asks me to sign in again every hour while Docs stays signed in.
+account|normal|suite|I cannot update the name displayed on my shared account profile.
+billing|normal|suite|The account billing page lists two charges for the same monthly subscription.
+billing|normal|drive|Drive extra-storage usage is higher than expected on this month's invoice.
+billing|normal|suite|My invoice displays the wrong tax address and I need an updated copy.
+billing|normal|suite|A refund promised on my cancelled suite plan does not appear on the statement yet.
+billing|normal|drive|My Drive storage cap did not increase after I paid for more capacity.
+billing|normal|suite|Payment failed after my card was replaced, but my trial still works.
+data|high|docs|The last hour of typing vanished from Docs. The text is missing from every revision.
+data|high|sheets|Sheets reopened this morning with an entire tab permanently missing from a saved workbook.
+data|high|drive|All files in one Drive folder disappeared from every device and trash is empty.
+data|high|docs|The last three paragraphs in Docs were saved yesterday but are now gone. Version history does not have them.
+data|high|sheets|Every saved number was replaced with blanks in Sheets when the editor reopened. No earlier version exists.
+data|high|drive|A previously readable archive from Drive downloads corrupted on every machine. My original copy is gone.
+technical|high|drive|Nobody on our team can open any Drive folder. We have no other way to retrieve today's files.
+technical|high|docs|The Docs editor is entirely unavailable on every browser for the whole team. There is no workaround.
+technical|high|sheets|Sheets crashes on launch for all our users, leaving nobody able to work on any spreadsheet.
+technical|high|suite|Docs, Drive and Sheets are all returning errors for everyone here, and all work is stopped.
+technical|normal|docs|The Docs export menu gives an error on PDF, though exporting as text still works.
+technical|normal|drive|Drive takes thirty seconds to list small folders. The files are still available.
+technical|normal|sheets|Sheets freezes for a few seconds when I sort a larger range. It recovers without losing edits.
+technical|normal|docs|The Docs toolbar stops responding when the sidebar is open. Closing the sidebar makes it work.
+technical|low|drive|On Drive, one icon is slightly off center. Upload and download are fine.
+technical|low|sheets|Sheets shows an extra border in the print preview, but the exported file is correct.
+technical|normal|unknown|The page sometimes freezes after opening the settings panel. Reloading fixes it for a while.
+technical|normal|suite|Docs and Sheets both take 20 seconds to load, but I can work once they open.
+how_to|low|docs|How do I add a table of contents to a document in Docs?
+how_to|low|sheets|Could Sheets provide a shortcut for hiding selected rows?
+how_to|low|drive|I'd like to request a toggle for compact folder rows in Drive.
+how_to|low|docs|Please consider adding a dark page background to the Docs editor.
+how_to|low|sheets|How can I pin my top two rows while scrolling a spreadsheet?
+how_to|low|drive|What is the easiest way to share a Drive folder with read-only access?
+how_to|low|suite|Is there a guide to how the suite apps work together?
+how_to|low|unknown|Could you publish a keyboard shortcut guide? I can't remember the shortcut I use.
+other|normal|unknown|Something weird happened today and I don't have any more information yet.
+other|low|unknown|We sell bulk marketing leads. Reply if you want to buy some.
+other|normal|unknown|I thought I saw a strange message yesterday but I can't say which screen or what it said.
+other|low|unknown|This is just a test message that you can disregard.
+other|normal|unknown|Following up about the thing we discussed, I have no other details at the moment.

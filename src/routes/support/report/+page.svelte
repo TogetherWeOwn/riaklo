@@ -10,10 +10,13 @@
   ] as const;
 </script>
 
-<svelte:head><title>Report a problem</title></svelte:head>
+<svelte:head><title>{form?.acknowledgement ? 'Report received' : 'Report a problem'}</title></svelte:head>
 
-<h1>Report a problem</h1>
-{#if data.enabled}
+<h1>{form?.acknowledgement ? 'Report received' : 'Report a problem'}</h1>
+{#if form?.acknowledgement}
+  <p>Request ID <code>{form.acknowledgement.requestId}</code></p>
+  <p>Expect a first reply within four business hours at the email address you provided.</p>
+{:else if data.enabled}
   <p>Copy the request ID shown with the error. All fields are required.</p>
   {#if form?.message}
     <!-- svelte-ignore a11y_autofocus (focus the error summary after a failed submission) -->
@@ -36,7 +39,7 @@
       value={form?.values?.replyAddress} aria-invalid={form?.errors?.replyAddress ? 'true' : undefined}
       aria-describedby={form?.errors?.replyAddress ? 'reply-address-error' : undefined} />
     <label for="request-id">Request ID</label>
-    <input id="request-id" name="requestId" autocapitalize="none" spellcheck="false"
+    <input id="request-id" name="requestId" autocorrect="off" autocapitalize="none" spellcheck="false"
       value={form?.values?.requestId} aria-invalid={form?.errors?.requestId ? 'true' : undefined}
       aria-describedby={form?.errors?.requestId ? 'request-id-help request-id-error' : 'request-id-help'} maxlength="36"
       pattern={'[0-9A-Fa-f]{32}|[0-9A-Fa-f]{8}(-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}'} required />

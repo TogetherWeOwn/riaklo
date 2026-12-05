@@ -22,7 +22,7 @@ export const POST: RequestHandler = async ({ request, url, locals }) => {
     return reject(400, 'Invalid operation.');
   }
   try {
-    const result = await supportOperation(db!, actor, input);
+    const result = await supportOperation(db!, actor, input, locals.env.SUPPORT_TRIAGE_ENABLED === 'true');
     if (!result) return reject(400, 'Invalid operation.');
     const exporting = input.operation === 'export';
     const headers: Record<string, string> = exporting
