@@ -233,8 +233,7 @@ impl Auth<'_> {
 
     pub(super) async fn app_session(&self, req: &Request) -> Result<Response> {
         if let Some(token) = bearer_token(req)? {
-            if let Some(sub) = self.db.userinfo(&token).await? {
-                let delete_after = self.closure_deadline(&sub).await?;
+            if let Some((sub, delete_after)) = self.db.account_session(&token).await? {
                 if delete_after.is_none_or(|deadline| deadline > now()) {
                     return Response::from_json(&json!({
                         "sub": sub,
