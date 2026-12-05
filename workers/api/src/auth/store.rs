@@ -39,6 +39,28 @@ pub(super) struct Flow {
     pub ready_session_hash: Option<String>,
 }
 
+/// Why a sign-in link could not be redeemed.
+pub(super) enum LinkFailure {
+    /// The link is unknown: already used, replaced by cleanup, or never issued.
+    Used,
+    Expired,
+    /// The link exists, but this browser did not request it.
+    OtherBrowser,
+    /// This browser requested it, but the sign-in page has expired or finished.
+    SigninExpired,
+}
+
+impl LinkFailure {
+    pub(super) fn code(&self) -> &'static str {
+        match self {
+            Self::Used => "link_used",
+            Self::Expired => "link_expired",
+            Self::OtherBrowser => "wrong_browser",
+            Self::SigninExpired => "signin_expired",
+        }
+    }
+}
+
 #[derive(Deserialize)]
 pub(super) struct Credential {
     pub id: String,
@@ -373,6 +395,28 @@ impl Store {
             .into_iter()
             .next()
             .map(|row| row.sub))
+    }
+
+    /// Explains why a link did not redeem. Only a holder of the link's secret
+    /// can reach this, so naming the cause leaks nothing an attacker can use.
+    pub async fn link_failure(&self, flow: Option<&str>, token: &str) -> Result<LinkFailure> {
+        #[derive(Deserialize)]
+        struct Link {
+            flow_hash: String,
+            expires_at: u64,
+        }
+        let link = self
+            .row::<Link>(
+                "SELECT flow_hash, expires_at FROM magic_links WHERE token_hash = ?",
+                &[digest(token).into()],
+            )
+            .await?;
+        Ok(match link {
+            None => LinkFailure::Used,
+            Some(link) if link.expires_at <= now() => LinkFailure::Expired,
+            Some(link) if flow == Some(link.flow_hash.as_str()) => LinkFailure::SigninExpired,
+            Some(_) => LinkFailure::OtherBrowser,
+        })
     }
 
     pub async fn credential_ids(&self, sub: &str) -> Result<Vec<String>> {

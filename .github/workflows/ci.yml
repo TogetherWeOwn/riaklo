@@ -436,6 +436,9 @@ jobs:
       - name: Exercise sign-in and sessions on the local Workers
         working-directory: workers/api
         run: npm run test:auth
+      - name: Run the thirty-run sign-in matrix
+        working-directory: workers/api
+        run: npm run test:signin-matrix
       - name: Exercise the Mail issuer and a bound client
         working-directory: workers/api
         run: node --test tests/mail-issuer.test.mjs

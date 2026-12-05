@@ -94,3 +94,16 @@ The original consumer API continues to deliver only purge-ready events.
 
 API errors include a request reference in the `X-Request-ID` header and
 response body.
+
+## Sign-in failures
+
+Every failure on the issuer's pages names its step, says what to do next and
+quotes the request ID. Sign-in link redemption answers `link_expired`,
+`link_used`, `wrong_browser` (another browser or device requested it, or its
+sign-in page expired), `signin_expired` or `invalid_link`; the page offers a new
+link. Offline, rate-limited and unavailable responses keep the page and offer
+Try again. Requests that cannot load settings or the database return the same
+step, retry and request ID. `npm run test:signin-matrix` in `workers/api` runs
+ten scenarios on three browser profiles (thirty runs) and requires that at
+least 99% end signed in with compliant failures. The mobile Safari profile
+emulates its user agent and viewport in Chromium.

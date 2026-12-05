@@ -10,6 +10,7 @@
     "wrangler": "4.171.0"
   },
   "scripts": {
-    "test:auth": "node --test tests/auth.test.mjs"
+    "test:auth": "node --test tests/auth.test.mjs",
+    "test:signin-matrix": "node --test tests/signin-matrix.test.mjs"
   }
 }
