@@ -114,3 +114,4 @@ if 'Synthetic sign-up preview' in html:
     assert re.search(r'<time datetime="\d{4}-\d{2}-\d{2}T[\d:.]+Z">', accepted), 'Sign-up omitted the UTC acceptance timestamp'
 check_after_deploy(base + '/shell-smoke-missing', 404)
 check_after_deploy(base + '/shell-smoke-missing', 404, fallback=True)
+check_after_deploy(base + '/account/sessions', 404)
