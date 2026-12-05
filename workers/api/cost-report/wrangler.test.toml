@@ -9,7 +9,7 @@ crons = ["* * * * *"]
 
 [vars]
 COST_REPORT_MODE = "synthetic"
-COST_RATES = '{"kofra_monthly_minimum_usd":0,"kofra_monthly_download_allowance_gb":1000}'
+COST_RATES = '{"kofra_storage_usd_per_gb_month":0.00749,"kofra_monthly_minimum_usd":0,"kofra_excess_download_usd_per_gb":0.01,"kofra_included_download_multiple":3}'
 
 [[d1_databases]]
 binding = "COST_REPORT_DB"

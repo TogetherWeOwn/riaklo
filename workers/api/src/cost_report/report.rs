@@ -108,6 +108,19 @@ impl CohortPlan {
             Self::Paid(plan) => plan.entitlements(catalog).ok_or_else(invalid),
         }
     }
+
+    fn benchmark_usage(self, included_gb: f64, stress: bool) -> (f64, f64) {
+        // Decimal GB from the plan's Milestone 3 reprice workload table.
+        match (self, stress) {
+            (Self::Paid(Plan::Docs), false) => (0.000561, 0.001056),
+            (Self::Paid(Plan::Docs), true) => (0.364441, 0.031688),
+            (Self::Paid(Plan::Sheets), false) => (0.000792, 0.001490),
+            (Self::Paid(Plan::Sheets), true) => (0.514102, 0.044700),
+            (Self::Paid(Plan::Bundle), false) => (2.001353, 1.002546),
+            (_, true) => (included_gb, included_gb),
+            (_, false) => (included_gb.min(2.0), 1.0),
+        }
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -125,29 +138,96 @@ pub(super) type Cohorts = BTreeMap<CohortPlan, Cohort>;
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Rates {
+    kofra_storage_usd_per_gb_month: f64,
     kofra_monthly_minimum_usd: f64,
-    kofra_monthly_download_allowance_gb: f64,
+    kofra_excess_download_usd_per_gb: f64,
+    kofra_included_download_multiple: f64,
 }
 
 impl Rates {
     pub fn validate(&self) -> Result<()> {
+        valid_value(self.kofra_storage_usd_per_gb_month)?;
         valid_value(self.kofra_monthly_minimum_usd)?;
-        valid_value(self.kofra_monthly_download_allowance_gb)
+        valid_value(self.kofra_excess_download_usd_per_gb)?;
+        valid_value(self.kofra_included_download_multiple)
     }
 
-    fn cost(&self, metric: Metric, units: f64, fraction: f64, stress: bool) -> f64 {
+    fn kofra_costs(&self, usage: &Usage, fraction: f64, stress: bool) -> [(Metric, f64); 2] {
         use Metric::*;
+        let stored = amount(usage, StoredGb);
+        let storage_usd = (stored * self.kofra_storage_usd_per_gb_month)
+            .max(self.kofra_monthly_minimum_usd)
+            * fraction;
+        // The stress benchmark assumes other transfers have consumed the allowance.
+        let allowance = if stress {
+            0.0
+        } else {
+            stored * self.kofra_included_download_multiple * fraction
+        };
+        let excess = (amount(usage, DownloadedGb) - allowance).max(0.0);
+        [
+            (StoredGb, storage_usd),
+            (DownloadedGb, excess * self.kofra_excess_download_usd_per_gb),
+        ]
+    }
+
+    fn benchmark(&self, (stored_gb, downloaded_gb): (f64, f64), members: u64, stress: bool) -> f64 {
+        use Metric::*;
+        let (scenario, d1_gb, kv_gb) = if stress {
+            (
+                [
+                    (WorkerRequests, 20_000.0),
+                    (WorkerCpuMs, 240_000.0),
+                    (D1RowsRead, 100_000.0),
+                    (D1RowsWritten, 60_000.0),
+                    (KvReads, 30_000.0),
+                    (KvWrites, 2_000.0),
+                    (LogsGb, 0.08),
+                ],
+                0.020,
+                0.002,
+            )
+        } else {
+            (
+                [
+                    (WorkerRequests, 1_000.0),
+                    (WorkerCpuMs, 3_000.0),
+                    (D1RowsRead, 5_000.0),
+                    (D1RowsWritten, 500.0),
+                    (KvReads, 1_000.0),
+                    (KvWrites, 25.0),
+                    (LogsGb, 0.001),
+                ],
+                0.001,
+                0.0002,
+            )
+        };
+        let members = members as f64;
+        let usage: Usage = scenario
+            .into_iter()
+            .chain([(StoredGb, stored_gb), (DownloadedGb, downloaded_gb)])
+            .map(|(metric, units)| (metric, units * members))
+            .collect();
+        let metered = cloudflare_costs(&usage, 1.0)
+            .chain(self.kofra_costs(&usage, 1.0, stress))
+            .map(|(_, usd)| usd)
+            .sum::<f64>();
+        // The plan budgets D1 and KV storage. The daily analytics inputs
+        // measure operations for these services.
+        let metadata =
+            (d1_gb * members - 5.0).max(0.0) * 0.75 + (kv_gb * members - 1.0).max(0.0) * 0.50;
+        (WORKERS_MONTHLY_BASE_USD + metered + metadata) / members
+    }
+}
+
+const WORKERS_MONTHLY_BASE_USD: f64 = 5.0;
+
+fn cloudflare_costs(usage: &Usage, fraction: f64) -> impl Iterator<Item = (Metric, f64)> + '_ {
+    use Metric::*;
+    usage.iter().filter_map(move |(&metric, &units)| {
         let over = |allowance: f64| (units - (allowance * fraction)).max(0.0);
-        match metric {
-            StoredGb => (units * 0.00749).max(self.kofra_monthly_minimum_usd) * fraction,
-            DownloadedGb => {
-                let billed = if stress {
-                    units
-                } else {
-                    over(self.kofra_monthly_download_allowance_gb)
-                };
-                billed * 0.01
-            }
+        let cost = match metric {
+            StoredGb | DownloadedGb => return None,
             WorkerRequests => over(10_000_000.0) * 0.30 / 1e6,
             WorkerCpuMs => over(30_000_000.0) * 0.02 / 1e6,
             D1RowsRead => over(25e9) * 0.001 / 1e6,
@@ -158,45 +238,9 @@ impl Rates {
                 let retained_gb_month = units * 7.0 / 30.0;
                 over(50.0) * 0.25 + (retained_gb_month - 10.0 * fraction).max(0.0) * 0.10
             }
-        }
-    }
-
-    fn benchmark(&self, stored_gb: f64, members: u64, stress: bool) -> f64 {
-        use Metric::*;
-        let scenario: Usage = if stress {
-            [
-                (StoredGb, stored_gb),
-                (DownloadedGb, stored_gb),
-                (WorkerRequests, 20_000.0),
-                (WorkerCpuMs, 240_000.0),
-                (D1RowsRead, 100_000.0),
-                (D1RowsWritten, 60_000.0),
-                (KvReads, 30_000.0),
-                (KvWrites, 2_000.0),
-                (LogsGb, 0.08),
-            ]
-            .into()
-        } else {
-            [
-                (StoredGb, stored_gb.min(2.0)),
-                (DownloadedGb, 1.0),
-                (WorkerRequests, 1_000.0),
-                (WorkerCpuMs, 3_000.0),
-                (D1RowsRead, 5_000.0),
-                (D1RowsWritten, 500.0),
-                (KvReads, 1_000.0),
-                (KvWrites, 25.0),
-                (LogsGb, 0.001),
-            ]
-            .into()
         };
-        let members = members as f64;
-        (5.0 + METRICS
-            .into_iter()
-            .map(|metric| self.cost(metric, amount(&scenario, metric) * members, 1.0, stress))
-            .sum::<f64>())
-            / members
-    }
+        Some((metric, cost))
+    })
 }
 
 fn amount(usage: &Usage, metric: Metric) -> f64 {
@@ -279,6 +323,7 @@ pub(super) struct Report {
     pub week_start: NaiveDate,
     pub through_exclusive: NaiveDate,
     pub projection_month_start: NaiveDate,
+    pub catalog_payg_microusd_per_gb_month: u64,
     pub weekly: Totals,
     pub plans: BTreeMap<CohortPlan, PlanReport>,
 }
@@ -288,7 +333,12 @@ struct Allocation {
     plans: BTreeMap<CohortPlan, Totals>,
 }
 
-fn allocate(cohorts: &Cohorts, usage: Usage, fraction: f64, rates: &Rates) -> Result<Allocation> {
+fn allocate(
+    cohorts: &Cohorts,
+    usage: Usage,
+    fraction: f64,
+    kofra_costs: impl IntoIterator<Item = (Metric, f64)>,
+) -> Result<Allocation> {
     let mut members = 0u64;
     let mut revenue = 0u64;
     let mut weights = Usage::new();
@@ -305,10 +355,9 @@ fn allocate(cohorts: &Cohorts, usage: Usage, fraction: f64, rates: &Rates) -> Re
         }
     }
 
-    let base = 5.0 * fraction;
-    let costs: Usage = usage
-        .iter()
-        .map(|(&metric, &units)| (metric, rates.cost(metric, units, fraction, false)))
+    let base = WORKERS_MONTHLY_BASE_USD * fraction;
+    let costs: Usage = cloudflare_costs(&usage, fraction)
+        .chain(kofra_costs)
         .collect();
     let mut plans = BTreeMap::new();
     for (&plan, cohort) in cohorts {
@@ -356,16 +405,32 @@ pub(super) fn build(
     rates.validate()?;
     let week = Window::from_end(end, 7)?;
     let month = Window::month_to_date(end)?;
-    let weekly = allocate(weekly, total_usage(week, days)?, week.fraction(), rates)?;
+    let recent = Window {
+        start: week.start.max(month.start),
+        end,
+    };
+    let recent_usage = total_usage(recent, days)?;
+    let recent_storage = recent_usage[&Metric::StoredGb];
+    let mut weekly_kofra: Usage = rates
+        .kofra_costs(&recent_usage, recent.fraction(), false)
+        .into();
+    let weekly_usage = if recent.start == week.start {
+        recent_usage
+    } else {
+        // The minimum and the allowance apply independently each billing month.
+        let prior = Window {
+            end: recent.start,
+            ..week
+        };
+        let prior_usage = total_usage(prior, days)?;
+        for (metric, usd) in rates.kofra_costs(&prior_usage, prior.fraction(), false) {
+            *weekly_kofra.entry(metric).or_default() += usd;
+        }
+        total_usage(week, days)?
+    };
+    let weekly = allocate(weekly, weekly_usage, week.fraction(), weekly_kofra)?;
     let mut projected = total_usage(month, days)?;
     let elapsed = (month.dates().count() as f64) / month_days(month.start);
-    let recent_storage = total_usage(
-        Window {
-            start: week.start.max(month.start),
-            end,
-        },
-        days,
-    )?[&Metric::StoredGb];
     for (&metric, units) in &mut projected {
         if metric == Metric::StoredGb {
             *units = *units * elapsed + recent_storage * (1.0 - elapsed);
@@ -373,7 +438,8 @@ pub(super) fn build(
             *units /= elapsed;
         }
     }
-    let projected = allocate(month_to_date, projected, 1.0, rates)?;
+    let projected_kofra = rates.kofra_costs(&projected, 1.0, false);
+    let projected = allocate(month_to_date, projected, 1.0, projected_kofra)?;
     let mut plans = BTreeMap::new();
     // A plan can occur in either window when a week crosses a month boundary.
     for &plan in weekly.plans.keys().chain(projected.plans.keys()) {
@@ -390,7 +456,13 @@ pub(super) fn build(
                 .remove(&plan)
                 .and_then(|row| row.infra_usd_per_active_member);
             let budget = |stress| {
-                estimate.map(|_| rates.benchmark(stored_gb, projected.fleet.active_members, stress))
+                estimate.map(|_| {
+                    rates.benchmark(
+                        plan.benchmark_usage(stored_gb, stress),
+                        projected.fleet.active_members,
+                        stress,
+                    )
+                })
             };
             let floor = budget(false);
             let ceiling = budget(true);
@@ -419,6 +491,7 @@ pub(super) fn build(
         week_start: week.start,
         through_exclusive: end,
         projection_month_start: month.start,
+        catalog_payg_microusd_per_gb_month: catalog.payg_microusd_per_gb_month,
         weekly: weekly.fleet,
         plans: by_plan,
     })
@@ -437,8 +510,131 @@ mod tests {
 
     fn rates() -> Rates {
         Rates {
+            kofra_storage_usd_per_gb_month: 0.00749,
             kofra_monthly_minimum_usd: 0.0,
-            kofra_monthly_download_allowance_gb: 10_000.0,
+            kofra_excess_download_usd_per_gb: 0.01,
+            kofra_included_download_multiple: 3.0,
+        }
+    }
+
+    #[test]
+    fn tenant_kofra_minimum_and_download_allowance_are_independent() {
+        let rates = Rates {
+            kofra_monthly_minimum_usd: 2.0,
+            ..rates()
+        };
+        let cost = |stored, downloaded, fraction| {
+            rates.kofra_costs(
+                &[
+                    (Metric::StoredGb, stored),
+                    (Metric::DownloadedGb, downloaded),
+                ]
+                .into(),
+                fraction,
+                false,
+            )
+        };
+        assert_eq!(
+            cost(100.0, 300.0, 1.0),
+            [(Metric::StoredGb, 2.0), (Metric::DownloadedGb, 0.0)]
+        );
+        assert_eq!(
+            cost(100.0, 340.0, 1.0),
+            [(Metric::StoredGb, 2.0), (Metric::DownloadedGb, 0.4)]
+        );
+        assert_eq!(
+            cost(100.0, 95.0, 0.25),
+            [(Metric::StoredGb, 0.5), (Metric::DownloadedGb, 0.2)]
+        );
+        let [(.., storage), (.., downloads)] = cost(1_000.0, 2_999.0, 1.0);
+        assert!((storage - 7.49).abs() < 1e-12);
+        assert_eq!(downloads, 0.0);
+        assert!((rates.benchmark((2.0, 1.0), 100, false) - 0.07).abs() < 1e-12);
+    }
+
+    #[test]
+    fn original_drive_floor_and_bundle_ceiling_match_the_plan() {
+        let rates = rates();
+        for (members, stored, downloaded, stress, monthly, per_member) in [
+            (100, 2.0, 1.0, false, "6.50", "0.065"),
+            (100, 250.0, 250.0, true, "442.25", "4.42"),
+            (1_000, 2.0, 1.0, false, "19.98", "0.020"),
+            (1_000, 250.0, 250.0, true, "4429.82", "4.43"),
+        ] {
+            let cost = rates.benchmark((stored, downloaded), members, stress);
+            assert_eq!(format!("{:.2}", cost * members as f64), monthly);
+            if stress {
+                assert_eq!(format!("{cost:.2}"), per_member);
+            } else {
+                assert_eq!(format!("{cost:.3}"), per_member);
+            }
+        }
+    }
+
+    #[test]
+    fn report_uses_v2_catalog_prices_and_repriced_plan_bounds() {
+        use suite_core::billing::App;
+
+        let mut catalog = Catalog::from_json(SYNTHETIC_CATALOG).unwrap();
+        catalog.launched_apps.extend([App::Docs, App::Sheets]);
+        let end = "2026-12-08".parse().unwrap();
+        let window = Window::from_end(end, 7).unwrap();
+        let usage = window
+            .dates()
+            .map(|day| (day, METRICS.map(|metric| (metric, 0.0)).into()))
+            .collect();
+        for (key, cents, gb, expected) in [
+            (
+                "docs",
+                500,
+                10,
+                [("0.0500", "0.0530"), ("0.0050", "0.0604")],
+            ),
+            (
+                "sheets",
+                500,
+                10,
+                [("0.0500", "0.0543"), ("0.0050", "0.0616")],
+            ),
+            (
+                "bundle",
+                1200,
+                250,
+                [("0.0650", "4.4225"), ("0.0200", "4.4298")],
+            ),
+            (
+                "drive",
+                600,
+                100,
+                [("0.0650", "1.7990"), ("0.0200", "1.8063")],
+            ),
+            (
+                "drive_evaluation",
+                0,
+                5,
+                [("0.0650", "0.1375"), ("0.0200", "0.1448")],
+            ),
+        ] {
+            for (members, (floor, ceiling)) in [100, 1_000].into_iter().zip(expected) {
+                let cohorts = cohorts(json!({
+                    key: {"active_members": members, "revenue_cents": 0, "usage_weights": {}}
+                }));
+                let report = build(end, &usage, &cohorts, &cohorts, &catalog, &rates()).unwrap();
+                let plan = report.plans.values().next().unwrap();
+                assert_eq!(report.catalog_payg_microusd_per_gb_month, 50_000);
+                assert_eq!(plan.catalog_monthly_cents, cents, "{key}");
+                assert_eq!(plan.included_storage_bytes, gb * 1_000_000_000, "{key}");
+                assert_eq!(
+                    format!("{:.4}", plan.floor_usd_per_active_member.unwrap()),
+                    floor,
+                    "{key}"
+                );
+                assert_eq!(
+                    format!("{:.4}", plan.ceiling_usd_per_active_member.unwrap()),
+                    ceiling,
+                    "{key}"
+                );
+            }
         }
     }
 
@@ -453,7 +649,7 @@ mod tests {
                 let mut usage: Usage = METRICS.map(|metric| (metric, 0.0)).into();
                 let feb = day.month() == 2;
                 usage.insert(Metric::StoredGb, if feb { 200.0 } else { 100.0 });
-                usage.insert(Metric::DownloadedGb, if feb { 4_000.0 } else { 10.0 });
+                usage.insert(Metric::DownloadedGb, if feb { 4_000.0 } else { 5.0 });
                 usage.insert(Metric::WorkerRequests, 600_000.0);
                 (day, usage)
             })
@@ -474,8 +670,16 @@ mod tests {
         assert_eq!(report.projection_month_start.to_string(), "2026-02-01");
         assert_eq!(report.weekly.active_members, 15);
         assert_eq!(report.weekly.usage[&Metric::StoredGb], 800.0 / 7.0);
-        assert_eq!(report.weekly.usage[&Metric::DownloadedGb], 4_060.0);
-        assert_eq!(bundle.weekly.usage[&Metric::DownloadedGb], 3_045.0);
+        assert_eq!(report.weekly.usage[&Metric::DownloadedGb], 4_030.0);
+        assert_eq!(bundle.weekly.usage[&Metric::DownloadedGb], 3_022.5);
+        let week_fraction = 6.0 / 31.0 + 1.0 / 28.0;
+        // January's unused download allowance cannot offset February's downloads.
+        let feb_download_cost = (4_000.0 - 200.0 * 3.0 / 28.0) * 0.01;
+        let storage_cost = (100.0 * 6.0 / 31.0 + 200.0 / 28.0) * 0.00749;
+        let worker_cost = 5.0 * week_fraction + (4.2 - 10.0 * week_fraction) * 0.30;
+        assert!(
+            (report.weekly.infra_usd - feb_download_cost - storage_cost - worker_cost).abs() < 1e-8
+        );
         assert_eq!(drive.weekly.usage[&Metric::WorkerRequests], 1_400_000.0);
         assert!(
             (bundle.weekly.infra_usd + drive.weekly.infra_usd - report.weekly.infra_usd).abs()
@@ -507,7 +711,7 @@ mod tests {
     }
 
     #[test]
-    fn incomplete_dates_and_plans_outside_the_merged_catalog_fail_closed() {
+    fn incomplete_dates_and_plans_outside_the_launched_catalog_fail_closed() {
         let catalog = Catalog::from_json(SYNTHETIC_CATALOG).unwrap();
         let end = "2026-12-07".parse().unwrap();
         let window = Window::from_end(end, 7).unwrap();
