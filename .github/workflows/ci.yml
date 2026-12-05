@@ -419,6 +419,8 @@ jobs:
         run: |
           npm ci --no-audit --no-fund
           npm run build
+      - name: Verify the D1 erasure replay and restore checks
+        run: python3 -B scripts/test-reapply-erasures.py
       - name: Exercise sign-in and sessions on the local Workers
         working-directory: workers/api
         run: npm run test:auth

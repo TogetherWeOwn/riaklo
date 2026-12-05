@@ -1,6 +1,8 @@
 mod auth;
 mod billing;
 mod cost_report;
+#[cfg(target_arch = "wasm32")]
+mod multipart_retention;
 
 use suite_core::edge_security::{LOCKED_CSP, RESPONSE_HEADERS};
 use worker::{
@@ -125,9 +127,24 @@ async fn scheduled(event: ScheduledEvent, env: Env, _ctx: ScheduleContext) {
             }
         }
     }
-    if auth::prune(env).await.is_err() {
+    if auth::prune(&env).await.is_err() {
         if let Ok(request_id) = request_id() {
             console_error!("{request_id}");
         }
+    }
+    #[cfg(target_arch = "wasm32")]
+    let multipart = if env
+        .var("MULTIPART_RETENTION_ENABLED")
+        .is_ok_and(|value| value.to_string() == "true")
+    {
+        multipart_retention::run(&env, (event.schedule() / 1000.0) as i64).await
+    } else {
+        Ok(())
+    };
+    #[cfg(target_arch = "wasm32")]
+    if let Err(stage) = multipart {
+        let id = request_id().unwrap_or_else(|_| wasm_bindgen::throw_str("Request ID unavailable"));
+        console_error!("Multipart retention failed ({stage}) | request {id}");
+        wasm_bindgen::throw_str(&format!("Multipart retention failed | request {id}"));
     }
 }
