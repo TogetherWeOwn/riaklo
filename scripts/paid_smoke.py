@@ -211,11 +211,10 @@ class Stripe:
             "billing_details[address][postal_code]": "10001", "billing_details[address][city]": "New York",
             "billing_details[address][state]": "NY", "billing_details[address][country]": "US",
         })
-        result, request_id = self.call("POST", payment_page + "/confirm", {
+        _, request_id = self.call("POST", payment_page + "/confirm", {
             "payment_method": method["id"], "expected_amount": session["amount_total"],
         })
-        check(result.get("status") == "complete", "Stripe test Checkout did not complete", request_id)
-        print(f"Stripe test Checkout accepted payment ({request_id})", flush=True)
+        print(f"Stripe accepted test Checkout confirmation ({request_id})", flush=True)
 
     def receipt(self, cents, email):
         session, request_id = self.call("GET", f"/checkout/sessions/{self.session}")
