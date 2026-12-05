@@ -66,6 +66,8 @@ jobs:
         run: |
           PYTHONPATH=.github/scripts python3 -B -m unittest discover -s .github/scripts/tests -p 'test_load_ceiling.py'
           node --test workers/api/tests/load-journey.test.mjs
+      - name: Test the production inspect report
+        run: PYTHONPATH=.github/scripts python3 -B -m unittest discover -s .github/scripts/tests -p 'test_inspect_production.py'
       - name: Test the test-site sweeper
         if: steps.areas.outputs.sweeper == 'true'
         run: PYTHONPATH=.github/scripts python3 -B -m unittest discover -s .github/scripts/tests -p 'test_test_site_sweep.py'
