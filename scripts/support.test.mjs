@@ -308,6 +308,23 @@ test('deterministic fallback routes common and ambiguous support reports', async
   }
 });
 
+test('the model deadline aborts inference and uses deterministic triage', async () => {
+  const binding = {
+    run(_model, _payload, { signal }) {
+      return new Promise((_resolve, reject) => {
+        signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+      });
+    }
+  };
+  // Node's AbortSignal timeout does not keep its event loop alive.
+  const keepAlive = setTimeout(() => {}, 4000);
+  try {
+    assert.deepEqual(await classifySupportReport(report.description, binding), fallbackTriage(report.description));
+  } finally {
+    clearTimeout(keepAlive);
+  }
+});
+
 test('enabled intake acknowledges the saved report and staff page through ranked cases', async (t) => {
   const { db, postReport, staff, token } = await fixture(t, true, true);
   const sent = await postReport({ ...report, description: 'Drive files vanished' });
@@ -343,6 +360,8 @@ test('enabled intake acknowledges the saved report and staff page through ranked
   assert.deepEqual(next.reports.map((item) => item.id), [idAt(2), idAt(0)]);
   assert.equal(next.nextAfter, undefined);
   assert.equal(await db.prepare("SELECT count(*) AS total FROM support_access_log WHERE operation = 'find'").first('total'), 102);
+  const legacy = await (await staff({ operation: 'find', after: idAt(1) }, jwt)).json();
+  assert.deepEqual(legacy.reports, next.reports);
   const exported = await (await staff({ operation: 'export', id: saved.id }, jwt)).json();
   assert.deepEqual(exported.report, saved);
 
