@@ -132,15 +132,17 @@ class Site:
         if migrate:
             self.wrangler("d1", "migrations", "apply", migrate, "--remote", "--config", config_path)
         secret_path = self.directory / f"{role}.secrets.json"
-        secret_path.write_text(json.dumps(bindings))
         self.cleanup.callback(self.delete, f"{worker}?force=true", f"{worker}/settings")
-        args = ["deploy", "--config", config_path, "--secrets-file", secret_path]
+        args = ["deploy", "--config", config_path]
+        if bindings:
+            secret_path.write_text(json.dumps(bindings))
+            args.extend(("--secrets-file", secret_path))
         if wasm:
             args.append("--no-bundle")
         try:
             self.wrangler(*args)
         finally:
-            secret_path.unlink()
+            secret_path.unlink(missing_ok=True)
 
     def health(self, role, sha, *, rust_api=False):
         origin = self.origin(role)
@@ -263,7 +265,7 @@ def b64digest(secret):
 
 
 class Core:
-    def __init__(self, site, stripe, sha, *, launched_apps=None, metering=False):
+    def __init__(self, site, stripe, sha, *, launched_apps=None, metering=False, suite=False):
         self.origin = site.origin("core")
         self.email = f"smoke-{secrets.token_hex(8)}@example.test"
         self.tokens = [secrets.token_urlsafe(32), secrets.token_urlsafe(32)]
@@ -281,22 +283,36 @@ class Core:
         )
         db = config["d1_databases"][0]
         db["migrations_dir"] = str(API / db["migrations_dir"])
-        query = site.database("coredb", db)
+        self.query = site.database("coredb", db)
         signing_key = subprocess.check_output(["node", "--input-type=module", "-e", """
             import { generateKeyPairSync } from 'node:crypto';
             const { privateKey } = generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
             process.stdout.write(privateKey.export({ format: 'jwk' }).d);
         """], text=True)
+        self.webhook_secret = stripe.webhook(self.origin)
         bindings = {"OIDC_SIGNING_KEY": signing_key, "STRIPE_TEST_SECRET_KEY": stripe.key,
-                    "STRIPE_WEBHOOK_SECRET": stripe.webhook(self.origin)}
+                    "STRIPE_WEBHOOK_SECRET": self.webhook_secret}
         if metering:
             self.writer = secrets.token_urlsafe(32)
             config["vars"]["BILLING_METERING_TEST_ENABLED"] = "true"
             bindings["BILLING_METERING_WRITER_SECRET"] = self.writer
+        if suite:
+            shell = tomllib.loads((ROOT / "wrangler.toml").read_text())
+            shell.pop("env")
+            shell["main"] = str(ROOT / shell["main"])
+            shell["assets"]["directory"] = str(ROOT / shell["assets"]["directory"])
+            site.deploy("shell", shell, {}, public=False)
+            config["services"] = [{"binding": "ACCOUNT_SHELL", "service": site.name("shell"),
+                                   "entrypoint": "SessionPage"}]
+            config["vars"]["SUITE_NAV_ENABLED"] = "true"
+            config["vars"]["SUITE_APP_LINKS"] = json.dumps({
+                app: {"launch": f"https://{app}.example.test/", "export": f"https://{app}.example.test/export"}
+                for app in catalog["launched_apps"]
+            })
         site.deploy("core", config, bindings, migrate="ACCOUNTS_DB", wasm=True)
         site.health("core", sha, rust_api=True)
         def clean_checkouts():
-            result = site.cf("POST", query, {"sql": "SELECT stripe_session FROM billing_checkouts "
+            result = site.cf("POST", self.query, {"sql": "SELECT stripe_session FROM billing_checkouts "
                                                      "WHERE stripe_session IS NOT NULL"})
             for row in result[0]["results"]:
                 stripe.clean_checkout(row["stripe_session"], self.origin)
@@ -304,9 +320,10 @@ class Core:
         site.cleanup.callback(clean_checkouts)
         now = int(time.time())
         self.subject = secrets.token_urlsafe(32)
+        self.session = secrets.token_urlsafe(32)
         for index, token in enumerate(self.tokens):
             sub = self.subject if index == 0 else secrets.token_urlsafe(32)
-            session_hash = b64digest(secrets.token_urlsafe(32))
+            session_hash = b64digest(self.session if index == 0 else secrets.token_urlsafe(32))
             email = self.email if index == 0 else f"guest-{sub}@example.test"
             for table, params in (
                 ("accounts", [sub, email, now]),
@@ -314,7 +331,7 @@ class Core:
                 ("access_tokens", [b64digest(token), session_hash, now + 1800]),
             ):
                 placeholders = ",".join("?" for _ in params)
-                site.cf("POST", query, {"sql": f"INSERT INTO {table} VALUES ({placeholders})", "params": params})
+                site.cf("POST", self.query, {"sql": f"INSERT INTO {table} VALUES ({placeholders})", "params": params})
         offer, request_id = self.billing("/billing/v1/offers")
         drive = next((item for item in offer["offers"] if item["plan"] == "drive"), None)
         check(offer["currency"] == "usd" and drive, "Drive USD offer missing", request_id)

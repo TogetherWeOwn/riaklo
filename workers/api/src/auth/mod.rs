@@ -169,7 +169,7 @@ impl Auth<'_> {
         }
         if matches!(
             (&method, path),
-            (Method::Get, suite::APPS | suite::PLAN) | (Method::Post, suite::MANAGE)
+            (Method::Get, suite::APPS | suite::PLAN) | (Method::Post, suite::MANAGE | suite::PLAN)
         ) {
             return self.suite_route(&mut req, path).await;
         }

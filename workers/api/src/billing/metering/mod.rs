@@ -70,6 +70,85 @@ pub(super) struct Status {
     accepted_at: Option<u64>,
     projected_charge_cents: Option<u64>,
     suspended: bool,
+    monthly_spend_cap_cents: Option<u64>,
+    cap_notice_percent: Option<u8>,
+    uploads_paused: Option<bool>,
+    can_quote: bool,
+}
+
+pub(crate) enum Change {
+    Quote(u64),
+    Activate(String),
+}
+
+#[derive(Serialize)]
+#[serde(untagged)]
+pub(super) enum Changed {
+    Quote(Quote),
+    Activated {
+        accepted_at: u64,
+        period_end: u64,
+        extra_storage_gb: u64,
+    },
+}
+
+#[derive(Serialize)]
+pub(super) struct Quote {
+    quote_id: String,
+    expires_at: u64,
+    period_start: u64,
+    period_end: u64,
+    projection_starts_at: u64,
+    included_storage_bytes: u64,
+    retained_bytes: u64,
+    extra_storage_gb: u64,
+    storage_limit_bytes: u64,
+    rate_microusd_per_gb_month: u64,
+    currency: &'static str,
+    projected_overage_byte_seconds: String,
+    gb_month_byte_seconds: String,
+    projected_charge_cents: u64,
+    monthly_spend_cap_cents: u64,
+}
+
+pub(crate) enum Rejection {
+    StaleQuote,
+    PaidPlanRequired,
+    AlreadyAccepted,
+    InvalidCap,
+    UsageUnavailable,
+}
+
+impl Rejection {
+    pub(crate) fn details(&self) -> (&'static str, &'static str, u16) {
+        match self {
+            Self::StaleQuote => (
+                "storage_quote_stale",
+                "Get a new estimate and review it before confirming.",
+                409,
+            ),
+            Self::PaidPlanRequired => (
+                "paid_plan_required",
+                "Choose a paid plan before adding metered storage.",
+                409,
+            ),
+            Self::AlreadyAccepted => (
+                "storage_already_accepted",
+                "You already confirmed a storage cap for this month.",
+                409,
+            ),
+            Self::InvalidCap => (
+                "invalid_storage_cap",
+                "Enter a whole number from 1 to 10,000 GB.",
+                400,
+            ),
+            Self::UsageUnavailable => (
+                "storage_usage_unavailable",
+                "Storage usage is updating. Try again shortly.",
+                409,
+            ),
+        }
+    }
 }
 
 impl Billing<'_> {
@@ -143,6 +222,37 @@ impl Billing<'_> {
         if route == Route::Status {
             return Response::from_json(&self.storage_status(sub, catalog, rows, view).await?);
         }
+        let change = if route == Route::Activate {
+            let Some(input) = read_json::<ActivateInput>(req).await? else {
+                return self.error("invalid_activation", 400);
+            };
+            Change::Activate(input.quote_id)
+        } else {
+            let Some(input) = read_json::<QuoteInput>(req).await? else {
+                return self.error("invalid_storage_cap", 400);
+            };
+            Change::Quote(input.extra_storage_gb)
+        };
+        match self
+            .change_storage(change, sub, catalog, rows, view)
+            .await?
+        {
+            Ok(changed) => Response::from_json(&changed),
+            Err(rejection) => {
+                let (code, _, status) = rejection.details();
+                self.error(code, status)
+            }
+        }
+    }
+
+    pub(super) async fn change_storage(
+        &self,
+        change: Change,
+        sub: &str,
+        catalog: &Catalog,
+        rows: &[EntitlementRow],
+        view: &View<'_>,
+    ) -> Result<std::result::Result<Changed, Rejection>> {
         let ledger = Ledger(&self.db.0);
         let current = now();
         let period = current_month(current)?;
@@ -154,37 +264,34 @@ impl Billing<'_> {
         let consent = ledger.consent(sub, period).await?;
         let included = entitlements.included_storage_bytes;
         let rate = catalog.payg_microusd_per_gb_month;
-        if route == Route::Activate {
-            let Some(input) = read_json::<ActivateInput>(req).await? else {
-                return self.error("invalid_activation", 400);
-            };
-            if let Some(record) = consent.filter(|record| {
-                record.quote_id == input.quote_id && record.matches(&plans, included, rate)
-            }) {
-                if let Some(accepted_at) = ledger
-                    .activate(sub, period, &record, &self.issuer, now())
-                    .await?
-                {
-                    return Response::from_json(&json!({
-                        "accepted_at": accepted_at, "period_end": period.end(),
-                        "extra_storage_gb": record.extra_gb,
-                    }));
+        let cap = match change {
+            Change::Quote(cap) => cap,
+            Change::Activate(quote_id) => {
+                if let Some(record) = consent.filter(|record| {
+                    record.quote_id == quote_id && record.matches(&plans, included, rate)
+                }) {
+                    if let Some(accepted_at) = ledger
+                        .activate(sub, period, &record, &self.issuer, now())
+                        .await?
+                    {
+                        return Ok(Ok(Changed::Activated {
+                            accepted_at,
+                            period_end: period.end(),
+                            extra_storage_gb: record.extra_gb,
+                        }));
+                    }
                 }
+                return Ok(Err(Rejection::StaleQuote));
             }
-            return self.error("storage_quote_stale", 409);
-        }
+        };
         if view.active_plans.is_empty() || view.apps.is_empty() {
-            return self.error("paid_plan_required", 409);
+            return Ok(Err(Rejection::PaidPlanRequired));
         }
         if consent.is_some_and(|record| record.accepted_at.is_some()) {
-            return self.error("storage_already_accepted", 409);
+            return Ok(Err(Rejection::AlreadyAccepted));
         }
-        let Some(input) = read_json::<QuoteInput>(req).await? else {
-            return self.error("invalid_storage_cap", 400);
-        };
-        let cap = input.extra_storage_gb;
         if !(1..=MAX_EXTRA_GB).contains(&cap) {
-            return self.error("invalid_storage_cap", 400);
+            return Ok(Err(Rejection::InvalidCap));
         }
         let terms = catalog
             .storage_terms(&entitlements, Some(cap))
@@ -196,7 +303,7 @@ impl Billing<'_> {
         }
         let snapshots = ledger.snapshots(sub, period).await?;
         let Some(meter) = storage_meter(view.account_id, period, &snapshots)? else {
-            return self.error("storage_usage_unavailable", 409);
+            return Ok(Err(Rejection::UsageUnavailable));
         };
         let usage = meter
             .quote_from(terms, current)
@@ -215,19 +322,25 @@ impl Billing<'_> {
             .save_quote(sub, period, &quote, current, usage.charge_cents)
             .await?
         {
-            return self.error("storage_already_accepted", 409);
+            return Ok(Err(Rejection::AlreadyAccepted));
         }
-        Response::from_json(&json!({
-            "quote_id": quote.quote_id, "expires_at": quote.quote_expires_at,
-            "period_start": period.start(), "period_end": period.end(),
-            "projection_starts_at": current, "included_storage_bytes": included,
-            "retained_bytes": snapshots.last().ok_or_else(unavailable)?.total_bytes,
-            "extra_storage_gb": cap, "storage_limit_bytes": terms.storage_limit_bytes(),
-            "rate_microusd_per_gb_month": rate, "currency": "usd",
-            "projected_overage_byte_seconds": usage.overage_byte_seconds.to_string(),
-            "gb_month_byte_seconds": period.gb_month_byte_seconds().to_string(),
-            "projected_charge_cents": usage.charge_cents,
-        }))
+        Ok(Ok(Changed::Quote(Quote {
+            quote_id: quote.quote_id,
+            expires_at: quote.quote_expires_at,
+            period_start: period.start(),
+            period_end: period.end(),
+            projection_starts_at: current,
+            included_storage_bytes: included,
+            retained_bytes: snapshots.last().ok_or_else(unavailable)?.total_bytes,
+            extra_storage_gb: cap,
+            storage_limit_bytes: terms.storage_limit_bytes(),
+            rate_microusd_per_gb_month: rate,
+            currency: "usd",
+            projected_overage_byte_seconds: usage.overage_byte_seconds.to_string(),
+            gb_month_byte_seconds: period.gb_month_byte_seconds().to_string(),
+            projected_charge_cents: usage.charge_cents,
+            monthly_spend_cap_cents: monthly_spend_cap(cap, rate)?,
+        })))
     }
 
     pub(super) async fn storage_status(
@@ -270,17 +383,51 @@ impl Billing<'_> {
         } else {
             (ledger.retained_bytes(sub, period).await?, None)
         };
+        let limit = terms.storage_limit_bytes();
         Ok(Status {
             period_start: period.start(),
             period_end: period.end(),
             included_storage_bytes: included,
-            storage_limit_bytes: terms.storage_limit_bytes(),
+            storage_limit_bytes: limit,
             retained_bytes,
             extra_storage_gb: cap,
             accepted_at,
             projected_charge_cents,
             suspended: accepted.is_some() && active.is_none(),
+            monthly_spend_cap_cents: active
+                .map(|record| monthly_spend_cap(record.extra_gb, record.rate_microusd))
+                .transpose()?,
+            cap_notice_percent: retained_bytes
+                .zip(cap)
+                .and_then(|(retained, _)| cap_notice(retained, included, limit)),
+            uploads_paused: if limit == 0 {
+                Some(true)
+            } else {
+                retained_bytes.map(|retained| retained >= limit)
+            },
+            can_quote: accepted.is_none()
+                && !view.apps.is_empty()
+                && !view.active_plans.is_empty()
+                && retained_bytes.is_some(),
         })
+    }
+}
+
+fn monthly_spend_cap(extra_gb: u64, rate_microusd: u64) -> Result<u64> {
+    let micros = u128::from(extra_gb) * u128::from(rate_microusd);
+    u64::try_from((micros + 5_000) / 10_000).map_err(|_| unavailable())
+}
+
+fn cap_notice(retained: u64, included: u64, limit: u64) -> Option<u8> {
+    // At a fixed rate, the share of extra capacity is also the share of the monthly spend cap.
+    if retained >= limit {
+        Some(100)
+    } else if u128::from(retained.saturating_sub(included)) * 100
+        >= u128::from(limit - included) * 80
+    {
+        Some(80)
+    } else {
+        None
     }
 }
 

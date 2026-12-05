@@ -1,9 +1,8 @@
 use p256::elliptic_curve::subtle::ConstantTimeEq;
-use serde_json::json;
-use worker::{Request, Response, Result};
+use worker::{Method, Request, Response, Result};
 
 use super::{cookie_hash, digest, form, redirect_to, Auth, SESSION_COOKIE};
-use crate::billing::suite;
+use crate::billing::suite::{self, AccountPage, StorageChange, StorageRejection};
 
 pub(super) const APPS: &str = "/account/apps";
 pub(super) const PLAN: &str = "/account/plan";
@@ -23,8 +22,8 @@ impl Auth<'_> {
         let Some(issuer) = suite::issuer(self.env)? else {
             return self.page_error("Page not found.", 404);
         };
-        if path == MANAGE && req.headers().get("origin")?.as_deref() != Some(&self.settings.issuer)
-        {
+        let post = req.method() == Method::Post;
+        if post && req.headers().get("origin")?.as_deref() != Some(&self.settings.issuer) {
             return self.page_error("Reload Your plan and try again.", 403);
         }
         let Some(hash) = cookie_hash(req, SESSION_COOKIE)? else {
@@ -34,7 +33,8 @@ impl Auth<'_> {
             return self.redirect("/signin");
         };
         let csrf_token = digest(&format!("suite-plan:{hash}"));
-        if path == MANAGE {
+        let mut change = None;
+        if post {
             let params = form(req).await?.unwrap_or_default();
             if !params
                 .get("csrf_token")
@@ -42,9 +42,6 @@ impl Auth<'_> {
             {
                 return self.page_error("Reload Your plan and try again.", 403);
             }
-            let Some(checkout) = params.get("checkout") else {
-                return self.page_error("Choose a subscription to manage.", 400);
-            };
             // Only a valid session and CSRF token can use the member's quota.
             if !self
                 .env
@@ -55,28 +52,62 @@ impl Auth<'_> {
             {
                 return self.page_error("Too many requests. Try again shortly.", 429);
             }
-            return match suite::manage_plan(
-                self.env,
-                &issuer,
-                self.request_id,
-                &session.sub,
-                checkout,
-            )
-            .await?
-            {
-                Some(portal) => redirect_to(portal),
-                None => self.page_error("That subscription is unavailable.", 404),
+            if path == MANAGE {
+                let Some(checkout) = params.get("checkout") else {
+                    return self.page_error("Choose a subscription to manage.", 400);
+                };
+                return match suite::manage_plan(
+                    self.env,
+                    &issuer,
+                    self.request_id,
+                    &session.sub,
+                    checkout,
+                )
+                .await?
+                {
+                    Some(portal) => redirect_to(portal),
+                    None => self.page_error("That subscription is unavailable.", 404),
+                };
+            }
+            change = match params.get("action").map(String::as_str) {
+                Some("quote") => match params
+                    .get("extra_storage_gb")
+                    .and_then(|value| value.parse().ok())
+                {
+                    Some(cap) => Some(StorageChange::Quote(cap)),
+                    None => {
+                        let (_, message, status) = StorageRejection::InvalidCap.details();
+                        return self.page_error(message, status);
+                    }
+                },
+                Some("activate") => params.get("quote_id").cloned().map(StorageChange::Activate),
+                _ => None,
             };
+            if change.is_none() {
+                return self.page_error("Review a storage estimate before confirming.", 400);
+            }
         }
-        let (suite, plans) =
-            suite::account_page(self.env, &issuer, self.request_id, &session.sub).await?;
+        let view = match suite::account_page(
+            self.env,
+            &issuer,
+            self.request_id,
+            &session.sub,
+            &csrf_token,
+            change,
+        )
+        .await?
+        {
+            AccountPage::Render(view) => view,
+            AccountPage::Activated => return self.redirect(PLAN),
+            AccountPage::Rejected(rejection) => {
+                let (_, message, status) = rejection.details();
+                return self.page_error(message, status);
+            }
+            AccountPage::NotFound => return self.page_error("Page not found.", 404),
+        };
         self.render_account_page(
             path,
-            json!({
-                "suite": suite,
-                "plans": plans,
-                "csrf_token": csrf_token
-            }),
+            view,
             "The suite page is temporarily unavailable.",
             "'self' https://billing.stripe.com",
         )

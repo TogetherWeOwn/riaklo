@@ -381,7 +381,7 @@ test("manage sessions, rotate or revoke app grants, and deliver closure events",
   assert.deepEqual(readRows(`SELECT sub FROM account_closures WHERE sub = '${fixture.sub}'`), []);
 });
 
-test("the suite shell isolates member plans and preserves exports after plan changes", { timeout: 240_000 }, async (t) => {
+test("the suite shell isolates and confirms member caps while preserving exports", { timeout: 240_000 }, async (t) => {
   const fixture = suiteFixture();
   const { issuer } = await startWorker(t, fixture.clients, fixture);
   const request = await createRequest.newContext({ ignoreHTTPSErrors: true });
