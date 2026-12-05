@@ -20,6 +20,8 @@ use super::{
 const MAX_ATTEMPTS: u64 = 100;
 const CLOCK_SKEW: u64 = 300;
 const WRITE_RETRIES: usize = 3;
+/// Stripe redelivers for 3 days. Receipts older than this are pruned.
+const RECEIPT_RETENTION: u64 = 14 * 86_400;
 
 pub(super) fn enabled(env: &Env) -> bool {
     env.var("BILLING_DUNNING_ENABLED")
@@ -154,17 +156,52 @@ impl Billing<'_> {
         Ok(rows)
     }
 
-    /// Whether a past-due subscription keeps its plan: only until its cycle lapses.
+    /// Whether a past-due subscription keeps its plan: only until its cycle lapses. A
+    /// subscription that is past due with no open cycle (the failure event is late or
+    /// was missed) opens one now, so full access always has a deadline.
     pub(super) async fn dunning_keeps_plan(&self, row: &EntitlementRow) -> Result<bool> {
         if !self.dunning_enabled() || row.active_plan.is_none() {
             return Ok(false);
         }
-        Ok(match self.cycle(&row.checkout.id).await? {
-            Some((cycle, _)) => {
-                cycle.phase(&DunningPolicy::default(), super::now()) != Some(Phase::Lapsed)
+        let policy = DunningPolicy::default();
+        for _ in 0..WRITE_RETRIES {
+            let previous = self.cycle(&row.checkout.id).await?;
+            let current = super::now();
+            if let Some((cycle, _)) = previous
+                .as_ref()
+                .filter(|(cycle, _)| cycle.state == CycleState::Open)
+            {
+                return Ok(cycle.phase(&policy, current) != Some(Phase::Lapsed));
             }
-            None => true,
-        })
+            let Transition::Apply(cycle) = Cycle::failed(
+                previous.as_ref().map(|(cycle, _)| cycle),
+                "unknown",
+                current,
+                1,
+            ) else {
+                return Ok(true);
+            };
+            let version = previous.as_ref().map_or(0, |(_, version)| *version);
+            let results = self
+                .db
+                .0
+                .batch(vec![self.upsert_statement(
+                    &row.checkout.id,
+                    &cycle,
+                    "reconciled",
+                    version,
+                )?])
+                .await?;
+            let changed = results
+                .last()
+                .ok_or_else(unavailable)?
+                .meta()?
+                .and_then(|meta| meta.changes);
+            if changed == Some(1) {
+                return Ok(true);
+            }
+        }
+        Err(unavailable())
     }
 
     /// The subscription is active again or has ended, whatever order Stripe's events
@@ -330,7 +367,13 @@ impl Billing<'_> {
                 }
             };
             let applied = matches!(transition, Transition::Apply(_));
-            let mut statements = Vec::with_capacity(2);
+            let mut statements = Vec::with_capacity(3);
+            statements.push(
+                self.db
+                    .0
+                    .prepare("DELETE FROM billing_dunning_events WHERE received_at < ?")
+                    .bind(&[number(super::now().saturating_sub(RECEIPT_RETENTION))])?,
+            );
             let version = previous.as_ref().map_or(0, |(_, version)| *version);
             if let Transition::Apply(cycle) = &transition {
                 statements.push(self.upsert_statement(
