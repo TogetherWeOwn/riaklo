@@ -35,8 +35,19 @@ function percentile(samples, field) {
   return sorted[Math.ceil(sorted.length * 0.75) - 1];
 }
 
+async function navigate(page, url) {
+  try {
+    return await page.goto(url, { waitUntil: 'commit' });
+  } catch (error) {
+    // Chromium can abort a navigation when the host network changes. Nothing
+    // was rendered in that visit, so retry the navigation once.
+    if (!String(error).includes('net::ERR_NETWORK_CHANGED')) throw error;
+    return page.goto(url, { waitUntil: 'commit' });
+  }
+}
+
 async function sample(page, scenario, revision) {
-  const response = await page.goto(scenario.url, { waitUntil: 'commit' });
+  const response = await navigate(page, scenario.url);
   assert.equal(response.status(), 200, scenario.name);
   if (revision) assert.equal(response.headers()['x-app-revision'], revision, scenario.name);
   await page.getByRole('heading', { level: 1, name: scenario.heading, exact: true }).waitFor();
