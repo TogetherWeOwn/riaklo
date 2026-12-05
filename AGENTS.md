@@ -28,6 +28,7 @@ The Riaklo shared core: Kofra S3 client, accounts and auth, billing (bundles, à
 - **Observability on every page:** Cloudflare RUM (Web Analytics) on every HTML page; Workers Logs + Traces on every production Worker; every error a user can see shows a request id.
 - **Decision models first:** any AI step in a workflow calls a decision model (Clef, Clairic, Jev / Cloudflare Workers AI) before a heavier LLM.
 - **Member data:** anything that stores or processes member data (accounts, files, billing, mail) gets the Privacy & Legal Officer's check before it goes live; the lead asks, through the queue row.
+- **Disposable cloud D1:** cap each database at 5,000 written rows total, including migrations, seeds, and index and trigger writes. Use local D1 for scale and timing runs.
 - **Storage:** member files live on Kofra S3 through the shared core's S3 client; no other object store for member data.
 - **Never commit secrets** (API keys, tokens, Stripe keys). They live in Worker secrets only.
 - **No README.md.**
