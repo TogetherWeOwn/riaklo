@@ -4,7 +4,7 @@ import { createHash, generateKeyPairSync, randomBytes } from "node:crypto";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { once } from "node:events";
 import { test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
@@ -41,12 +41,19 @@ async function startWorker(t, clients, fixture) {
   };
   t.after(() => rm(directory, { recursive: true, force: true }));
   let workerConfig = config;
-  const shellConfig = resolve("../../wrangler.toml");
+  let shellConfig;
   if (fixture) {
     workerConfig = join(directory, "wrangler.toml");
+    const shellSource = resolve("../../wrangler.toml");
+    shellConfig = join(directory, "web-shell.toml");
     const source = await readFile(config, "utf8");
-    const shell = await readFile(shellConfig, "utf8");
+    const shell = await readFile(shellSource, "utf8");
     const shellName = shell.match(/^name = "([^"]+)"$/m)[1];
+    // Wrangler uses the upstream scheme of whichever Worker finishes bundling
+    // last. Both fixtures must preserve the issuer's HTTPS origin.
+    await writeFile(shellConfig, shell.replace(/^(main|directory) = "([^"]+)"$/gm,
+      (_, field, path) => `${field} = ${JSON.stringify(resolve(dirname(shellSource), path))}`)
+      + '\n[dev]\nupstream_protocol = "https"\n');
     await writeFile(workerConfig, source
       .replace(/^main = .*$/m, `main = ${JSON.stringify(resolve("build/index.js"))}`)
       .replace(/^command = .*$/m, `$&\ncwd = ${JSON.stringify(resolve("."))}`)
@@ -90,8 +97,8 @@ entrypoint = "SessionPage"
   }
   const processGroup = spawn(wrangler, [
     "dev", "--local", "--config", workerConfig,
-    ...(fixture ? ["--config", shellConfig] : []),
-    "--local-protocol", "https",
+    ...(shellConfig ? ["--config", shellConfig] : []),
+    "--local-protocol", "https", "--upstream-protocol", "https",
     "--ip", "127.0.0.1", "--port", String(port), "--persist-to", directory,
     "--var", `AUTH_ISSUER:${issuer}`, "--var", `OIDC_CLIENTS:${JSON.stringify(clients)}`,
     ...(fixture ? ["--var", "ACCOUNT_CLOSURE_REQUESTS_ENABLED:true", "--test-scheduled"] : []),

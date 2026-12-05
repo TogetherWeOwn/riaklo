@@ -2,7 +2,6 @@ import { marked } from 'marked';
 
 const placeholders = /\{[^{}\n]*\}|%7b[^%\n]*%7d|\[\[|\]\]/gi;
 const email = /^[^@\s]+@[^@\s.]+(?:\.[^@\s.]+)+$/;
-const days = /^(0|[1-9]\d*)$/;
 
 export function isLegalPreview(url: URL, binding: string | undefined) {
   if (binding === 'false') return false;
@@ -26,9 +25,6 @@ const fields = {
   },
   EMAIL_PROVIDER: Boolean,
   EMAIL_PROVIDER_LOCATION: Boolean,
-  SERVICE_LOG_DAYS: (value: string) => days.test(value),
-  BACKUP_PURGE_DAYS: (value: string) => days.test(value),
-  KEY_ERASURE_DAYS: (value: string) => days.test(value),
   DMCA_AGENT: Boolean
 };
 
