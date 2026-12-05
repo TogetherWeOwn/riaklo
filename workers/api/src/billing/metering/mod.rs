@@ -5,7 +5,7 @@ use p256::elliptic_curve::subtle::ConstantTimeEq;
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use serde_json::json;
 use suite_core::billing::{
-    AccountId, BillingPeriod, Catalog, Entitlements, StorageEvent, StorageMeter,
+    Access, AccountId, BillingPeriod, Catalog, Entitlements, StorageEvent, StorageMeter,
 };
 use worker::{wasm_bindgen::JsValue, Method, Request, Response, Result};
 
@@ -114,6 +114,7 @@ pub(super) struct Quote {
 pub(crate) enum Rejection {
     StaleQuote,
     PaidPlanRequired,
+    PaymentOverdue,
     AlreadyAccepted,
     InvalidCap,
     UsageUnavailable,
@@ -130,6 +131,11 @@ impl Rejection {
             Self::PaidPlanRequired => (
                 "paid_plan_required",
                 "Choose a paid plan before adding metered storage.",
+                409,
+            ),
+            Self::PaymentOverdue => (
+                "payment_overdue",
+                "Update your payment method before changing metered storage.",
                 409,
             ),
             Self::AlreadyAccepted => (
@@ -253,6 +259,9 @@ impl Billing<'_> {
         rows: &[EntitlementRow],
         view: &View<'_>,
     ) -> Result<std::result::Result<Changed, Rejection>> {
+        if restricted(view) {
+            return Ok(Err(Rejection::PaymentOverdue));
+        }
         let ledger = Ledger(&self.db.0);
         let current = now();
         let period = current_month(current)?;
@@ -383,7 +392,13 @@ impl Billing<'_> {
         } else {
             (ledger.retained_bytes(sub, period).await?, None)
         };
-        let limit = terms.storage_limit_bytes();
+        // Read-only and suspended accounts cannot grow: the limit apps check is the
+        // bytes already retained.
+        let limit = if restricted(view) {
+            terms.storage_limit_bytes().min(retained_bytes.unwrap_or(0))
+        } else {
+            terms.storage_limit_bytes()
+        };
         Ok(Status {
             period_start: period.start(),
             period_end: period.end(),
@@ -400,17 +415,23 @@ impl Billing<'_> {
             cap_notice_percent: retained_bytes
                 .zip(cap)
                 .and_then(|(retained, _)| cap_notice(retained, included, limit)),
-            uploads_paused: if limit == 0 {
+            uploads_paused: if limit == 0 || restricted(view) {
                 Some(true)
             } else {
                 retained_bytes.map(|retained| retained >= limit)
             },
             can_quote: accepted.is_none()
+                && !restricted(view)
                 && !view.apps.is_empty()
                 && !view.active_plans.is_empty()
                 && retained_bytes.is_some(),
         })
     }
+}
+
+/// A failed renewal has taken write access away. Exports stay available.
+fn restricted(view: &View<'_>) -> bool {
+    matches!(view.access, Some(Access::ReadOnly | Access::Suspended))
 }
 
 fn monthly_spend_cap(extra_gb: u64, rate_microusd: u64) -> Result<u64> {

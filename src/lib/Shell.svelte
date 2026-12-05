@@ -16,6 +16,18 @@
       apps: EntitledApp[];
       included_storage_bytes: number;
       export_apps: EntitledApp[];
+      access?: 'full' | 'read_only' | 'suspended';
+      dunning?: {
+        code: 'payment_failed_retrying' | 'payment_failed_read_only' | 'payment_failed_lapsed';
+        phase: 'retrying' | 'read_only' | 'lapsed';
+        access: 'full' | 'read_only' | 'suspended';
+        exports_kept: boolean;
+        first_failed_at: number;
+        next_retry_at: number | null;
+        read_only_at: number;
+        lapses_at: number;
+        request_id: string;
+      };
     };
     launcher: SuiteLink[];
     exports: SuiteLink[];

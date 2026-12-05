@@ -1,9 +1,13 @@
 //! Catalog, shared storage entitlements, and test-mode usage billing.
 
 mod catalog;
+mod dunning;
 mod meter;
 
 pub use catalog::{App, Bundle, Catalog, Entitlements, Offer, StandaloneOffers, Subscriptions};
+pub use dunning::{
+    Access, Cycle, CycleState, DunningPolicy, Notice, Phase, Transition, UNKNOWN as UNKNOWN_INVOICE,
+};
 pub use meter::{BillingPeriod, StorageEvent, StorageMeter, StorageTerms, StorageUsage};
 
 use sha2::{Digest, Sha256};

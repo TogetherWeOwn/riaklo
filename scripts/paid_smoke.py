@@ -178,9 +178,11 @@ class Stripe:
         check(result.get("livemode") is not True, "Stripe returned a live object", request_id)
         return result, request_id
 
-    def webhook(self, issuer):
+    def webhook(self, issuer, *, dunning=False):
         events = ("checkout.session.completed", "customer.subscription.created", "customer.subscription.updated",
                   "customer.subscription.deleted", "customer.subscription.paused", "customer.subscription.resumed")
+        if dunning:
+            events += ("invoice.payment_failed", "invoice.paid")
         fields = [("url", f"{issuer}/billing/webhook"), ("api_version", STRIPE_VERSION),
                   ("description", f"Paid smoke {urlsplit(issuer).hostname.split('.')[0]}")]
         fields.extend(("enabled_events[]", event) for event in events)
@@ -265,7 +267,7 @@ def b64digest(secret):
 
 
 class Core:
-    def __init__(self, site, stripe, sha, *, launched_apps=None, metering=False, suite=False):
+    def __init__(self, site, stripe, sha, *, launched_apps=None, metering=False, suite=False, dunning=False):
         self.origin = site.origin("core")
         self.email = f"smoke-{secrets.token_hex(8)}@example.test"
         self.tokens = [secrets.token_urlsafe(32), secrets.token_urlsafe(32)]
@@ -289,9 +291,11 @@ class Core:
             const { privateKey } = generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
             process.stdout.write(privateKey.export({ format: 'jwk' }).d);
         """], text=True)
-        self.webhook_secret = stripe.webhook(self.origin)
+        self.webhook_secret = stripe.webhook(self.origin, dunning=dunning)
         bindings = {"OIDC_SIGNING_KEY": signing_key, "STRIPE_TEST_SECRET_KEY": stripe.key,
                     "STRIPE_WEBHOOK_SECRET": self.webhook_secret}
+        if dunning:
+            config["vars"]["BILLING_DUNNING_ENABLED"] = "true"
         if metering:
             self.writer = secrets.token_urlsafe(32)
             config["vars"]["BILLING_METERING_TEST_ENABLED"] = "true"

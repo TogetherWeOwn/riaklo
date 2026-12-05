@@ -18,6 +18,7 @@
   const storage = $derived(data.suite.storage);
   const plans = $derived(data.suite.entitlements.active_plans);
   const quote = $derived(data.storage_quote);
+  const dunning = $derived(data.suite.entitlements.dunning);
 </script>
 
 <svelte:head>
@@ -25,6 +26,28 @@
 </svelte:head>
 
 <h1>Your plan</h1>
+{#if dunning}
+  <section aria-labelledby="payment-notice-heading">
+    <h2 id="payment-notice-heading">Your last payment did not go through</h2>
+    {#if dunning.phase === 'retrying'}
+      <p>
+        We will try your payment method again{dunning.next_retry_at
+          ? ` on ${monthEnd.format(dunning.next_retry_at * 1_000)}`
+          : ''}. Update your payment method before {monthEnd.format(dunning.read_only_at * 1_000)}
+        to keep full access.
+      </p>
+    {:else if dunning.phase === 'read_only'}
+      <p>
+        Your files are read-only. You can still open, download and export them.
+        Update your payment method to restore uploads and edits before
+        {monthEnd.format(dunning.lapses_at * 1_000)}.
+      </p>
+    {:else}
+      <p>Paid access has ended. You can still export your files.</p>
+    {/if}
+    <p>Support reference: <code>{dunning.request_id}</code></p>
+  </section>
+{/if}
 <dl>
   <div>
     <dt>Current plan</dt>
