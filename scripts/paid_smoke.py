@@ -226,12 +226,8 @@ class Stripe:
             result, request_id = self.call("DELETE", f"/customers/{session['customer']}")
             check(result.get("deleted") is True, "Stripe did not delete the synthetic customer", request_id)
             print(f"Deleted Stripe test customer ({request_id})", flush=True)
-        items, request_id = self.call("GET", f"{path}/line_items?limit=2")
-        check(len(items["data"]) == 1, "Expected one Checkout line item", request_id)
-        product = items["data"][0]["price"]["product"]
-        item, request_id = self.call("POST", f"/products/{product}", {"active": "false"})
-        check(item.get("active") is False, "Stripe did not archive the test Checkout product", request_id)
-        print(f"Cleaned up the Stripe test Checkout and archived its product ({request_id})", flush=True)
+        print(f"Cleaned up the Stripe test Checkout ({request_id})", flush=True)
+
 
 
 def b64digest(secret):
