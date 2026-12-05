@@ -46,5 +46,11 @@
 
   button {
     font: inherit;
+    min-block-size: 2.75rem;
+  }
+
+  label {
+    display: inline-block;
+    padding-block: 0.375rem;
   }
 </style>

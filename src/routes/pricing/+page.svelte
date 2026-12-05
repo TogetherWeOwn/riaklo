@@ -114,6 +114,7 @@
 <style>
   .pricing {
     display: grid;
+    grid-template-columns: minmax(0, 1fr);
     gap: clamp(2.25rem, 6vw, 4.5rem);
     padding-block: clamp(1rem, 5vw, 4rem);
   }
@@ -216,6 +217,7 @@
   table {
     border-collapse: collapse;
     inline-size: 100%;
+    min-inline-size: 24rem;
     text-align: start;
   }
 
@@ -273,8 +275,4 @@
     cursor: pointer;
   }
 
-  :is(a, summary, .table-scroll):focus-visible {
-    outline: 2px solid var(--suite-color-accent);
-    outline-offset: 2px;
-  }
 </style>

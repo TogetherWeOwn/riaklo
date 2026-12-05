@@ -263,6 +263,7 @@ impl Auth<'_> {
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="request-id" content="{request_id}">
 <title>{title} · {name}</title>
+<link rel="stylesheet" href="/account.css">
 <script nonce="{nonce}" defer src="/account.js"></script>
 <script nonce="{nonce}" defer src="https://static.cloudflareinsights.com/beacon.min.js"
   data-cf-beacon='{{"token":"{rum}","spa":false}}'></script>
@@ -291,7 +292,7 @@ impl Auth<'_> {
             .collect::<Vec<_>>()
             .join(" ");
         response.headers().set("Content-Security-Policy", &format!(
-            "default-src 'none'; script-src 'nonce-{nonce}' 'strict-dynamic' 'self' https://static.cloudflareinsights.com; connect-src 'self' https://cloudflareinsights.com; base-uri 'none'; object-src 'none'; frame-ancestors 'none'; form-action 'self' {callbacks}"))?;
+            "default-src 'none'; style-src 'self'; script-src 'nonce-{nonce}' 'strict-dynamic' 'self' https://static.cloudflareinsights.com; connect-src 'self' https://cloudflareinsights.com; base-uri 'none'; object-src 'none'; frame-ancestors 'none'; form-action 'self' {callbacks}"))?;
         Ok(response)
     }
 }

@@ -106,6 +106,10 @@
   button {
     min-block-size: 3rem;
     padding-inline: var(--suite-space-2);
+    border: 1px solid var(--suite-color-control-border);
+    border-radius: 0.375rem;
+    background: var(--suite-color-surface);
+    color: var(--suite-color-text);
     font: inherit;
     cursor: pointer;
   }

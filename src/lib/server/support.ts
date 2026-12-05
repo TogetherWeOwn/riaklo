@@ -47,16 +47,29 @@ export function parseReport(form: URLSearchParams) {
   const keys = ['replyAddress', 'requestId', 'incidentTime', 'description'];
   if (form.size !== keys.length || keys.some((key) => form.getAll(key).length !== 1)) return null;
 
-  const replyAddress = form.get('replyAddress')!.trim();
-  const requestId = form.get('requestId')!.trim().toLowerCase();
-  const time = form.get('incidentTime')!.trim();
-  const description = form.get('description')!.replaceAll('\r\n', '\n').trim();
-  if (!isEmail(replyAddress) || !requestIdPattern.test(requestId)) return null;
-  if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(time)) return null;
+  const values = {
+    replyAddress: form.get('replyAddress')!,
+    requestId: form.get('requestId')!,
+    incidentTime: form.get('incidentTime')!,
+    description: form.get('description')!.replaceAll('\r\n', '\n')
+  };
+  const replyAddress = values.replyAddress.trim();
+  const requestId = values.requestId.trim().toLowerCase();
+  const time = values.incidentTime.trim();
+  const description = values.description.trim();
   const date = new Date(`${time}:00Z`);
-  if (!Number.isFinite(date.valueOf()) || date.toISOString().slice(0, 16) !== time) return null;
-  if (!description || description.length > 500 || /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(description)) return null;
-  return { replyAddress, requestId, incidentTime: date.toISOString(), description };
+  const validTime = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(time)
+    && Number.isFinite(date.valueOf()) && date.toISOString().slice(0, 16) === time;
+  const errors = {
+    replyAddress: isEmail(replyAddress) ? undefined : 'Enter a valid reply email address.',
+    requestId: requestIdPattern.test(requestId) ? undefined : 'Enter the request ID shown with the error.',
+    incidentTime: validTime ? undefined : 'Enter a valid date and time in UTC.',
+    description: description && description.length <= 500 && !/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(description)
+      ? undefined
+      : 'Enter a description using 1 to 500 characters of plain text.'
+  };
+  if (Object.values(errors).some(Boolean)) return { values, errors };
+  return { values, report: { replyAddress, requestId, incidentTime: date.toISOString(), description } };
 }
 
 let accessKeys: { issuer: string; jwks: ReturnType<typeof createRemoteJWKSet> } | undefined;

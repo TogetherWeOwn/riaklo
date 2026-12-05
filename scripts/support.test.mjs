@@ -211,7 +211,12 @@ test('only the four report fields reach staff, and case operations are audited a
   assert.equal((await postReport({ ...report, description: multiline.replace('\n', '\r\n') })).status, 303);
   const open = await db.prepare('SELECT id FROM support_cases').first('id');
   assert.equal(await db.prepare('SELECT description FROM support_cases WHERE id = ?').bind(open).first('description'), multiline);
-  assert.equal((await postReport(report)).status, 429);
+  const limited = await postReport(report);
+  assert.equal(limited.status, 429);
+  assert.match(limited.headers.get('cache-control'), /\bno-store\b/);
+  const retryForm = (await limited.text()).match(/<form\b[\s\S]*?<\/form>/)?.[0];
+  assert.ok(retryForm, 'Rate-limited submissions return the form');
+  for (const value of Object.values(report)) assert.ok(retryForm.includes(value), 'Preserve reports for retry');
   assert.deepEqual(await (await staff({ operation: 'delete', id: open }, jwt)).json(), { changed: true });
   assert.equal(await db.prepare('SELECT count(*) AS total FROM support_cases').first('total'), 0);
   assert.equal(await db.prepare("SELECT result_count FROM support_access_log WHERE operation = 'delete'").first('result_count'), 1);
