@@ -119,8 +119,16 @@ export class SessionPage extends WorkerEntrypoint {
   }
 }
 
+export class RequestLog extends WorkerEntrypoint {
+  write(requestId, status) {
+    if (!/^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/.test(requestId)) return;
+    if (!Number.isInteger(status) || status < 400 || status > 599) return;
+    console.warn('Web request returned an error', { requestId, status });
+  }
+}
+
 export default {
-  async fetch(request, env) {
+  async fetch(request, env, ctx) {
     const requestId = crypto.randomUUID();
     const cleanup = cleanSupportUrl(request, requestId);
     if (cleanup) {
@@ -150,7 +158,10 @@ export default {
     }
     if (failed) {
       result.headers.set('cache-control', 'no-store');
-      console.warn('Web request returned an error', { requestId, status: result.status });
+      // The loopback invocation has no inbound request URL in its metadata.
+      if (ctx.exports?.RequestLog) {
+        ctx.waitUntil(ctx.exports.RequestLog.write(requestId, result.status).catch(() => {}));
+      }
     }
 
     return decorateHtml(result, env.CF_WEB_ANALYTICS_TOKEN, requestId);
