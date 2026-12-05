@@ -42,7 +42,10 @@ struct ManagePlan<'a> {
 }
 
 pub(crate) fn issuer(env: &Env) -> Result<Option<Url>> {
-    if !enabled(env, "SUITE_NAV_ENABLED") || !enabled(env, "BILLING_TEST_ENABLED") {
+    if !super::paid_billing_enabled(env)
+        || !enabled(env, "SUITE_NAV_ENABLED")
+        || !enabled(env, "BILLING_TEST_ENABLED")
+    {
         return Ok(None);
     }
     Ok(auth::account_issuer(env)?.filter(|issuer| {

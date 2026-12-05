@@ -18,7 +18,7 @@ const registry = (client) => JSON.stringify([
   { id: "legacy", name: "Legacy", redirect_uris: [`${client}/callback`] },
 ]);
 
-async function local(t, enabled = true) {
+async function local(t, enabled = true, paidBilling = true) {
   const { privateKey } = generateKeyPairSync("ec", { namedCurve: "prime256v1" });
   const testKey = token();
   const updaterKey = token();
@@ -35,6 +35,8 @@ async function local(t, enabled = true) {
         OIDC_SIGNING_KEY: privateKey.export({ format: "jwk" }).d,
         MAIL_OIDC_ENABLED: String(enabled), ACCOUNT_EMAIL_UPDATER_KEY: updaterKey,
         BILLING_TEST_ENABLED: "true", STRIPE_TEST_SECRET_KEY: `sk_test_${randomBytes(24).toString("hex")}`,
+        ...(paidBilling ? { PAID_BILLING_ENABLED: "true" }
+          : { BILLING_METERING_TEST_ENABLED: "true", SUITE_NAV_ENABLED: "true" }),
       },
       d1_databases: [{ binding: "ACCOUNTS_DB", database_name: "account", database_id: crypto.randomUUID() }],
       services: [{ binding: "MAIL_LOGOUT", service: "mail-fixture" }],
@@ -63,6 +65,28 @@ async function local(t, enabled = true) {
     retry: () => account.scheduled({ cron: "* * * * *", scheduledTime: new Date() }),
   };
 }
+
+test("paid routes stay closed when the paid billing binding is absent", {
+  timeout: 90_000, skip: Boolean(process.env.MAIL_TEST_ISSUER),
+}, async (t) => {
+  const { issuer, issuerFetch } = await local(t, true, false);
+  for (const [method, path] of [
+    ["POST", "/billing/checkout"],
+    ["POST", "/billing/webhook"],
+    ["GET", "/billing/v1/offers"],
+    ["GET", "/billing/v1/suite"],
+    ["GET", "/billing/v1/storage"],
+    ["POST", "/billing/v1/storage/quote"],
+    ["POST", "/billing/v1/storage/activate"],
+    ["POST", "/billing/v1/storage/snapshots"],
+  ]) {
+    const response = await issuerFetch(issuer + path, { method });
+    assert.equal(response.status, 404, path);
+    const requestId = response.headers.get("x-request-id");
+    assert.match(requestId, /^[a-f0-9]{32}$/);
+    assert.deepEqual(await response.json(), { error: "not_found", request_id: requestId });
+  }
+});
 
 function hosted() {
   const { MAIL_TEST_ISSUER: issuer, MAIL_TEST_CLIENT: client, MAIL_TEST_KEY: testKey,

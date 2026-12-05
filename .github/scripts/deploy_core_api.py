@@ -13,6 +13,7 @@ import urllib.error
 import urllib.request
 import uuid
 
+from release_preflight import check_production_flags
 from test_site_sweep import CF, http
 
 
@@ -144,6 +145,8 @@ def main():
     args = parser.parse_args()
     target = args.target
     sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
+    if target == "production":
+        check_production_flags(ROOT, sha, os.environ.get("RELEASE_RECORD", ""), os.environ)
     config = config_for(target, sha)
     if not (API / config["main"]).is_file():
         raise RuntimeError("The built API Worker is missing")

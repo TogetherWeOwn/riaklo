@@ -13,102 +13,116 @@
 <div class="pricing">
   <section class="intro" aria-labelledby="pricing-title">
     <h1 id="pricing-title">Plans &amp; pricing</h1>
-    <p>Choose the suite or pay for the apps you use. Each account has one shared storage allowance.</p>
-    <p class="preview">Pricing preview · All prices are placeholders in USD.</p>
-    <a class="signup" href={data.signupUrl}>Sign up for {data.appName}</a>
+    {#if pricing}
+      <p>Choose the suite or pay for the apps you use. Each account has one shared storage allowance.</p>
+      <p class="preview">Pricing preview · All prices are placeholders in USD.</p>
+    {/if}
+    {#if data.signupUrl}
+      <a class="signup" href={data.signupUrl}>Sign up for {data.appName}</a>
+    {:else}
+      <p>Account sign-up opens when the beta launches.</p>
+    {/if}
   </section>
 
-  <div class="featured">
-    <section class="plan bundle">
-      <h2>Suite bundle</h2>
-      <p class="price"><strong>{pricing.bundle.price}</strong> / month</p>
-      <p class="allowance">{pricing.bundle.storage} shared storage</p>
-      {#if pricing.bundle.launchedApps.length}
-        <p>Included at launch: {pricing.bundle.launchedApps.join(', ')}</p>
-      {/if}
-      {#if pricing.bundle.upcomingApps.length}
-        <p>Coming later: {pricing.bundle.upcomingApps.join(', ')}</p>
-      {/if}
-    </section>
-    <section class="plan">
-      <h2>Drive standalone</h2>
-      <p class="price"><strong>{pricing.drive.price}</strong> / month</p>
-      <p class="allowance">{pricing.drive.storage} included storage</p>
-      <p>{pricing.drive.launched ? 'Drive only.' : 'Drive is coming later.'}</p>
-    </section>
-  </div>
+  {#if pricing}
+    <div class="featured">
+      <section class="plan bundle">
+        <h2>Suite bundle</h2>
+        <p class="price"><strong>{pricing.bundle.price}</strong> / month</p>
+        <p class="allowance">{pricing.bundle.storage} shared storage</p>
+        {#if pricing.bundle.launchedApps.length}
+          <p>Included at launch: {pricing.bundle.launchedApps.join(', ')}</p>
+        {/if}
+        {#if pricing.bundle.upcomingApps.length}
+          <p>Coming later: {pricing.bundle.upcomingApps.join(', ')}</p>
+        {/if}
+      </section>
+      <section class="plan">
+        <h2>Drive standalone</h2>
+        <p class="price"><strong>{pricing.drive.price}</strong> / month</p>
+        <p class="allowance">{pricing.drive.storage} included storage</p>
+        <p>{pricing.drive.launched ? 'Drive only.' : 'Drive is coming later.'}</p>
+      </section>
+    </div>
 
-  <section aria-labelledby="compare-plans">
-    <h2 id="compare-plans">Compare plans</h2>
-    <p>Pick an individual app à la carte or get the suite bundle.</p>
-    <!-- svelte-ignore a11y_no_noninteractive_tabindex (the table can overflow on narrow screens) -->
-    <div class="table-scroll" role="region" aria-labelledby="compare-plans" tabindex="0">
-      <table>
-        <caption>Monthly plan prices are placeholders in USD.</caption>
-        <thead>
-          <tr>
-            <th scope="col">Plan</th>
-            <th scope="col">Monthly price</th>
-            <th scope="col">Storage</th>
-            <th scope="col">App access</th>
-          </tr>
-        </thead>
-        <tbody>
-          <tr>
-            <th scope="row">Suite bundle</th>
-            <td>{pricing.bundle.price}</td>
-            <td>{pricing.bundle.storage}</td>
-            <td>
-              {#if pricing.bundle.launchedApps.length}
-                <span>{pricing.bundle.launchedApps.join(', ')}</span>
-              {/if}
-              {#if pricing.bundle.upcomingApps.length}
-                <span class="muted">Later: {pricing.bundle.upcomingApps.join(', ')}</span>
-              {/if}
-              {#if !pricing.bundle.launchedApps.length && !pricing.bundle.upcomingApps.length}
-                <span>Unavailable</span>
-              {/if}
-            </td>
-          </tr>
-          {#each [pricing.drive, ...pricing.otherApps] as plan (plan.name)}
+    <section aria-labelledby="compare-plans">
+      <h2 id="compare-plans">Compare plans</h2>
+      <p>Pick an individual app à la carte or get the suite bundle.</p>
+      <!-- svelte-ignore a11y_no_noninteractive_tabindex (the table can overflow on narrow screens) -->
+      <div class="table-scroll" role="region" aria-labelledby="compare-plans" tabindex="0">
+        <table>
+          <caption>Monthly plan prices are placeholders in USD.</caption>
+          <thead>
             <tr>
-              <th scope="row">{plan.name} standalone</th>
-              <td>{plan.price}</td>
-              <td>{plan.storage}</td>
-              <td>{plan.launched ? plan.name : 'Coming later'}</td>
+              <th scope="col">Plan</th>
+              <th scope="col">Monthly price</th>
+              <th scope="col">Storage</th>
+              <th scope="col">App access</th>
             </tr>
-          {/each}
-        </tbody>
-      </table>
-    </div>
-  </section>
+          </thead>
+          <tbody>
+            <tr>
+              <th scope="row">Suite bundle</th>
+              <td>{pricing.bundle.price}</td>
+              <td>{pricing.bundle.storage}</td>
+              <td>
+                {#if pricing.bundle.launchedApps.length}
+                  <span>{pricing.bundle.launchedApps.join(', ')}</span>
+                {/if}
+                {#if pricing.bundle.upcomingApps.length}
+                  <span class="muted">Later: {pricing.bundle.upcomingApps.join(', ')}</span>
+                {/if}
+                {#if !pricing.bundle.launchedApps.length && !pricing.bundle.upcomingApps.length}
+                  <span>Unavailable</span>
+                {/if}
+              </td>
+            </tr>
+            {#each [pricing.drive, ...pricing.otherApps] as plan (plan.name)}
+              <tr>
+                <th scope="row">{plan.name} standalone</th>
+                <td>{plan.price}</td>
+                <td>{plan.storage}</td>
+                <td>{plan.launched ? plan.name : 'Coming later'}</td>
+              </tr>
+            {/each}
+          </tbody>
+        </table>
+      </div>
+    </section>
 
-  <section class="storage" aria-labelledby="extra-storage">
-    <div>
-      <h2 id="extra-storage">Pay-as-you-go storage</h2>
-      <p>Opt in and set a cap on extra storage. We bill monthly for how much storage you use above your shared allowance and how long you use it.</p>
-    </div>
-    <div>
-      <p class="price"><strong>{pricing.storageRate}</strong> / GB-month</p>
-      <p class="muted">Placeholder rate · USD</p>
-    </div>
-  </section>
+    <section class="storage" aria-labelledby="extra-storage">
+      <div>
+        <h2 id="extra-storage">Pay-as-you-go storage</h2>
+        <p>Opt in and set a cap on extra storage. We bill monthly for how much storage you use above your shared allowance and how long you use it.</p>
+      </div>
+      <div>
+        <p class="price"><strong>{pricing.storageRate}</strong> / GB-month</p>
+        <p class="muted">Placeholder rate · USD</p>
+      </div>
+    </section>
 
-  <section class="faq" aria-labelledby="faq-title">
-    <h2 id="faq-title">Frequently asked questions</h2>
-    <details>
-      <summary>How does shared storage work?</summary>
-      <p>All enabled apps use the same storage pool. A standalone plan adds storage if the bundle doesn't already cover that app. Your included allowance is applied once to your account's total usage.</p>
-    </details>
-    <details>
-      <summary>What happens when I reach my storage limit?</summary>
-      <p>Without opting in, new uploads stop at your included allowance. If you opt in to extra storage, new uploads stop when you reach the cap you set above that allowance.</p>
-    </details>
-    <details>
-      <summary>Can I export my files after I cancel?</summary>
-      <p>Yes. Cancelling or downgrading a plan preserves export access for the apps you previously had, even when paid features end.</p>
-    </details>
-  </section>
+    <section class="faq" aria-labelledby="faq-title">
+      <h2 id="faq-title">Frequently asked questions</h2>
+      <details>
+        <summary>How does shared storage work?</summary>
+        <p>All enabled apps use the same storage pool. A standalone plan adds storage if the bundle doesn't already cover that app. Your included allowance is applied once to your account's total usage.</p>
+      </details>
+      <details>
+        <summary>What happens when I reach my storage limit?</summary>
+        <p>Without opting in, new uploads stop at your included allowance. If you opt in to extra storage, new uploads stop when you reach the cap you set above that allowance.</p>
+      </details>
+      <details>
+        <summary>Can I export my files after I cancel?</summary>
+        <p>Yes. Cancelling or downgrading a plan preserves export access for the apps you previously had, even when paid features end.</p>
+      </details>
+    </section>
+  {:else}
+    <section class="plan" aria-labelledby="free-beta">
+      <h2 id="free-beta">Free beta</h2>
+      <p class="price"><strong>$0</strong> / month</p>
+      <p>Available apps share your account’s included storage.</p>
+    </section>
+  {/if}
 </div>
 
 <style>

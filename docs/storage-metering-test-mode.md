@@ -11,7 +11,7 @@ Apps call the shared core HTTP API with a CORE-AUTH access token. `GET /billing/
 
 ## Publish retained usage
 
-Enable `BILLING_TEST_ENABLED` and `BILLING_METERING_TEST_ENABLED` only on the isolated workers.dev site. Set `BILLING_METERING_WRITER_SECRET` to a separate random 32-byte value encoded as unpadded base64url. The trusted producer uses it as the bearer credential for `POST /billing/v1/storage/snapshots`. Member tokens authorize quotes and activation. Keep the writer credential in the producer and the core Worker’s secret stores.
+For synthetic metering, set `PAID_BILLING_ENABLED`, `BILLING_TEST_ENABLED`, and `BILLING_METERING_TEST_ENABLED` to `true` on the isolated workers.dev site. Set `BILLING_METERING_WRITER_SECRET` to a separate random 32-byte value encoded as unpadded base64url. The trusted producer uses it as the bearer credential for `POST /billing/v1/storage/snapshots`. Member tokens authorize quotes and activation. Keep the writer credential in the producer and the core Worker’s secret stores.
 
 The producer sends `subject`, a stable `id`, `at` in UTC Unix seconds, `sequence`, and `total_bytes` across all enabled apps. For each member and UTC month, send sequence zero at the month boundary with the authoritative opening balance. Assign consecutive sequence numbers to snapshots, ordering timestamps and same-second updates by the authoritative mutation order. The test lane accepts up to 4,096 snapshots per account per month, exact retries, and out-of-order delivery. Quotes wait for a contiguous sequence from the opening balance. Retained bytes include all retained member data across the enabled apps. The same pool and allowance apply once per member.
 

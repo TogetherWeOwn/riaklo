@@ -25,6 +25,7 @@ command = "worker-build --release . --locked"
 APP_NAME = "Account"
 AUTH_ENABLED = "true"
 BILLING_TEST_ENABLED = "true"
+PAID_BILLING_ENABLED = "true"
 # Supply the test site's actual issuer, registered beacon, and test catalog.
 AUTH_ISSUER = "https://localhost"
 AUTH_EMAIL_FROM = "fixture@example.test"

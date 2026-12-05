@@ -52,7 +52,9 @@ function offer(value: unknown) {
   };
 }
 
-export function pricingCatalog(json: string) {
+export function pricingCatalog(json?: string, paidBilling?: string) {
+  if (paidBilling !== 'true') return null;
+  if (!json) throw new Error('Missing billing catalog');
   const catalog = record(JSON.parse(json));
   const launched = appList(catalog.launched_apps);
   const bundle = record(catalog.bundle);

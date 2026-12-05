@@ -25,7 +25,11 @@ The `/signup` preview uses synthetic configuration. The issuer records the Terms
 
 ## Pricing
 
-`/pricing` is disabled unless `PRICING_PAGE_ENABLED=true`. The preview renders on the server from the same `BILLING_CATALOG` JSON used by the billing API. Set the CI dispatch input `test_pricing` on a test-site lane to verify it with `crates/core/tests/fixtures/billing-test-mode.json`. The page labels all amounts as placeholders and points the sign-up link at the configured account issuer. The issuer must launch before the link can accept public sign-ups. The page has no checkout and uses the shell's RUM beacon and request IDs.
+`/pricing` requires `PRICING_PAGE_ENABLED=true` and shows the free beta by default. The server loads paid offers and storage rates from `BILLING_CATALOG` only with `PAID_BILLING_ENABLED=true`. The paid preview labels its amounts as placeholders. The free page shows when sign-up opens until `ACCOUNT_SIGNUP_URL` is set. Add that URL to the production web profile after verifying that the account issuer accepts public sign-ups.
+
+On a test-site lane, use `test_free_pricing` to verify that the free page omits paid offers even with the synthetic catalog configured. Use `test_pricing` to verify the paid preview with the same fixture.
+
+Both core production release workflows check the production Wrangler profiles. To enable either switch, record the Privacy & Legal Officer's approval in the release record and set the matching GitHub production environment variable, `PAID_BILLING_RELEASE_APPROVAL` or `REVISION_COMPACTION_RELEASE_APPROVAL`, to the full release commit SHA, one space and the release record link. A different commit, link or switch requires its own approval. Docs and Sheets currently require revision compaction to stay off in their own release profiles. Live billing requires a separate Privacy & Legal Officer check before member use.
 
 ## Isolated test sites
 

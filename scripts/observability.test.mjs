@@ -97,6 +97,7 @@ test('every shell route and error renderer serves RUM and stays within its bundl
       APP_NAME: 'Shell fixture',
       GIT_SHA: revision,
       PRICING_PAGE_ENABLED: 'true',
+      PAID_BILLING_ENABLED: 'true',
       BILLING_CATALOG: catalog,
       ACCOUNT_SIGNUP_URL: 'https://accounts.example.test/signin',
       CF_WEB_ANALYTICS_TOKEN: token
@@ -104,6 +105,7 @@ test('every shell route and error renderer serves RUM and stays within its bundl
   };
   const runtime = new Miniflare(convertV4MiniflareOptions({ workers: [
     { ...app, name: 'shell' },
+    { ...app, name: 'free-pricing', bindings: { ...app.bindings, PAID_BILLING_ENABLED: 'false', ACCOUNT_SIGNUP_URL: '' } },
     { ...app, name: 'unavailable-pricing', bindings: { ...app.bindings, BILLING_CATALOG: '{' } },
     {
       name: 'account-fixture',
@@ -124,6 +126,20 @@ test('every shell route and error renderer serves RUM and stays within its bundl
     requestId(response);
     measured[path] = await measure(await htmlPage(response, 200, title));
   }
+  const freePricing = await runtime.getWorker('free-pricing');
+  const free = await freePricing.fetch(origin + '/pricing', { headers: accept });
+  requestId(free);
+  assert.match(free.headers.get('cache-control'), /\bno-store\b/);
+  const freeHtml = await htmlPage(free, 200, 'Pricing · Shell fixture');
+  assert.match(freeHtml, /Free beta/);
+  assert.match(freeHtml, /<strong\b[^>]*>\$0<\/strong>/);
+  assert.match(freeHtml, /Account sign-up opens when the beta launches\./);
+  assert.doesNotMatch(freeHtml, /Suite bundle|Pay-as-you-go storage|GB-month|\$12\.00/);
+  assert.doesNotMatch(freeHtml, /https:\/\/accounts\.example\.test\/signin/);
+  const freeData = await freePricing.fetch(origin + '/pricing/__data.json', { headers: { accept: 'application/json' } });
+  assert.equal(freeData.status, 200);
+  assert.match(freeData.headers.get('cache-control'), /\bno-store\b/);
+  assert.doesNotMatch(await freeData.text(), /storageRate|otherApps|\$12\.00/);
   const account = await runtime.getWorker('account-fixture');
   for (const [path, status] of [['/missing', 404], ['/account/sessions', 503]]) {
     const response = await account.fetch(origin + path, { method: 'POST', body: '{}' });
