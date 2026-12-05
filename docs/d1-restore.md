@@ -2,23 +2,31 @@
 
 D1 Time Travel restores a database in place and cancels in-flight queries.
 Confirm the Cloudflare account and database UUID against the deployed
-`ACCOUNTS_DB` binding. Check that `wrangler d1 info` reports
-`version: production`, which identifies the D1 storage backend.
+`ACCOUNTS_DB` binding. Check `version: production` in the Cloudflare API response
+from `GET /accounts/{account_id}/d1/database/{database_id}` to confirm the
+database uses the Time Travel storage backend.
 [Cloudflare documents a 30-day restore window on Workers Paid and 7 days on Free.](https://developers.cloudflare.com/d1/reference/time-travel/)
 
 ## Recover from a bad write or migration
 
 1. Record when recovery starts and identify the last known good UTC timestamp.
-   Use the pinned Wrangler from `workers/api` and an explicit config for the
-   affected database. For production, follow the release gate and pause writes
-   from the API, dependent apps, and scheduled jobs before restoring.
+   For production, follow the release gate. Put the API and dependent apps in
+   maintenance mode or temporarily deploy versions without the affected D1
+   binding. Remove the Core API Cron Trigger, pause any other jobs that write
+   to this database, and let in-flight writes drain. Record the changes so they
+   can be reversed after verification.
 2. Resolve the recovery bookmark. Record the current bookmark before restoring
-   so the operator can return to the pre-restore state if needed.
+   so the operator can return to the pre-restore state if needed. Install the
+   locked dependencies with `npm ci` from `workers/api` and run Wrangler there
+   using the Cloudflare credentials for the affected account. Set `database_id`
+   to the verified deployed UUID. The checked-in `ACCOUNTS_DB` entries have
+   placeholder IDs for both environments.
 
    ```sh
-   npx --no-install wrangler d1 time-travel info ACCOUNTS_DB --config "$restore_config"
-   npx --no-install wrangler d1 time-travel info ACCOUNTS_DB --config "$restore_config" --timestamp "$last_good_utc"
-   npx --no-install wrangler d1 time-travel restore ACCOUNTS_DB --config "$restore_config" --bookmark "$recovery_bookmark"
+   npx --no-install wrangler d1 info "$database_id" --config wrangler.toml
+   npx --no-install wrangler d1 time-travel info "$database_id" --config wrangler.toml
+   npx --no-install wrangler d1 time-travel info "$database_id" --config wrangler.toml --timestamp "$last_good_utc"
+   npx --no-install wrangler d1 time-travel restore "$database_id" --config wrangler.toml --bookmark "$recovery_bookmark"
    ```
 
 3. Save the previous bookmark returned by the restore. Read the primary and
