@@ -59,6 +59,8 @@ The calling lifecycle service owns closure approval and the applicable
 download window for publisher-initiated closures. Each consumer owns deletion
 of its own data. Core keeps only the opaque subject in its permanent
 tombstone. It keeps delivery metadata until the last consumer acknowledges.
+Before the erasure release, count any existing closures that still have an
+account row. The scheduled job will erase those accounts on its next runs.
 Keep publishing and live member data behind
 the production release gate and the Privacy & Legal Officer's check.
 

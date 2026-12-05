@@ -17,6 +17,7 @@ Your {APP_NAME} account (account.riaklo.com) is also how you sign in to Kofra Ma
 ## 4. What we collect
 - **Account:** your email address and the passkeys you set up. For a passkey we store only its public key; the private key never leaves your device. We store no passwords. We also keep the date you accepted our Terms and which version you accepted.
 - **Sessions:** a record of each signed-in session (when it started and was last used, and a browser or device label), so you can see your sessions and sign out of them.
+- **Rate limiting:** we use your IP address to limit repeated sign-in and support requests.
 - **Drive data:** your files, and their names, folders, sizes, types and dates. We also keep Trash contents and the share links you create (when each was made, when it expires and whether it was revoked).
 - **Docs** stores a version of your document text and formatting as Markdown each time you save.
 - **Sheets** stores a version of your grid size, cell contents and formulas each time you save.
@@ -62,7 +63,7 @@ We are based in Texas, USA, and some providers are in the United States and else
 | Data | Kept for |
 |---|---|
 | Account data, including your email address and passkeys | While your account is open and during the 30-day download window. We delete this data within seven days after the window ends |
-| Account closure marker | After deletion, we keep only the opaque account identifier to prevent reuse of that identity |
+| Account closure | We keep app purge delivery details until the apps confirm deletion, and Mail sign-out delivery details for up to 24 hours. The permanent closure marker holds only the opaque account identifier to prevent reuse of that identity |
 | Drive files, names and folders | Until you delete them. Files in Trash can be restored for 30 days and are then deleted automatically |
 | Docs and Sheets content and metadata | We keep the current save until you delete the item or your account is closed. Superseded versions expire 30 days after replacement. Deleting an item removes its active database record and all its saved versions from live storage, including copies left by interrupted saves |
 | Suite content after you request account closure | You have 30 days to download your content. Docs and Sheets are read-only during that window. When it ends, we start permanent deletion from live storage, including all versions and interrupted-save copies |
