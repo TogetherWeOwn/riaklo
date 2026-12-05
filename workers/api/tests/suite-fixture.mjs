@@ -44,6 +44,8 @@ export function suiteFixture() {
   fixture.setBundlePlan = (plan) => plan
     ? `UPDATE billing_checkouts SET active_plan = 'drive', entitlement_revision = 2 WHERE id = '${ids.bundle}';`
     : `UPDATE billing_checkouts SET active_plan = NULL, state = 'closed', entitlement_revision = 3 WHERE id = '${ids.bundle}';`;
+  fixture.storageSnapshot = (sub, sequence, bytes) => `INSERT INTO billing_storage_snapshots VALUES
+    ('${sub}', ${month}, 'usage-${sequence}', ${month}, ${sequence}, ${bytes});`;
   return Object.assign(fixture, { ids });
 }
 
@@ -56,7 +58,7 @@ export async function assertSuite(request, issuer, fixture, execute, rumToken) {
   const api = (path, token) => request.get(issuer + path, {
     headers: token ? { Authorization: `Bearer ${token}` } : {}, maxRedirects: 0,
   });
-  const post = (session, origin, form) => request.post(issuer + "/account/plan/manage", {
+  const post = (session, origin, form, path = "/account/plan/manage") => request.post(issuer + path, {
     headers: { ...cookie(session), Origin: origin }, form, maxRedirects: 0,
   });
   async function html(response, status = 200) {
@@ -139,6 +141,34 @@ export async function assertSuite(request, issuer, fixture, execute, rumToken) {
   assert.equal(drive.storage.retained_bytes, 2_000_000_000);
   assert.equal(drive.storage.storage_limit_bytes, 100_000_000_000);
   assert.equal(drive.storage.projected_charge_cents, null);
+  assert.equal(bundle.storage.monthly_spend_cap_cents, 100);
+  assert.equal(bundle.storage.cap_notice_percent, null);
+  assert.equal(bundle.storage.uploads_paused, false);
+
+  for (const [sequence, bytes, notice, paused] of [
+    [1, 265_999_999_999, null, false],
+    [2, 266_000_000_000, 80, false],
+    [3, 269_999_999_999, 80, false],
+    [4, 270_000_000_000, 100, true],
+    [5, 265_000_000_000, null, false],
+  ]) {
+    await execute(fixture.storageSnapshot(fixture.sub, sequence, bytes));
+    const suite = await readSuite(memberToken);
+    assert.equal(suite.storage.cap_notice_percent, notice);
+    assert.equal(suite.storage.uploads_paused, paused);
+    assert.deepEqual(suite.exports, bundle.exports);
+    assert.deepEqual(suite.launcher, bundle.launcher);
+    assert.deepEqual(suite.entitlements, bundle.entitlements);
+    if (notice === 80 && sequence === 2) {
+      assert.match(await html(await get("/account/plan", member)), /80% of your storage spend cap reached/);
+    }
+    if (paused) {
+      const pausedPlan = await html(await get("/account/plan", member));
+      assert.match(pausedPlan, /100% of your storage spend cap reached/);
+      assert.match(pausedPlan, /New uploads are paused/);
+      assert.match(pausedPlan, /Export from Docs/);
+    }
+  }
 
   await execute(fixture.setBundlePlan("drive"));
   const changed = await readSuite(memberToken);
@@ -158,6 +188,38 @@ export async function assertSuite(request, issuer, fixture, execute, rumToken) {
   assert.ok(after.includes("Export from Drive"));
   assert.ok(!after.includes("Manage Drive"));
   assert.deepEqual(await readSuite(otherToken), drive);
+
+  const submit = (values, session = stranger, origin = issuer, token = csrf) =>
+    post(session, origin, { csrf_token: token, ...values }, "/account/plan");
+  await html(await submit({ action: "activate" }), 400);
+  await html(await submit({ action: "activate", quote_id: "missing" }), 409);
+  const estimate = { action: "quote", extra_storage_gb: "20" };
+  await html(await submit(estimate, stranger, "https://other.example.test"), 403);
+  await html(await submit(estimate, stranger, issuer, "bad-csrf"), 403);
+  const quotePage = async () => html(await submit(estimate));
+  const quotePageHtml = await quotePage();
+  for (const text of ["Review metered storage", "100 GB", "$0.05", "$0.00", "$1.00", "Confirm and turn on metered storage"]) {
+    assert.ok(quotePageHtml.includes(text), text);
+  }
+  const acceptedForm = (page) => ({
+    action: "activate", quote_id: page.match(/name="quote_id" value="([^"]+)"/)[1],
+  });
+  const pending = await readSuite(otherToken);
+  assert.equal(pending.storage.accepted_at, null);
+  assert.equal(pending.storage.storage_limit_bytes, 100_000_000_000);
+  await execute(fixture.storageSnapshot(fixture.otherSub, 1, 2_000_000_001));
+  await html(await submit(acceptedForm(quotePageHtml)), 409);
+  const confirmation = acceptedForm(await quotePage());
+  const memberCsrf = plan.match(/name="csrf_token" value="([^"]+)"/)[1];
+  await html(await submit(confirmation, member, issuer, memberCsrf), 409);
+  const activated = await submit(confirmation);
+  assert.equal(activated.status(), 303);
+  assert.equal(activated.headers().location, issuer + "/account/plan");
+  const active = await readSuite(otherToken);
+  assert.ok(active.storage.accepted_at);
+  assert.equal(active.storage.storage_limit_bytes, 120_000_000_000);
+  assert.equal((await submit(confirmation)).status(), 303);
+  assert.deepEqual((await readSuite(otherToken)).storage, active.storage);
 
   // Break this ephemeral D1 fixture to exercise the real Worker error renderers.
   execute("DROP TABLE billing_checkouts");

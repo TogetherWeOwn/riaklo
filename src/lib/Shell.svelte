@@ -29,6 +29,10 @@
       accepted_at: number | null;
       projected_charge_cents: number | null;
       suspended: boolean;
+      monthly_spend_cap_cents: number | null;
+      cap_notice_percent: 80 | 100 | null;
+      uploads_paused: boolean | null;
+      can_quote: boolean;
     } | null;
   }
 

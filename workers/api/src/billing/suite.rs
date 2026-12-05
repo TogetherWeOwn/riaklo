@@ -1,12 +1,18 @@
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Deserializer, Serialize};
+use serde_json::{json, Value};
 use suite_core::billing::{AccountId, App, Catalog};
 use url::Url;
 use worker::{Env, Result};
 
+pub(crate) use super::metering::{Change as StorageChange, Rejection as StorageRejection};
 use super::{
-    auth, entitlements::View, metering::Status, store::EntitlementRow, stripe, Billing, Plan,
+    auth,
+    entitlements::View,
+    metering::{Changed, Status},
+    store::EntitlementRow,
+    stripe, Billing, Plan,
 };
 
 pub(crate) const API_V1: &str = "/billing/v1/suite";
@@ -150,26 +156,52 @@ fn manageable_plans(rows: &[EntitlementRow]) -> impl Iterator<Item = (ManagePlan
     })
 }
 
+pub(crate) enum AccountPage {
+    Render(Value),
+    Activated,
+    Rejected(StorageRejection),
+    NotFound,
+}
+
 pub(crate) async fn account_page(
     env: &Env,
     issuer: &Url,
     request_id: &str,
     sub: &str,
-) -> Result<(serde_json::Value, serde_json::Value)> {
+    csrf_token: &str,
+    change: Option<StorageChange>,
+) -> Result<AccountPage> {
     let billing = Billing::new(env, issuer, request_id)?;
+    if change.is_some() && !billing.metering_enabled() {
+        return Ok(AccountPage::NotFound);
+    }
     let catalog = billing.catalog()?;
     let account = AccountId::from_oidc(&billing.issuer, sub);
     let rows = billing.account_entitlements(sub, &catalog).await?;
     let view = View::from_rows(&account, &catalog, &rows)?;
+    let storage_quote = if let Some(change) = change {
+        match billing
+            .change_storage(change, sub, &catalog, &rows, &view)
+            .await?
+        {
+            Ok(Changed::Quote(quote)) => Some(quote),
+            Ok(Changed::Activated { .. }) => return Ok(AccountPage::Activated),
+            Err(rejection) => return Ok(AccountPage::Rejected(rejection)),
+        }
+    } else {
+        None
+    };
     let plans: Vec<_> = if billing.portal_configuration().is_some() {
         manageable_plans(&rows).map(|(plan, _)| plan).collect()
     } else {
         Vec::new()
     };
-    Ok((
-        billing.suite_view(sub, &catalog, &rows, &view).await?,
-        serde_json::to_value(plans)?,
-    ))
+    Ok(AccountPage::Render(json!({
+        "suite": billing.suite_view(sub, &catalog, &rows, &view).await?,
+        "plans": plans,
+        "csrf_token": csrf_token,
+        "storage_quote": storage_quote,
+    })))
 }
 
 pub(crate) async fn manage_plan(

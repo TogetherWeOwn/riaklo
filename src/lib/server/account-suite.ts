@@ -6,6 +6,16 @@ export interface AccountSuitePage {
   suite: SuiteV1;
   plans: { checkout: string; plan: SuitePlan }[];
   csrf_token: string;
+  storage_quote: {
+    quote_id: string;
+    period_end: number;
+    included_storage_bytes: number;
+    retained_bytes: number;
+    extra_storage_gb: number;
+    rate_microusd_per_gb_month: number;
+    projected_charge_cents: number;
+    monthly_spend_cap_cents: number;
+  } | null;
 }
 
 export function accountSuitePage({ locals }: Pick<RequestEvent, 'locals'>): AccountSuitePage {
