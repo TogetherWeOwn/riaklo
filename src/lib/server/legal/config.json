@@ -1,1 +1,10 @@
-{}
+{
+  "LEGAL_EFFECTIVE_DATE": null,
+  "PRIVACY_EMAIL": "privacy@riaklo.com",
+  "SUPPORT_EMAIL": "support@riaklo.com",
+  "ABUSE_EMAIL": null,
+  "KOFRA_MAIL_PRIVACY_URL": null,
+  "EMAIL_PROVIDER": "Cloudflare Email Service",
+  "EMAIL_PROVIDER_LOCATION": null,
+  "DMCA_AGENT": null
+}

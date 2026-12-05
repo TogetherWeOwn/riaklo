@@ -18,6 +18,7 @@ case "$target" in
   production)
     [[ "$WEB_URL" =~ ^https://[a-z0-9-]+(\.[a-z0-9-]+)+$ && "$WEB_URL" != *.workers.dev ]]
     deploy_args=(--domain "${WEB_URL#https://}")
+    node scripts/check-support-dns.mjs
     ;;
   test)
     lane="${2:?missing test-site lane}"
