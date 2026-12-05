@@ -126,14 +126,15 @@ class Site:
         finally:
             secret_path.unlink()
 
-    def health(self, role, sha):
+    def health(self, role, sha, *, rust_api=False):
         origin = self.origin(role)
         for attempt in range(20):
             try:
                 raw, request_id = http(f"{role} health", f"{origin}/health")
                 result = json.loads(raw)
-                check(result.get("revision") == sha and result.get("status") == "ok",
-                      f"{role} did not serve the expected revision", request_id)
+                ready = (result.get("sha") == sha and result.get("ok") is True) if rust_api else (
+                    result.get("revision") == sha and result.get("status") == "ok")
+                check(ready, f"{role} did not serve the expected revision", request_id)
                 print(f"{role} health {sha} ({request_id})", flush=True)
                 return
             except RuntimeError:
@@ -253,7 +254,7 @@ class Core:
         site.deploy("core", config, {"OIDC_SIGNING_KEY": signing_key, "STRIPE_TEST_SECRET_KEY": stripe.key,
                                      "STRIPE_WEBHOOK_SECRET": stripe.webhook(self.origin)},
                     migrate="ACCOUNTS_DB", wasm=True)
-        site.health("core", sha)
+        site.health("core", sha, rust_api=True)
         now = int(time.time())
         for index, token in enumerate(self.tokens):
             sub, session_hash = secrets.token_hex(16), b64digest(secrets.token_urlsafe(32))
