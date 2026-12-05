@@ -60,6 +60,16 @@ impl Ledger<'_> {
         .results()
     }
 
+    pub async fn retained_bytes(&self, sub: &str, period: BillingPeriod) -> Result<Option<u64>> {
+        self.bind(
+            "SELECT total_bytes FROM billing_storage_snapshots
+             WHERE sub = ? AND period_start = ? ORDER BY sequence DESC LIMIT 1",
+            &[sub.into(), number(period.start())],
+        )?
+        .first(Some("total_bytes"))
+        .await
+    }
+
     pub async fn consent(&self, sub: &str, period: BillingPeriod) -> Result<Option<Consent>> {
         self.bind(
             "SELECT quote_id, quote_expires_at, plans, snapshot_count, included_bytes, extra_gb,

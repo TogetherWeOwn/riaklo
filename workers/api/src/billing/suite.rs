@@ -1,0 +1,277 @@
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Deserializer, Serialize};
+use suite_core::billing::{AccountId, App, Catalog};
+use url::Url;
+use worker::{Env, Result};
+
+use super::{
+    auth, entitlements::View, metering::Status, store::EntitlementRow, stripe, Billing, Plan,
+};
+
+pub(crate) const API_V1: &str = "/billing/v1/suite";
+const APPS: [App; 3] = [App::Drive, App::Docs, App::Sheets];
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Destinations {
+    #[serde(deserialize_with = "destination")]
+    launch: Url,
+    #[serde(deserialize_with = "destination")]
+    export: Url,
+}
+
+#[derive(Serialize)]
+struct Link<'a> {
+    app: App,
+    href: &'a str,
+}
+
+#[derive(Serialize)]
+struct SuiteV1<'a> {
+    entitlements: &'a View<'a>,
+    launcher: Vec<Link<'a>>,
+    exports: Vec<Link<'a>>,
+    storage: Option<Status>,
+}
+
+#[derive(Serialize)]
+struct ManagePlan<'a> {
+    checkout: &'a str,
+    plan: Plan,
+}
+
+pub(crate) fn issuer(env: &Env) -> Result<Option<Url>> {
+    if !enabled(env, "SUITE_NAV_ENABLED") || !enabled(env, "BILLING_TEST_ENABLED") {
+        return Ok(None);
+    }
+    Ok(auth::account_issuer(env)?.filter(|issuer| {
+        issuer.host_str().is_some_and(|host| {
+            host == "localhost" || (super::test_host(host) && issuer.port().is_none())
+        })
+    }))
+}
+
+fn enabled(env: &Env, name: &str) -> bool {
+    env.var(name).is_ok_and(|value| value.to_string() == "true")
+}
+
+fn safe_destination(url: &Url) -> bool {
+    url.scheme() == "https"
+        && url.host_str().is_some()
+        && url.username().is_empty()
+        && url.password().is_none()
+}
+
+fn destination<'de, D: Deserializer<'de>>(input: D) -> std::result::Result<Url, D::Error> {
+    use serde::de::Error;
+    let url = Url::parse(&String::deserialize(input)?).map_err(D::Error::custom)?;
+    if safe_destination(&url) {
+        Ok(url)
+    } else {
+        Err(D::Error::custom("Expected an HTTPS suite destination"))
+    }
+}
+
+fn links<'a>(
+    destinations: &'a BTreeMap<App, Destinations>,
+    catalog: &Catalog,
+    view: &View<'_>,
+) -> (Vec<Link<'a>>, Vec<Link<'a>>) {
+    let mut launcher = Vec::new();
+    let mut exports = Vec::new();
+    for app in APPS {
+        let Some(url) = destinations.get(&app) else {
+            continue;
+        };
+        if catalog.launched_apps.contains(&app) && view.apps.contains(&app) {
+            launcher.push(Link {
+                app,
+                href: url.launch.as_str(),
+            });
+        }
+        if view.export_apps.contains(&app) {
+            exports.push(Link {
+                app,
+                href: url.export.as_str(),
+            });
+        }
+    }
+    (launcher, exports)
+}
+
+impl Billing<'_> {
+    pub(super) async fn suite_view<'a>(
+        &self,
+        sub: &str,
+        catalog: &Catalog,
+        rows: &[EntitlementRow],
+        view: &'a View<'a>,
+    ) -> Result<serde_json::Value> {
+        let destinations = match self.env.var("SUITE_APP_LINKS") {
+            Ok(config) => serde_json::from_str(&config.to_string())?,
+            Err(_) => BTreeMap::new(),
+        };
+        let (launcher, exports) = links(&destinations, catalog, view);
+        let storage = if self.metering_enabled() {
+            Some(self.storage_status(sub, catalog, rows, view).await?)
+        } else {
+            None
+        };
+        Ok(serde_json::to_value(SuiteV1 {
+            entitlements: view,
+            launcher,
+            exports,
+            storage,
+        })?)
+    }
+
+    fn portal_configuration(&self) -> Option<String> {
+        self.env
+            .var("STRIPE_TEST_PORTAL_CONFIGURATION")
+            .ok()
+            .map(|value| value.to_string())
+            .filter(|value| stripe::stripe_id(value, "bpc_"))
+    }
+}
+
+fn manageable_plans(rows: &[EntitlementRow]) -> impl Iterator<Item = (ManagePlan<'_>, &str)> {
+    rows.iter().filter_map(|row| {
+        Some((
+            ManagePlan {
+                checkout: &row.checkout.id,
+                plan: row.active_plan?,
+            },
+            row.checkout.stripe_subscription.as_deref()?,
+        ))
+    })
+}
+
+pub(crate) async fn account_page(
+    env: &Env,
+    issuer: &Url,
+    request_id: &str,
+    sub: &str,
+) -> Result<(serde_json::Value, serde_json::Value)> {
+    let billing = Billing::new(env, issuer, request_id)?;
+    let catalog = billing.catalog()?;
+    let account = AccountId::from_oidc(&billing.issuer, sub);
+    let rows = billing.account_entitlements(sub, &catalog).await?;
+    let view = View::from_rows(&account, &catalog, &rows)?;
+    let plans: Vec<_> = if billing.portal_configuration().is_some() {
+        manageable_plans(&rows).map(|(plan, _)| plan).collect()
+    } else {
+        Vec::new()
+    };
+    Ok((
+        billing.suite_view(sub, &catalog, &rows, &view).await?,
+        serde_json::to_value(plans)?,
+    ))
+}
+
+pub(crate) async fn manage_plan(
+    env: &Env,
+    issuer: &Url,
+    request_id: &str,
+    sub: &str,
+    checkout: &str,
+) -> Result<Option<Url>> {
+    let billing = Billing::new(env, issuer, request_id)?;
+    let Some(configuration) = billing.portal_configuration() else {
+        return Ok(None);
+    };
+    let rows = billing.db.entitlements(&billing.issuer, sub).await?;
+    let Some((_, subscription)) =
+        manageable_plans(&rows).find(|(plan, _)| plan.checkout == checkout)
+    else {
+        return Ok(None);
+    };
+    let return_url = issuer.join("/account/plan")?;
+    billing
+        .stripe
+        .portal(subscription, &configuration, &return_url)
+        .await
+        .map(Some)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    use std::collections::BTreeSet;
+
+    #[test]
+    fn launcher_requires_both_flags_and_entitlements_but_exports_survive() {
+        let mut catalog = Catalog::from_json(include_str!(
+            "../../../../crates/core/tests/fixtures/billing-test-mode.json"
+        ))
+        .unwrap();
+        let destinations = APPS
+            .into_iter()
+            .map(|app| {
+                (
+                    app,
+                    Destinations {
+                        launch: Url::parse("https://app.example.test/").unwrap(),
+                        export: Url::parse("https://app.example.test/export").unwrap(),
+                    },
+                )
+            })
+            .collect();
+        for launch_mask in 0..8 {
+            catalog.launched_apps = selected_apps(launch_mask);
+            for entitlement_mask in 0..8 {
+                let view = View {
+                    account_id: "member",
+                    active_plans: BTreeSet::new(),
+                    bundle_active: false,
+                    apps: selected_apps(entitlement_mask),
+                    included_storage_bytes: 0,
+                    export_apps: APPS.into_iter().collect(),
+                };
+                let (launcher, exports) = links(&destinations, &catalog, &view);
+                assert_eq!(
+                    launcher
+                        .into_iter()
+                        .map(|link| link.app)
+                        .collect::<BTreeSet<_>>(),
+                    selected_apps(launch_mask & entitlement_mask),
+                );
+                assert_eq!(
+                    exports.into_iter().map(|link| link.app).collect::<Vec<_>>(),
+                    APPS
+                );
+            }
+        }
+        assert!(!safe_destination(
+            &Url::parse("javascript:alert(1)").unwrap()
+        ));
+        assert!(!safe_destination(
+            &Url::parse("https://a:b@example.test/").unwrap()
+        ));
+    }
+
+    fn selected_apps(mask: u8) -> BTreeSet<App> {
+        APPS.into_iter()
+            .enumerate()
+            .filter_map(|(bit, app)| (mask & (1 << bit) != 0).then_some(app))
+            .collect()
+    }
+
+    #[test]
+    fn only_a_linked_active_subscription_is_manageable() {
+        let rows: Vec<EntitlementRow> = serde_json::from_value(json!([
+            {"id":"current","plan":"bundle","monthly_cents":1200,"expires_at":1,
+             "stripe_subscription":"sub_current","entitlement_revision":1,"active_plan":"bundle","export_apps":7},
+            {"id":"canceled","plan":"drive","monthly_cents":600,"expires_at":1,
+             "stripe_subscription":"sub_canceled","entitlement_revision":2,"export_apps":1},
+            {"id":"pending","plan":"docs","monthly_cents":500,"expires_at":1,
+             "entitlement_revision":0,"export_apps":0}
+        ])).unwrap();
+        let mut plans = manageable_plans(&rows);
+        let (plan, subscription) = plans.next().unwrap();
+        assert_eq!(plan.checkout, "current");
+        assert_eq!(subscription, "sub_current");
+        assert!(plans.next().is_none());
+    }
+}

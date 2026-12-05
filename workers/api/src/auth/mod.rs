@@ -6,6 +6,7 @@ mod passkeys;
 mod protocol;
 mod sessions;
 mod store;
+mod suite;
 
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use futures_util::StreamExt;
@@ -154,6 +155,12 @@ impl Auth<'_> {
             return plain_error("Page not found.", 404, self.request_id);
         }
         let method = req.method();
+        if matches!(
+            (&method, path),
+            (Method::Get, suite::APPS | suite::PLAN) | (Method::Post, suite::MANAGE)
+        ) {
+            return self.suite_route(&mut req, path).await;
+        }
         if method == Method::Post
             && !matches!(
                 path,

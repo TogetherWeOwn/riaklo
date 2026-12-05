@@ -75,6 +75,7 @@ impl Session {
 pub(super) struct Subscription {
     pub id: String,
     pub livemode: bool,
+    customer: Option<String>,
     status: String,
     items: Items<SubscriptionItem>,
 }
@@ -119,6 +120,59 @@ pub(super) struct Price {
 struct Recurring {
     interval: String,
     interval_count: u64,
+}
+
+#[derive(Deserialize)]
+struct PortalSession {
+    url: String,
+    livemode: bool,
+    customer: String,
+}
+
+const PORTAL_ORIGIN: &str = "https://billing.stripe.com";
+
+impl PortalSession {
+    fn redirect(self, customer: &str) -> Option<Url> {
+        let url = Url::parse(&self.url).ok()?;
+        (!self.livemode
+            && self.customer == customer
+            && url.origin().ascii_serialization() == PORTAL_ORIGIN
+            && url.username().is_empty()
+            && url.password().is_none()
+            && url.path().starts_with("/p/session/"))
+        .then_some(url)
+    }
+}
+
+#[cfg(test)]
+mod portal_tests {
+    use super::*;
+
+    #[test]
+    fn portal_redirect_requires_the_expected_test_customer_and_stripe_origin() {
+        let session = |url: &str, customer: &str, livemode| PortalSession {
+            url: url.into(),
+            customer: customer.into(),
+            livemode,
+        };
+        let valid = "https://billing.stripe.com/p/session/example";
+        assert!(session(valid, "cus_member", false)
+            .redirect("cus_member")
+            .is_some());
+        assert!(session(valid, "cus_member", true)
+            .redirect("cus_member")
+            .is_none());
+        assert!(session(valid, "cus_other", false)
+            .redirect("cus_member")
+            .is_none());
+        assert!(session(
+            "https://billing.stripe.com.example.test/p/session/example",
+            "cus_member",
+            false
+        )
+        .redirect("cus_member")
+        .is_none());
+    }
 }
 
 #[derive(PartialEq, Eq)]
@@ -202,6 +256,29 @@ impl Stripe {
             return Err(unavailable());
         }
         Ok(sub)
+    }
+
+    pub async fn portal(
+        &self,
+        subscription: &str,
+        configuration: &str,
+        return_url: &Url,
+    ) -> Result<Url> {
+        let subscription = self.subscription(subscription).await?;
+        let customer = subscription
+            .customer
+            .filter(|id| stripe_id(id, "cus_"))
+            .ok_or_else(unavailable)?;
+        let form = Serializer::new(String::new())
+            .append_pair("customer", &customer)
+            .append_pair("configuration", configuration)
+            .append_pair("return_url", return_url.as_str())
+            .finish();
+        let key = crate::auth::random_token()?;
+        let portal: PortalSession = self
+            .request("/billing_portal/sessions", Some((&form, &key)))
+            .await?;
+        portal.redirect(&customer).ok_or_else(unavailable)
     }
 
     pub async fn checkout_price(&self, id: &str) -> Result<String> {
