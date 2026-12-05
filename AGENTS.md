@@ -42,4 +42,5 @@ The Riaklo shared core: Kofra S3 client, accounts and auth, billing (bundles, à
 
 ## Engineering discipline
 - Follow `/home/ubuntu/t3-handoff/T3-WORKING-MODEL.md` for task execution, reviews and the release gate.
+- Before pushing web or web CI changes, install the locked dependencies with `npm ci` on Node 24 and run `bash scripts/pre-push.sh`. It syncs SvelteKit, builds the web Worker and bundles the Worker and its static assets with Wrangler in dry-run mode. It needs no Cloudflare credentials.
 - Run `cargo fmt --check`, `cargo clippy -- -D warnings`, `cargo test` and the wasm32 build locally before pushing. Keep CI lean with concurrency cancellation.
