@@ -159,7 +159,7 @@
 {#if data.closing}
   <section aria-labelledby="close-heading">
     <h2 id="close-heading">Your account is closing</h2>
-    <p>Your plan no longer renews. You can still open, download and export your files until your deadline.</p>
+    <p>Nothing renews or charges while your account is closing. You can still open, download and export your files until your deadline.</p>
     <p><a href="/account/close">See your export deadline</a></p>
   </section>
 {:else if data.close_account}

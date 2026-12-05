@@ -453,6 +453,11 @@ impl<'a> Billing<'a> {
                                 .await?;
                             self.reconcile(subscription, Some(&event.id), &self.catalog()?)
                                 .await?;
+                            // A checkout paid after the member closed the account
+                            // must not renew. Stripe retries the event if this fails.
+                            if self.db.closing_checkout(&checkout.id).await? {
+                                self.stripe.end_renewal(subscription).await?;
+                            }
                             return Response::ok("received");
                         }
                     }

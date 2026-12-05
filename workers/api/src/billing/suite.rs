@@ -236,7 +236,7 @@ pub(crate) async fn manage_plan(
         .map(Some)
 }
 
-/// Stops every active subscription from renewing before an account closes,
+/// Stops every stored subscription from charging again before an account closes,
 /// so a closed account is never billed again. Does nothing while paid billing
 /// is off. A failure leaves the account open for the member to retry.
 pub(crate) async fn end_renewals(env: &Env, request_id: &str, sub: &str) -> Result<()> {

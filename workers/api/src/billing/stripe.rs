@@ -149,6 +149,17 @@ mod portal_tests {
     use super::*;
 
     #[test]
+    fn closing_ends_every_subscription_that_could_still_charge() {
+        assert_eq!(renewal_action("canceled"), RenewalAction::Skip);
+        assert_eq!(renewal_action("incomplete_expired"), RenewalAction::Skip);
+        assert_eq!(renewal_action("active"), RenewalAction::EndAtPeriodEnd);
+        assert_eq!(renewal_action("trialing"), RenewalAction::EndAtPeriodEnd);
+        for status in ["past_due", "unpaid", "incomplete", "paused", "other"] {
+            assert_eq!(renewal_action(status), RenewalAction::CancelNow, "{status}");
+        }
+    }
+
+    #[test]
     fn portal_redirect_requires_the_expected_test_customer_and_stripe_origin() {
         let session = |url: &str, customer: &str, livemode| PortalSession {
             url: url.into(),
@@ -288,9 +299,9 @@ impl Stripe {
     pub async fn end_renewal(&self, id: &str) -> Result<()> {
         let subscription = self.subscription(id).await?;
         let path = format!("/subscriptions/{id}");
-        match subscription.status.as_str() {
-            "canceled" | "incomplete_expired" => Ok(()),
-            "active" | "trialing" => {
+        match renewal_action(&subscription.status) {
+            RenewalAction::Skip => Ok(()),
+            RenewalAction::EndAtPeriodEnd => {
                 let form = Serializer::new(String::new())
                     .append_pair("cancel_at_period_end", "true")
                     .finish();
@@ -298,7 +309,7 @@ impl Stripe {
                 let _: serde_json::Value = self.request(&path, Some((&form, &key))).await?;
                 Ok(())
             }
-            _ => {
+            RenewalAction::CancelNow => {
                 let _: serde_json::Value = self.request_method(Method::Delete, &path, None).await?;
                 Ok(())
             }
@@ -355,6 +366,23 @@ impl Stripe {
             return Err(unavailable());
         }
         response.json().await
+    }
+}
+
+#[derive(Debug, PartialEq)]
+enum RenewalAction {
+    Skip,
+    EndAtPeriodEnd,
+    CancelNow,
+}
+
+fn renewal_action(status: &str) -> RenewalAction {
+    match status {
+        "canceled" | "incomplete_expired" => RenewalAction::Skip,
+        "active" | "trialing" => RenewalAction::EndAtPeriodEnd,
+        // Past due, unpaid, incomplete and paused subscriptions can still be
+        // collected on retry, so they end now.
+        _ => RenewalAction::CancelNow,
     }
 }
 
