@@ -26,3 +26,4 @@ CREATE TABLE billing_dunning_events (
 ) STRICT;
 
 CREATE INDEX billing_dunning_events_checkout ON billing_dunning_events(checkout_id);
+CREATE INDEX billing_dunning_events_received ON billing_dunning_events(received_at);

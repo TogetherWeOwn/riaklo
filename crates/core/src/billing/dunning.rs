@@ -7,6 +7,9 @@ use serde::{Deserialize, Serialize};
 
 const DAY: u64 = 86_400;
 
+/// The invoice of a cycle opened from the subscription's past-due status alone.
+pub const UNKNOWN: &str = "unknown";
+
 /// Days after the first failed payment, measured from that failure.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DunningPolicy {
@@ -116,7 +119,8 @@ pub enum Transition {
 
 impl Cycle {
     /// `invoice.payment_failed`. `created` is the Stripe event time. Events older than
-    /// the stored cycle cannot reopen it, and a later cycle begins after recovery.
+    /// the stored cycle cannot reopen it, and a later cycle begins after recovery. The
+    /// cycle follows the newest failed invoice, so paying an older one never ends it.
     pub fn failed(
         previous: Option<&Self>,
         invoice: &str,
@@ -124,8 +128,21 @@ impl Cycle {
         attempts: u32,
     ) -> Transition {
         match previous {
+            // A cycle opened from the subscription's status alone takes the real invoice
+            // whatever order the events arrive in.
+            Some(cycle) if cycle.state == CycleState::Open && cycle.invoice == UNKNOWN => {
+                Transition::Apply(Self {
+                    invoice: invoice.to_owned(),
+                    first_failed_at: created.min(cycle.first_failed_at),
+                    last_failed_at: created.max(cycle.last_failed_at),
+                    last_event_at: created.max(cycle.last_event_at),
+                    attempts: attempts.max(cycle.attempts),
+                    ..cycle.clone()
+                })
+            }
             Some(cycle) if created < cycle.last_event_at => Transition::Ignore,
             Some(cycle) if cycle.state == CycleState::Open => Transition::Apply(Self {
+                invoice: invoice.to_owned(),
                 last_failed_at: created.max(cycle.last_failed_at),
                 last_event_at: created,
                 attempts: attempts.max(cycle.attempts),
@@ -157,6 +174,16 @@ impl Cycle {
                 attempts: 0,
                 recovered_at: Some(created),
             }),
+            // Payment after a closed cycle moves its clock forward, so a failure created
+            // earlier but delivered later cannot open a cycle for an invoice already paid.
+            Some(cycle)
+                if cycle.state == CycleState::Recovered && created > cycle.last_event_at =>
+            {
+                Transition::Apply(Self {
+                    last_event_at: created,
+                    ..cycle.clone()
+                })
+            }
             Some(cycle)
                 if cycle.state == CycleState::Open
                     && cycle.invoice == invoice
@@ -325,7 +352,7 @@ mod tests {
         let Transition::Apply(paid) = Cycle::paid(Some(&first), "in_a", T + 1) else {
             panic!("payment recovers the cycle");
         };
-        assert_eq!(Cycle::paid(Some(&paid), "in_a", T + 2), Transition::Ignore);
+        assert_eq!(Cycle::paid(Some(&paid), "in_a", T), Transition::Ignore);
         assert_eq!(Cycle::paid(Some(&first), "in_a", T - 1), Transition::Ignore);
     }
 
@@ -359,6 +386,59 @@ mod tests {
         assert!(matches!(
             Cycle::failed(Some(&paid), "in_b", T + 2 * DAY, 1),
             Transition::Apply(next) if next.state == CycleState::Open
+        ));
+    }
+
+    #[test]
+    fn a_payment_after_a_closed_cycle_blocks_a_late_failure() {
+        let Transition::Apply(closed) = Cycle::closed(None, T) else {
+            panic!("closes");
+        };
+        let Transition::Apply(paid) = Cycle::paid(Some(&closed), "in_a", T + 2 * DAY) else {
+            panic!("a payment advances a closed cycle");
+        };
+        assert_eq!(paid.state, CycleState::Recovered);
+        assert_eq!(
+            Cycle::failed(Some(&paid), "in_a", T + DAY, 1),
+            Transition::Ignore
+        );
+        assert_eq!(
+            Cycle::paid(Some(&paid), "in_a", T + DAY),
+            Transition::Ignore
+        );
+    }
+
+    #[test]
+    fn paying_an_older_invoice_does_not_end_a_newer_failure() {
+        let first = open();
+        let Transition::Apply(both) = Cycle::failed(Some(&first), "in_b", T + 30 * DAY, 1) else {
+            panic!("a later invoice failure joins the cycle");
+        };
+        assert_eq!(both.invoice, "in_b");
+        assert_eq!(both.first_failed_at, T);
+        assert_eq!(
+            Cycle::paid(Some(&both), "in_a", T + 31 * DAY),
+            Transition::Ignore
+        );
+        assert!(matches!(
+            Cycle::paid(Some(&both), "in_b", T + 31 * DAY),
+            Transition::Apply(cycle) if cycle.state == CycleState::Recovered
+        ));
+    }
+
+    #[test]
+    fn a_status_only_cycle_takes_the_real_invoice_in_any_order() {
+        let Transition::Apply(unknown) = Cycle::failed(None, UNKNOWN, T + 100, 1) else {
+            panic!("opens");
+        };
+        let Transition::Apply(real) = Cycle::failed(Some(&unknown), "in_a", T, 1) else {
+            panic!("the real failure fills in the invoice");
+        };
+        assert_eq!(real.invoice, "in_a");
+        assert_eq!(real.first_failed_at, T);
+        assert!(matches!(
+            Cycle::paid(Some(&real), "in_a", T + 200),
+            Transition::Apply(cycle) if cycle.state == CycleState::Recovered
         ));
     }
 

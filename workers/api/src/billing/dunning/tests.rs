@@ -58,3 +58,21 @@ fn the_notice_serializes_without_account_or_stripe_identifiers() {
     assert!(text.contains(r#""request_id":"req-1""#));
     assert!(text.contains(r#""exports_kept":true"#));
 }
+
+fn lapsed() -> EntitlementRow {
+    // Failed 30 days before `now`: lapsed, so its own plan is already withdrawn.
+    let mut row = row("a", Some(T - 20 * DAY));
+    row.active_plan = None;
+    row.dunning.as_mut().unwrap().phase = Phase::Lapsed;
+    row
+}
+
+#[test]
+fn a_lapsed_plan_restricts_the_account_only_when_no_other_plan_is_paid() {
+    assert_eq!(access(&[lapsed()]), Some(Access::Suspended));
+    assert_eq!(access(&[lapsed(), row("b", None)]), None);
+    assert_eq!(
+        access(&[lapsed(), row("c", Some(T + 9 * DAY))]),
+        Some(Access::Full)
+    );
+}

@@ -7,7 +7,7 @@
 
 use serde::Deserialize;
 use suite_core::billing::{Access, AccountId, Catalog, Cycle, CycleState, DunningPolicy, Notice};
-use suite_core::billing::{Phase, Transition};
+use suite_core::billing::{Phase, Transition, UNKNOWN_INVOICE};
 use worker::{wasm_bindgen::JsValue, Env, Response, Result};
 
 use super::{
@@ -70,11 +70,14 @@ fn rank(access: Access) -> u8 {
     }
 }
 
-/// The strictest access among the account's open cycles.
+/// The strictest access among the account's open cycles. A lapsed cycle has already
+/// withdrawn its own plan, so it restricts the account only when no other plan is paid.
 pub(super) fn access(rows: &[EntitlementRow]) -> Option<Access> {
+    let healthy = rows.iter().any(|row| row.active_plan.is_some());
     rows.iter()
         .filter_map(|row| row.dunning.as_ref())
         .map(|dunning| dunning.phase.access())
+        .filter(|&access| access != Access::Suspended || !healthy)
         .max_by_key(|&access| rank(access))
 }
 
@@ -173,13 +176,19 @@ impl Billing<'_> {
             {
                 return Ok(cycle.phase(&policy, current) != Some(Phase::Lapsed));
             }
+            // Never earlier than the stored cycle's clock, so the open always applies.
+            let opened = current.max(
+                previous
+                    .as_ref()
+                    .map_or(0, |(cycle, _)| cycle.last_event_at),
+            );
             let Transition::Apply(cycle) = Cycle::failed(
                 previous.as_ref().map(|(cycle, _)| cycle),
-                "unknown",
-                current,
+                UNKNOWN_INVOICE,
+                opened,
                 1,
             ) else {
-                return Ok(true);
+                return Err(unavailable());
             };
             let version = previous.as_ref().map_or(0, |(_, version)| *version);
             let results = self
@@ -311,8 +320,9 @@ impl Billing<'_> {
         else {
             return self.error("invalid_event", 400).map(Some);
         };
-        // A first charge that fails never produced paid access to take away.
-        if matches!(kind, Kind::Failed) && object["billing_reason"] == "subscription_create" {
+        // Only a failed renewal takes access away: not a first charge, a plan change or a
+        // one-off invoice.
+        if matches!(kind, Kind::Failed) && object["billing_reason"] != "subscription_cycle" {
             return Ok(None);
         }
         let attempts = object["attempt_count"].as_u64().unwrap_or(1);
