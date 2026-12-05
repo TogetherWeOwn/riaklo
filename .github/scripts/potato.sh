@@ -35,6 +35,12 @@ case "${1:---prereview}" in
     cargo +stable build -p suite-api-worker -p kofra-s3 --features kofra-s3/workers \
       --release --target wasm32-unknown-unknown --locked
     ;;
+  --wasm-budget)
+    # Needs `npm ci --ignore-scripts` in workers/api and worker-build 0.9.0.
+    PYTHONPATH=.github/scripts python3 -B -m unittest discover -s .github/scripts/tests -p 'test_wasm_budget.py'
+    (cd workers/api && worker-build --release . --locked)
+    python3 -B .github/scripts/wasm_budget.py check
+    ;;
   --web)
     lint_scripts
     check_web
@@ -46,7 +52,7 @@ case "${1:---prereview}" in
     bash scripts/bundle-test-site.sh
     ;;
   *)
-    echo "Usage: $0 [--prereview | --rust PACKAGE | --worker | --web]" >&2
+    echo "Usage: $0 [--prereview | --rust PACKAGE | --worker | --wasm-budget | --web]" >&2
     exit 2
     ;;
 esac
