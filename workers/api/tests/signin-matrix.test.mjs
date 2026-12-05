@@ -68,8 +68,17 @@ test("thirty synthetic sign-ins recover from every failure with a step, a retry 
     assert.fail("no sign-in email arrived");
   }
 
+  // The Worker limits sign-in requests per connecting address, and thirty runs
+  // from one address exceed that limit within a minute. Each run gets its own
+  // documentation-range address so the matrix measures failures, not its own load.
+  let address = "192.0.2.1";
   async function open(profile) {
-    const context = await browser.newContext({ ignoreHTTPSErrors: true, reducedMotion: "reduce", ...profile.context });
+    const context = await browser.newContext({
+      ignoreHTTPSErrors: true,
+      reducedMotion: "reduce",
+      extraHTTPHeaders: { "CF-Connecting-IP": address },
+      ...profile.context,
+    });
     await context.route("https://static.cloudflareinsights.com/**", (route) => route.abort());
     await context.route(`${redirect}**`, (route) => route.fulfill({ body: "Synthetic client" }));
     const page = await context.newPage();
@@ -94,6 +103,7 @@ test("thirty synthetic sign-ins recover from every failure with a step, a retry 
       readRows("DELETE FROM email_limits");
       readRows("DELETE FROM passkeys");
       readRows("DELETE FROM auth_sessions");
+      address = `192.0.2.${report.length + 1}`;
       const run = { scenario: name, profile: profile.name, signedIn: false, failures: [], error: null };
       const opened = [];
       const track = async () => {
@@ -106,11 +116,12 @@ test("thirty synthetic sign-ins recover from every failure with a step, a retry 
         env.open = track;
         await scenario(env);
       } catch (error) {
-        run.error = String(error?.message ?? error).split("\n")[0].slice(0, 300);
+        run.error = String(error?.message ?? error).replace(/\s+/g, " ").slice(0, 400);
       } finally {
         await Promise.all(opened.map((session) => session.context.close()));
       }
       run.passed = run.signedIn && !run.error && run.failures.every((failure) => failure.step && failure.retry && failure.requestId);
+      run.limited = opened.reduce((sum, session) => sum + session.page.responses.filter((response) => response.status === 429).length, 0);
       run.seconds = Math.round((Date.now() - started) / 100) / 10;
       report.push(run);
     }
