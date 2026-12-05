@@ -3,7 +3,7 @@
 — Effective {LEGAL_EFFECTIVE_DATE}
 
 ## 1. Who we are
-{APP_NAME} (riaklo.com, account.riaklo.com and drive.riaklo.com) is run by TWO Gaming LLC, a Texas limited liability company, 709 Stewart St, Killeen, TX 76541, USA ("{APP_NAME}", "we"). We are responsible (the "controller") for the personal data described here. Privacy questions and requests: {PRIVACY_EMAIL}.
+{APP_NAME} (riaklo.com, account.riaklo.com, drive.riaklo.com, docs.riaklo.com and sheets.riaklo.com) is run by TWO Gaming LLC, a Texas limited liability company, 709 Stewart St, Killeen, TX 76541, USA ("{APP_NAME}", "we"). We are responsible (the "controller") for the personal data described here. For privacy questions and requests, email {PRIVACY_EMAIL}.
 
 **Early access (beta).** {APP_NAME} is in an invite-only beta. Features are still changing, and during the beta {APP_NAME} is for personal use only.
 
@@ -12,16 +12,19 @@ Your {APP_NAME} account (account.riaklo.com) is also how you sign in to Kofra Ma
 
 ## 3. Two kinds of data
 - **Your account data**: who you are as our member, how you pay and how you use the service. We decide how it is used, and this policy explains how.
-- **Your files**: what you upload to {APP_NAME} Drive, plus the file and folder names you give them. We use these only to provide the service to you. We do not look at, scan, analyse, sell or use the contents of your files for anything else, and we never use them to train AI models. If your files contain other people's personal data, you are responsible for having it.
+- **Your content** includes your Drive files and their names and folders, your Docs documents and your Sheets spreadsheets, including formulas and saved versions. We process it to provide the service to you, including saving, opening, calculating and exporting your content. We do not scan or sell your content, and we never use Drive, Docs or Sheets content to train AI models. Section 6 explains when limited access is allowed. If your content contains other people's personal data, you are responsible for having it.
 
 ## 4. What we collect
 - **Account:** your email address and the passkeys you set up. For a passkey we store only its public key; the private key never leaves your device. We store no passwords. We also keep the date you accepted our Terms and which version you accepted.
 - **Sessions:** a record of each signed-in session (when it started and was last used, the device's browser and its IP address), so you can see your sessions and sign out of them.
 - **Drive data:** your files, and their names, folders, sizes, types and dates. We also keep Trash contents and the share links you create (when each was made, when it expires and whether it was revoked).
+- **Docs** stores a version of your document text and formatting as Markdown each time you save.
+- **Sheets** stores a version of your grid size, cell contents and formulas each time you save.
+- **Docs and Sheets** also keep a database record linking the saved item to your account, with the current version and save time.
 - **Billing (when paid plans open):** our payment provider, Stripe, collects your card or payment details, and we never see the full card number. We keep your plan, your Stripe customer reference, invoices, payments, refunds, the billing name and address you give, and your consent to automatic renewal.
 - **Usage:** how much you store and transfer, and your usage totals for billing. We use these to bill you, show your storage meter and run the service.
 - **Security records:** sign-ins, failed sign-ins, sign-in link requests, passkey changes, session sign-outs and administrative actions, with the IP address and browser (user agent) involved.
-- **Service logs and traces:** for each request to our sites and apps, the address or operation, response, timings, the Cloudflare data center, browser and device details, error details and a request reference code. These logs never contain sign-in links, session or share-link codes, passkey data, file names or file contents.
+- **Service logs and traces** can include the request path or operation, response, timings, the Cloudflare data center, browser and device details, error details and a request ID. We use the request ID to find diagnostics when you ask for help. Logs and traces exclude sign-in links, session or share-link codes, passkey data and the names, titles and contents of your Drive files, Docs and Sheets.
 - **Website measurement:** Cloudflare adds a small cookieless script to every page, including signed-in pages and public share pages, to measure speed and errors. It sets no cookies, does not store your IP address and does not track you across other sites.
 - **People who open a share link:** if someone opens a file you shared, we record the visit in our service logs (as above) and in website measurement, but we ask them for nothing and set no tracking cookies.
 - **Messages:** what you send us by email or through support, the reports you make about content, and the service emails we send you (sign-in links, security alerts, receipts, deletion warnings).
@@ -31,7 +34,7 @@ We do not use advertising trackers, and we do not sell or "share" personal data 
 ## 5. Why we use it, and our legal basis
 | Use | Legal basis (EU/UK) |
 |---|---|
-| Providing your account, sign-in, Drive and support | Contract |
+| Providing your account, sign-in, Drive, Docs, Sheets and support | Contract |
 | Billing, invoices, tax and accounting | Contract; legal obligation |
 | Keeping accounts and the service secure; preventing fraud and abuse; handling reports about shared content | Legitimate interests (keeping {APP_NAME} and its members safe); legal obligation |
 | Finding and fixing errors; measuring and improving speed and reliability; planning capacity and cost | Legitimate interests (running a reliable service) |
@@ -40,11 +43,11 @@ We do not use advertising trackers, and we do not sell or "share" personal data 
 | Answering legal requests; enforcing our Terms | Legal obligation; legitimate interests |
 
 ## 6. Who can see your data
-**Our side.** People who work for us, and the automated tools (including AI assistants) that help us run {APP_NAME}, may open your files or account data only to provide the service, to fix a problem you ask us to look at, to handle a report about content you shared, or when the law requires it. Access is limited to what the task needs, and it is logged.
+**Our side.** We limit access by staff and automated tools, including AI assistants, to what is needed to provide the service, fix a problem you ask us to look at, handle a report about content you shared, or comply with the law. We log staff access.
 
 **Service providers.** We never sell personal data. These providers process it for us under contract and only to run {APP_NAME}:
-- **Cloudflare, Inc.** (United States, global network): hosting, computing, account and file-information databases, logs, traces and website measurement.
-- **Kofra** (our own storage service, run by TWO Gaming LLC): stores your files. Kofra keeps extra copies on **encrypted backup storage networks**, which are independent third-party networks that help files survive outages. Before a file leaves our systems it is encrypted with its own key. These networks never get the keys. They, and anyone else who can reach them, see only unreadable encrypted pieces, never file names, account details or contents. The networks copy data between servers around the world, and nobody can erase copies from them. When a file is deleted we destroy its key, so those copies can never be read again by anyone, including us.
+- **Cloudflare, Inc.** (United States, global network) provides hosting, computing, account and app databases, logs, traces and website measurement.
+- **Kofra**, a storage service run by TWO Gaming LLC, stores Drive files and saved Docs and Sheets versions. Kofra uses independent **encrypted backup storage networks** to help content survive outages. Kofra encrypts each stored object with a separate key before sending it to those networks, which receive only encrypted pieces. Kofra holds the keys. Encrypted pieces can remain on those networks after key erasure and become permanently unreadable when Kofra destroys the corresponding keys.
 - **Stripe** (United States / Ireland): payments, tax calculation and fraud checks. Stripe also acts as an independent controller for its own legal duties.
 - **{EMAIL_PROVIDER}** ({EMAIL_PROVIDER_LOCATION}): sending sign-in links and service emails.
 
@@ -60,15 +63,20 @@ We are based in Texas, USA, and some providers are in the United States and else
 | Data | Kept for |
 |---|---|
 | Account data | While your account is open, then for the 30-day download window after you close it, then deleted |
-| Your files and their names and folders | Until you delete them. Deleted files sit in Trash for 30 days, where you can restore them, and are then deleted automatically. When you close your account, you have 30 days to download your files, and then they are deleted. Deleted files are removed from our backups within {BACKUP_PURGE_DAYS} days. Their copies on encrypted backup networks become permanently unreadable within {KEY_ERASURE_DAYS} days, when we destroy their keys |
+| Drive files, names and folders | Until you delete them. Files in Trash can be restored for 30 days and are then deleted automatically |
+| Docs and Sheets content and metadata | We keep the current save until you delete the item or your account is closed. Superseded versions expire 30 days after replacement. Deleting an item removes its active database record and all its saved versions from live storage, including copies left by interrupted saves |
+| Suite content after you request account closure | You have 30 days to download your content. Docs and Sheets are read-only during that window. When it ends, we start permanent deletion from live storage, including all versions and interrupted-save copies |
+| Kofra backups and encryption keys | Our launch targets, measured from permanent deletion from live storage, are 1 day to remove recoverable backup copies and 1 day to destroy the keys that can decrypt copies on encrypted backup networks |
+| Cloudflare D1 database restore history | Deleted database records may remain in point-in-time restore history for up to 30 days |
 | Share links | Until they expire or you revoke them, or the file is deleted. The record that a link existed is kept with your security records |
 | Session records | Until the session ends or expires, then kept as security records |
-| Security records | 400 days. The IP address and browser in them are cleared after 12 months. A deleted record can stay in database backups for up to 30 more days |
+| Security records | 400 days. The IP address and browser in them are cleared after 12 months |
 | Billing records, invoices and the usage records used for billing | 7 years after the year of the transaction (tax and accounting law) |
 | Terms acceptance and automatic-renewal consent records | Account life + 3 years (proof in a dispute) |
-| Service logs and traces | {SERVICE_LOG_DAYS} days |
+| Service logs and traces | 7 days |
 | Website measurement | Cloudflare keeps detailed data for 7 days and totals for up to 6 months |
 | Support emails and content reports | 3 years after the matter is closed. Copyright notices and counter-notices are kept for the life of the related account + 3 years (repeat-infringer records) |
+| Content download cooldown record | Cleared starting 24 hours after your last admitted suite download |
 | Totals not linked to any person (for example total storage per day across all members) | Indefinitely |
 
 We keep data longer only where the law requires it or to deal with a legal claim, and only for that purpose.
@@ -79,9 +87,17 @@ We use encryption in transit (TLS) and at rest, with a separate key for each sto
 ## 11. Your rights
 Wherever you live, you can ask us to **access, correct, export or delete** your personal data, and to stop product emails. In the EU, EEA, UK and Switzerland you can also **object** to uses based on legitimate interests, **restrict** use, **withdraw consent** at any time, and **complain** to your data protection authority. US state residents (for example California, Colorado, Virginia) have the rights their state gives, including the rights to know, delete and correct, and to opt out of sale, sharing or targeted advertising. We do none of those, and we honour Global Privacy Control signals. We will not treat you differently for using your rights.
 
-You can download files through the app that stores them, delete files, sign out of sessions and close your account. The suite content download, when available, includes current app content and a manifest of anything skipped. It excludes account, billing and support records, old versions, and formulas unless Sheets includes them in its export. We stream the ZIP to you and delete its cooldown record after 24 hours.
+You can download and delete content in the app that stores it, sign out of sessions and close your account.
 
-To request missing content, records or a copy of your personal data, email {PRIVACY_EMAIL}. We answer within one month (45 days for US state requests) and may need to confirm it's you. Someone acting for you needs your written permission.
+### Suite content download
+
+When available, the signed-in suite content download streams a ZIP to your device without storing a copy. It includes your Drive files, your current Docs save as Markdown and your current Sheets save as CSV with calculated values. The manifest lists empty apps and identifies omissions, including when a download reaches the limit of 2,000 entries, 2 GiB or five minutes. Use the individual app downloads for content left out of the ZIP.
+
+The ZIP excludes earlier versions, stored Sheets formulas, and account, billing and support records. To get your stored formulas, choose **Export saved JSON with formulas** in Sheets. To ask for missing content, records or a copy of your personal data, email {PRIVACY_EMAIL}. We answer within one month (45 days for US state requests) and may need to confirm it's you. Someone acting for you needs your written permission.
+
+### Support
+
+For help with Drive, Docs, Sheets or a download, email {SUPPORT_EMAIL}. Include your reply address, the request ID shown on the page, the time of the problem and a short description. Leave out passwords, sign-in links and private content. Only staff assigned to your case can access those details, and we log their access. To request a copy or deletion of your support data, email {PRIVACY_EMAIL}.
 
 ## 12. Age
 {APP_NAME} is for people aged 18 or over. We do not knowingly collect data from anyone under 18. If we learn that we have, we close the account and delete the data.
