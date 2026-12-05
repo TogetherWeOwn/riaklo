@@ -119,8 +119,12 @@ else:
     assert 'href="/pricing"' not in home, 'Home linked to disabled pricing'
     check_after_deploy(base + '/pricing', 404)
 privacy = check_after_deploy(base + '/legal/privacy', 200, title=f'{app} Privacy Policy')
+draft = os.environ.get('LEGAL_DRAFT') == 'true'
+if draft:
+    assert 'Draft preview with synthetic configuration' in unescape(privacy), 'Draft legal page omitted its banner'
+    assert '<meta name="robots" content="noindex"' in privacy, 'Draft legal page omitted noindex'
 privacy_effective_date = os.environ.get('PRIVACY_EFFECTIVE_DATE', '').strip()
-if privacy_effective_date:
+if privacy_effective_date and not draft:
     assert f'<p>— Effective {privacy_effective_date}</p>' in unescape(privacy), 'Privacy notice showed the wrong effective date'
 check_after_deploy(base + '/legal/terms', 200, title=f'{app} Terms of Service')
 signup = base + '/signup'

@@ -9,6 +9,13 @@ export function isLegalPreview(url: URL, binding: string | undefined) {
     (binding === 'true' && url.hostname.endsWith('.workers.dev'));
 }
 
+// Closed beta: the production deployment serves the draft documents (synthetic
+// configuration, banner on) until the public launch gate publishes the final
+// ones. The release gate refuses draft mode once public sign-up is open.
+export function isLegalDraft(binding: string | undefined) {
+  return binding === 'true';
+}
+
 const fields = {
   APP_NAME: Boolean,
   LEGAL_EFFECTIVE_DATE: (value: string) => {

@@ -4,7 +4,7 @@ import previewSource from './preview.json?raw';
 import privacy from './privacy.md?raw';
 import terms from './terms.md?raw';
 import { versionOfTerms } from './acceptance';
-import { isLegalPreview, renderLegal } from './render';
+import { isLegalDraft, isLegalPreview, renderLegal } from './render';
 
 const config = JSON.parse(configSource);
 const previewConfig = JSON.parse(previewSource);
@@ -20,9 +20,10 @@ export function legalDocument(
   url: URL,
   appName: string,
   previewBinding?: string,
-  privacyEffectiveDate?: string
+  privacyEffectiveDate?: string,
+  draftBinding?: string
 ) {
-  const preview = isLegalPreview(url, previewBinding);
+  const preview = isLegalPreview(url, previewBinding) || isLegalDraft(draftBinding);
   const values = { ...(preview ? previewConfig : config), APP_NAME: appName };
   try {
     return {

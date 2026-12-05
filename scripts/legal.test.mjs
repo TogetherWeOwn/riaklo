@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { acceptTerms, versionOfTerms } from '../src/lib/server/legal/acceptance.ts';
-import { isLegalPreview, renderLegal } from '../src/lib/server/legal/render.ts';
+import { isLegalDraft, isLegalPreview, renderLegal } from '../src/lib/server/legal/render.ts';
 import { checkSupportDns } from './check-support-dns.mjs';
 
 const directory = new URL('../src/lib/server/legal/', import.meta.url);
@@ -18,6 +18,12 @@ test('hosted drafts require the preview binding and a workers.dev hostname', () 
   assert.equal(isLegalPreview(worker, undefined), false);
   assert.equal(isLegalPreview(new URL('https://account.example.com'), 'true'), false);
   assert.equal(isLegalPreview(new URL('http://127.0.0.1'), undefined), true);
+});
+
+test('draft documents are opt-in through their own binding, never the preview hostname rule', () => {
+  assert.equal(isLegalDraft('true'), true);
+  for (const binding of ['false', '', undefined, 'TRUE', '1']) assert.equal(isLegalDraft(binding), false);
+  assert.equal(isLegalPreview(new URL('https://account.example.com'), 'true'), false);
 });
 
 test('both drafts render with configured text, semantic headings and a valid privacy policy link', () => {
