@@ -18,6 +18,10 @@ export const actions: Actions = {
       return fail(400, { message: 'Check the reply address, request ID, UTC time, and description.' });
     }
     try {
+      const { success } = await locals.env.SUPPORT_RATE_LIMIT!.limit({
+        key: request.headers.get('cf-connecting-ip') ?? 'unknown'
+      });
+      if (!success) return fail(429, { message: 'Too many reports. Try again in a minute.' });
       await locals.env.SUPPORT_DB!.prepare(`INSERT INTO support_cases
         (id, reply_address, request_id, incident_time, description) VALUES (?, ?, ?, ?, ?)`)
         .bind(crypto.randomUUID(), report.replyAddress, report.requestId, report.incidentTime, report.description)

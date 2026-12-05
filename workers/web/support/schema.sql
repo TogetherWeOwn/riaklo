@@ -6,7 +6,8 @@ CREATE TABLE support_cases (
     description TEXT NOT NULL,
     closed_at TEXT,
     purge_at TEXT,
-    notified_at TEXT
+    notified_at TEXT,
+    CHECK ((closed_at IS NULL) = (purge_at IS NULL))
 );
 
 CREATE INDEX support_cases_address ON support_cases (reply_address, id);

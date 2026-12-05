@@ -2,6 +2,7 @@ import { createRemoteJWKSet, jwtVerify } from 'jose';
 
 export interface SupportEnv {
   SUPPORT_INTAKE_ENABLED?: string;
+  SUPPORT_RATE_LIMIT?: RateLimit;
   SUPPORT_DB?: D1Database;
   SUPPORT_EMAIL_ROUTE?: SendEmail;
   SUPPORT_EMAIL_FROM?: string;
@@ -20,7 +21,7 @@ function isEmail(value: string) {
 
 export function intakeReady(env: SupportEnv) {
   return env.SUPPORT_INTAKE_ENABLED === 'true'
-    && Boolean(env.SUPPORT_DB && env.SUPPORT_EMAIL_ROUTE)
+    && Boolean(env.SUPPORT_DB && env.SUPPORT_EMAIL_ROUTE && env.SUPPORT_RATE_LIMIT)
     && isEmail(env.SUPPORT_EMAIL_FROM ?? '')
     && isEmail(env.SUPPORT_EMAIL ?? '');
 }
@@ -49,7 +50,7 @@ export function parseReport(form: URLSearchParams) {
   const replyAddress = form.get('replyAddress')!.trim();
   const requestId = form.get('requestId')!.trim().toLowerCase();
   const time = form.get('incidentTime')!.trim();
-  const description = form.get('description')!.trim();
+  const description = form.get('description')!.replaceAll('\r\n', '\n').trim();
   if (!isEmail(replyAddress) || !requestIdPattern.test(requestId)) return null;
   if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(time)) return null;
   const date = new Date(`${time}:00Z`);
@@ -87,11 +88,11 @@ export async function supportOperation(db: D1Database, actor: string, value: unk
   if (!value || typeof value !== 'object' || !('operation' in value)) return null;
   const operation = value.operation;
   if (operation === 'find') {
-    const query = 'query' in value ? value.query : '';
-    const after = 'after' in value ? value.after : '';
-    if (typeof query !== 'string' || typeof after !== 'string' || (after && !caseIdPattern.test(after))) {
-      return null;
-    }
+    if ('query' in value && typeof value.query !== 'string') return null;
+    if ('after' in value && typeof value.after !== 'string') return null;
+    const query = 'query' in value ? (value.query as string).toLowerCase() : '';
+    const after = 'after' in value ? (value.after as string).toLowerCase() : '';
+    if (after && !caseIdPattern.test(after)) return null;
     const match = query === '' ? 'closed_at IS NULL'
       : isEmail(query) ? 'reply_address = ?'
       : caseIdPattern.test(query) ? '(id = ? OR request_id = ?)'
@@ -109,8 +110,9 @@ export async function supportOperation(db: D1Database, actor: string, value: unk
     return { reports: page.results };
   }
   if (operation !== 'export' && operation !== 'close' && operation !== 'delete') return null;
-  const id = 'id' in value ? value.id : null;
-  if (typeof id !== 'string' || !caseIdPattern.test(id)) return null;
+  if (!('id' in value) || typeof value.id !== 'string') return null;
+  const id = value.id.toLowerCase();
+  if (!caseIdPattern.test(id)) return null;
 
   if (operation === 'export') {
     const [selected] = await db.batch([

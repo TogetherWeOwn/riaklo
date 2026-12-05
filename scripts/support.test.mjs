@@ -46,6 +46,7 @@ async function fixture(t, enabled) {
       SUPPORT_EMAIL: 'support@example.test'
     },
     d1Databases: { SUPPORT_DB: 'support-fixture' },
+    ratelimits: { SUPPORT_RATE_LIMIT: { namespace_id: '1001', simple: { limit: 2, period: 60 } } },
     email: {
       send_email: [{
         name: 'SUPPORT_EMAIL_ROUTE',
@@ -133,7 +134,7 @@ test('only the four report fields reach staff, and case operations are audited a
   assert.equal(await db.prepare('SELECT count(*) AS total FROM support_access_log').first('total'), 0);
 
   const jwt = await token('staff-queue');
-  const result = await staff({ operation: 'find', query: report.requestId }, jwt);
+  const result = await staff({ operation: 'find', query: report.requestId.toUpperCase() }, jwt);
   assert.equal(result.status, 200);
   const { reports: [saved] } = await result.json();
   const id = saved.id;
@@ -145,7 +146,7 @@ test('only the four report fields reach staff, and case operations are audited a
   assert.equal(notice.status, 200, await notice.text());
   assert.ok(await db.prepare('SELECT notified_at FROM support_cases WHERE id = ?').bind(id).first('notified_at'));
 
-  const exported = await staff({ operation: 'export', id }, jwt);
+  const exported = await staff({ operation: 'export', id: id.toUpperCase() }, jwt);
   assert.equal(exported.headers.get('content-disposition'), 'attachment; filename="support-report.json"');
   assert.deepEqual(await exported.json(), { report: saved });
   assert.deepEqual(await (await staff({ operation: 'close', id }, jwt)).json(), { changed: true });
@@ -164,8 +165,11 @@ test('only the four report fields reach staff, and case operations are audited a
   assert.equal((await fetch('/cdn-cgi/local/scheduled')).status, 200);
   assert.equal(await db.prepare('SELECT count(*) AS total FROM support_cases').first('total'), 0);
 
-  await postReport(report);
+  const multiline = 'Synthetic note.\n'.padEnd(500, 'x');
+  assert.equal((await postReport({ ...report, description: multiline.replace('\n', '\r\n') })).status, 303);
   const open = await db.prepare('SELECT id FROM support_cases').first('id');
+  assert.equal(await db.prepare('SELECT description FROM support_cases WHERE id = ?').bind(open).first('description'), multiline);
+  assert.equal((await postReport(report)).status, 429);
   assert.deepEqual(await (await staff({ operation: 'delete', id: open }, jwt)).json(), { changed: true });
   assert.equal(await db.prepare('SELECT count(*) AS total FROM support_cases').first('total'), 0);
   assert.equal(await db.prepare("SELECT result_count FROM support_access_log WHERE operation = 'delete'").first('result_count'), 1);
