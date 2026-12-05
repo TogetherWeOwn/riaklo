@@ -1,0 +1,5 @@
+# Known false positives for the full-history gitleaks scan (CI "Secret scan" job and the Boat overflow runner).
+# Each line is a gitleaks fingerprint (commit:file:rule:line). Only add a line after checking the value is not a
+# real secret. Both values below are the obviously fake fixture "0123456789abcdef..." added in #30.
+06ec4a4337daf4177b9f894f08e215f5a52ff414:workers/api/tests/auth.test.mjs:generic-api-key:19
+06ec4a4337daf4177b9f894f08e215f5a52ff414:scripts/observability.test.mjs:generic-api-key:9
