@@ -42,17 +42,32 @@ database uses the Time Travel storage backend.
 ## Rehearse on staging
 
 Use a disposable `workers.dev` Worker and its own D1 database. Apply
-`workers/api/migrations` and seed synthetic accounts and related rows at the
-scale you intend to verify. Record SQL counts and SHA-256 hashes of the complete
-rows in a stable order, with a consistent encoding for every run. Capture a
-bookmark after seeding. Apply a delete that cascades to dependent rows and an
-update on surviving rows, then verify both changes. Restore to the bookmark
-and compare the full fingerprints and schema with the baseline. Time each
-step and measure restore through verification against the one-day target.
+`workers/api/migrations` before seeding a small synthetic fixture. Keep each
+disposable cloud D1 at **5,000 written rows total or fewer**. Budget for
+migrations and seeding together, including index and trigger writes. Size the
+fixture locally before running it on cloud D1. Leave room for the rehearsal's
+updates and cascades. Use the database's D1 analytics in the Cloudflare dashboard
+to track cumulative writes from creation, including Wrangler migration runs.
+For individual queries, use `rows_written` in the query response.
 
-From the repository root, use the staging credential and the exact site key
-(`ts-<project>-<key>`). Record the deletion output and confirm both resources
-are absent.
+Record SQL counts and SHA-256 hashes of the complete rows in a stable order,
+with a consistent encoding for every run. Capture a bookmark after seeding.
+Apply a delete that cascades to dependent rows and an update on surviving rows,
+then verify both changes. Restore to the bookmark and compare the full
+fingerprints and schema with the baseline.
+
+Run large fixtures and measure migration, seeding, and verification times in
+local D1 with `wrangler d1 execute --local` or Miniflare. When cloud timing is
+essential for assessing the one-day recovery target, measure Time Travel
+through verification on one existing, already-seeded rehearsal database. The
+same 5,000-write cap covers all runs on that database. Reuse its site key and
+baseline bookmark, and finish the timing runs within its normal sweep window.
+If no eligible database is available, record the local measurements and omit
+cloud timing.
+
+After the final run, clean up the disposable site from the repository root with
+the staging credential and the exact site key (`ts-<project>-<key>`). Record
+the deletion output and confirm both resources are absent.
 
 ```sh
 python3 .github/scripts/test_site_sweep.py --project riaklo --workers-and-d1 \
