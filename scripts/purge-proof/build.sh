@@ -43,7 +43,7 @@ docs="$(checkout riaklo-docs "${PURGE_PROOF_DOCS_DIR:-}")"
 sheets="$(checkout riaklo-sheets "${PURGE_PROOF_SHEETS_DIR:-}")"
 
 for dir in "$root" "$root/workers/api"; do
-  (cd "$dir" && [[ -x node_modules/.bin/wrangler ]] || npm ci --no-audit --no-fund >&2)
+  if [[ ! -x "$dir/node_modules/.bin/wrangler" ]]; then (cd "$dir" && npm ci --no-audit --no-fund >&2); fi
 done
 build_wasm "$root/workers/api"
 build_wasm "$drive/workers/api"
