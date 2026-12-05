@@ -1,5 +1,5 @@
 import { Resolver } from 'node:dns/promises';
-import { readFileSync } from 'node:fs';
+import { readFileSync, realpathSync } from 'node:fs';
 
 const dnsName = /^(?=.{1,253}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/i;
 
@@ -9,11 +9,11 @@ function hasSpf(records) {
 }
 
 function hasDmarc(records) {
-  const policies = records.map((chunks) => chunks.join('')).filter((txt) => /^v *= *DMARC1(?: *;| *$)/.test(txt));
+  const policies = records.map((chunks) => chunks.join(''))
+    .filter((txt) => /^[vV][ \t]*=[ \t]*DMARC1[ \t]*(?:;|$)/.test(txt));
   if (policies.length !== 1) return false;
-  const tags = policies[0].split(';').map((tag) => tag.trim());
-  return /^p *= *(none|quarantine|reject)$/.test(tags[1] ?? '') &&
-    tags.filter((tag) => /^p *=/.test(tag)).length === 1;
+  const requests = policies[0].split(';').map((tag) => tag.trim()).filter((tag) => /^p[ \t]*=/i.test(tag));
+  return requests.length === 1 && /^p[ \t]*=[ \t]*(none|quarantine|reject)$/i.test(requests[0]);
 }
 
 export async function checkSupportDns(supportEmail, resolver = new Resolver({ timeout: 3000, tries: 2 })) {
@@ -49,7 +49,8 @@ export async function checkSupportDns(supportEmail, resolver = new Resolver({ ti
   return domain;
 }
 
-if (import.meta.main) {
+const isMain = import.meta.main ?? (process.argv[1] && realpathSync(process.argv[1]) === import.meta.filename);
+if (isMain) {
   const config = new URL('../src/lib/server/legal/config.json', import.meta.url);
   try {
     const { SUPPORT_EMAIL } = JSON.parse(readFileSync(config, 'utf8'));

@@ -43,14 +43,14 @@ test('unresolved markers and invalid values fail the same renderer used by the p
   assert.match(renderLegal(terms, { ...config, DMCA_AGENT: '<script>hello</script>' }), /&lt;script&gt;hello&lt;\/script&gt;/);
 });
 
-test('support mail preflight checks the configured domain and joins split TXT strings', async () => {
+test('support mail preflight handles split TXT strings and a mixed-case DMARC policy', async () => {
   const mailDns = {
     async resolveMx(name) {
       assert.equal(name, 'mail.example.test.');
       return [{ priority: 10, exchange: 'mx.example.test' }];
     },
     async resolveTxt(name) {
-      if (name === '_dmarc.mail.example.test.') return [['v=DMARC1; ', 'p=reject']];
+      if (name === '_dmarc.mail.example.test.') return [['v=DMARC1; rua=mailto:reports@example.test; ', 'p=Reject']];
       assert.equal(name, 'mail.example.test.');
       return [['unrelated verification token'], ['v=spf1 ', 'include:sender.example.test -all']];
     }
