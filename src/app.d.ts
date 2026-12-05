@@ -8,6 +8,7 @@ declare global {
         LEGAL_PREVIEW?: string;
         PRIVACY_EFFECTIVE_DATE?: string;
         PRICING_PAGE_ENABLED?: string;
+        PAID_BILLING_ENABLED?: string;
         MEMBER_SUITE?: import('#lib/server/account-suite.ts').AccountSuitePage;
         MEMBER_SESSIONS?: {
           csrf_token: string;

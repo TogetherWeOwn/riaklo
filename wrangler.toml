@@ -39,8 +39,8 @@ preview_urls = false
 routes = []
 
 [env.production.vars]
-PRICING_PAGE_ENABLED = "false"
-ACCOUNT_SIGNUP_URL = "https://account.riaklo.com/signin"
+PRICING_PAGE_ENABLED = "true"
+PAID_BILLING_ENABLED = "false"
 SUPPORT_INTAKE_ENABLED = "false"
 
 [env.test.vars]

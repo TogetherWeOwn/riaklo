@@ -14,6 +14,7 @@ const destinations = Object.fromEntries(["drive", "docs", "sheets"].map((app) =>
 export const suiteVars = {
   SUITE_NAV_ENABLED: "true",
   BILLING_TEST_ENABLED: "true",
+  PAID_BILLING_ENABLED: "true",
   BILLING_METERING_TEST_ENABLED: "true",
   BILLING_CATALOG: JSON.stringify(catalog),
   SUITE_APP_LINKS: JSON.stringify(destinations),

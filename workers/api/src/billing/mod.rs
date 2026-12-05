@@ -135,10 +135,16 @@ pub(super) async fn serve(req: Request, env: &Env, request_id: &str) -> Result<R
     result.or_else(|_| api_error("billing_unavailable", 503, request_id))
 }
 
-fn test_issuer(env: &Env) -> Result<Option<url::Url>> {
-    if env
-        .var("BILLING_TEST_ENABLED")
+fn paid_billing_enabled(env: &Env) -> bool {
+    env.var("PAID_BILLING_ENABLED")
         .is_ok_and(|value| value.to_string() == "true")
+}
+
+fn test_issuer(env: &Env) -> Result<Option<url::Url>> {
+    if paid_billing_enabled(env)
+        && env
+            .var("BILLING_TEST_ENABLED")
+            .is_ok_and(|value| value.to_string() == "true")
     {
         return Ok(auth::account_issuer(env)?
             .filter(|issuer| issuer.host_str().is_some_and(test_host) && issuer.port().is_none()));
@@ -147,8 +153,10 @@ fn test_issuer(env: &Env) -> Result<Option<url::Url>> {
 }
 
 pub(super) fn reconciliation_cron(env: &Env, cron: &str) -> bool {
-    env.var("BILLING_RECON_TEST_CRON")
-        .is_ok_and(|value| value.to_string() == cron)
+    paid_billing_enabled(env)
+        && env
+            .var("BILLING_RECON_TEST_CRON")
+            .is_ok_and(|value| value.to_string() == cron)
 }
 
 pub(super) async fn run_reconciliation(env: &Env, checked_at: u64, request_id: &str) -> Result<()> {
@@ -162,6 +170,9 @@ fn test_host(host: &str) -> bool {
 
 impl<'a> Billing<'a> {
     fn new(env: &'a Env, issuer: &url::Url, request_id: &'a str) -> Result<Self> {
+        if !paid_billing_enabled(env) {
+            return Err(unavailable());
+        }
         let key = env.secret("STRIPE_TEST_SECRET_KEY")?.to_string();
         if !stripe::stripe_id(&key, "sk_test_") && !stripe::stripe_id(&key, "rk_test_") {
             return Err(unavailable());

@@ -21,7 +21,11 @@ on:
         description: Successful CI run ID for an open same-repository PR or the exact main commit
         type: string
       test_pricing:
-        description: Enable synthetic catalog pricing on this test site
+        description: Enable the paid catalog preview on this test site
+        type: boolean
+        default: false
+      test_free_pricing:
+        description: Verify free-only pricing against a synthetic paid catalog
         type: boolean
         default: false
 
@@ -123,6 +127,8 @@ jobs:
       - name: Test the test-site sweeper
         if: github.event_name != 'pull_request'
         run: PYTHONPATH=.github/scripts python3 -B -m unittest discover -s .github/scripts/tests -p 'test_test_site_sweep.py'
+      - name: Test the production flag preflight
+        run: PYTHONPATH=.github/scripts python3 -B -m unittest discover -s .github/scripts/tests -p 'test_release_preflight.py'
       - run: npm ci --no-audit --no-fund
       - run: npm run check
       - run: npm run build
@@ -163,7 +169,7 @@ jobs:
           export BILLING_CATALOG ACCOUNT_SIGNUP_URL
           node_modules/.bin/wrangler dev --config wrangler.toml --local --ip 127.0.0.1 --port 8788 --env test \
             --var "APP_NAME:$APP_NAME" --var "GIT_SHA:$GIT_SHA" --var "CF_WEB_ANALYTICS_TOKEN:$CF_WEB_ANALYTICS_TOKEN" \
-            --var "PRICING_PAGE_ENABLED:true" --var "BILLING_CATALOG:$BILLING_CATALOG" \
+            --var "PRICING_PAGE_ENABLED:true" --var "PAID_BILLING_ENABLED:true" --var "BILLING_CATALOG:$BILLING_CATALOG" \
             > "$RUNNER_TEMP/pricing-worker.log" 2>&1 &
           worker_pid=$!
           trap 'kill "$worker_pid" 2>/dev/null || true' EXIT
@@ -303,6 +309,7 @@ jobs:
           GIT_SHA: ${{ steps.candidate.outputs.revision }}
           LANE: ${{ inputs.lane }}
           TEST_PRICING: ${{ inputs.test_pricing }}
+          TEST_FREE_PRICING: ${{ inputs.test_free_pricing }}
           WEB_URL: ${{ vars.WEB_URL }}
           WRANGLER_SEND_METRICS: 'false'
         run: bash scripts/deploy-web.sh test "$LANE" .svelte-kit/test-site
@@ -352,6 +359,9 @@ jobs:
           CF_WEB_ANALYTICS_TOKEN: ${{ vars.CF_WEB_ANALYTICS_TOKEN }}
           WEB_URL: ${{ vars.WEB_URL }}
           PRIVACY_EFFECTIVE_DATE: ${{ vars.PRIVACY_EFFECTIVE_DATE }}
+          RELEASE_RECORD: ${{ inputs.release_record }}
+          PAID_BILLING_RELEASE_APPROVAL: ${{ vars.PAID_BILLING_RELEASE_APPROVAL }}
+          REVISION_COMPACTION_RELEASE_APPROVAL: ${{ vars.REVISION_COMPACTION_RELEASE_APPROVAL }}
           WRANGLER_SEND_METRICS: 'false'
         run: bash scripts/deploy-web.sh production
 

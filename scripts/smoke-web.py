@@ -103,6 +103,18 @@ app = os.environ['APP_NAME']
 home = check_after_deploy(base + '/', 200, title=app)
 if '--pricing' in options:
     check_pricing(home)
+elif '--free-pricing' in options:
+    assert 'href="/pricing"' in home, 'Home omitted the enabled pricing link'
+    html = unescape(check_after_deploy(base + '/pricing', 200, title=f'Pricing · {app}'))
+    assert re.search(r'<h2\b[^>]*\bid="free-beta"[^>]*>Free beta</h2>', html)
+    assert re.search(r'<strong\b[^>]*>\$0</strong>', html), 'Free pricing omitted its zero price'
+    if signup_url := os.environ.get('ACCOUNT_SIGNUP_URL'):
+        assert f'href="{signup_url}"' in html, 'Pricing omitted the account sign-up link'
+    else:
+        assert 'Account sign-up opens when the beta launches.' in html, 'Pricing omitted sign-up availability'
+        assert 'class="signup ' not in html, 'Pricing linked to an unavailable issuer'
+    for paid_content in ('Suite bundle', 'standalone', 'Pay-as-you-go storage', 'GB-month', '$12.00'):
+        assert paid_content not in html, f'Free pricing exposed {paid_content}'
 else:
     assert 'href="/pricing"' not in home, 'Home linked to disabled pricing'
     check_after_deploy(base + '/pricing', 404)

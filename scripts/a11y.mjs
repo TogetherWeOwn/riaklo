@@ -28,6 +28,7 @@ export const bindings = {
   APP_NAME: 'Accessibility fixture',
   CF_WEB_ANALYTICS_TOKEN: '00000000000000000000000000000000',
   PRICING_PAGE_ENABLED: 'true',
+  PAID_BILLING_ENABLED: 'true',
   ACCOUNT_SIGNUP_URL: 'https://account.example.test/signin',
   BILLING_CATALOG: await readFile('crates/core/tests/fixtures/billing-test-mode.json', 'utf8'),
   LEGAL_PREVIEW: 'true',
