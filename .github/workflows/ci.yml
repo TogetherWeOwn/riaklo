@@ -145,6 +145,8 @@ jobs:
         run: node --test scripts/support.test.mjs
       - name: Guard HTML routes, error references and client bundle budgets
         run: node --test scripts/observability.test.mjs
+      - name: Enforce mobile Core Web Vitals budgets
+        run: node scripts/mobile-vitals.mjs
       - name: Smoke-test the Worker locally
         env:
           APP_NAME: Shell test
