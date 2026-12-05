@@ -1,7 +1,10 @@
 import { createRemoteJWKSet, jwtVerify } from 'jose';
+import type { SupportAi } from './support-triage.ts';
 
 export interface SupportEnv {
   SUPPORT_INTAKE_ENABLED?: string;
+  SUPPORT_TRIAGE_ENABLED?: string;
+  SUPPORT_AI?: SupportAi;
   SUPPORT_RATE_LIMIT?: RateLimit;
   SUPPORT_DB?: D1Database;
   SUPPORT_EMAIL_ROUTE?: SendEmail;
@@ -96,30 +99,56 @@ export async function staffActor(request: Request, env: SupportEnv) {
 
 const visible = "(purge_at IS NULL OR purge_at > datetime('now'))";
 const fields = 'id, reply_address, request_id, incident_time, description, closed_at';
+const triageFields = 'triage_category, triage_urgency, triage_app, triage_source';
+const urgencyRank = "CASE triage_urgency WHEN 'high' THEN 0 WHEN 'normal' THEN 1 WHEN 'low' THEN 2 ELSE 1 END";
+const pageSize = 100;
 
-export async function supportOperation(db: D1Database, actor: string, value: unknown) {
+export async function supportOperation(db: D1Database, actor: string, value: unknown, triageEnabled: boolean) {
   if (!value || typeof value !== 'object' || !('operation' in value)) return null;
   const operation = value.operation;
+  const selectedFields = triageEnabled ? `${fields}, ${triageFields}` : fields;
   if (operation === 'find') {
     if ('query' in value && typeof value.query !== 'string') return null;
     if ('after' in value && typeof value.after !== 'string') return null;
     const query = 'query' in value ? (value.query as string).toLowerCase() : '';
     const after = 'after' in value ? (value.after as string).toLowerCase() : '';
-    if (after && !caseIdPattern.test(after)) return null;
     const match = query === '' ? 'closed_at IS NULL'
       : isEmail(query) ? 'reply_address = ?'
       : caseIdPattern.test(query) ? '(id = ? OR request_id = ?)'
       : requestIdPattern.test(query) ? 'request_id = ?' : null;
     if (!match) return null;
-    const where = `${match} AND id > ? AND ${visible} ORDER BY id LIMIT 100`;
-    const args = caseIdPattern.test(query) ? [query, query, after] : query ? [query, after] : [after];
-    const [page] = await db.batch([
-      db.prepare(`SELECT ${fields} FROM support_cases WHERE ${where}`).bind(...args),
+    const queue = triageEnabled && query === '';
+    const rankedCursor = queue && /^([0-2]):(.+)$/.exec(after);
+    const cursorId = rankedCursor ? rankedCursor[2] : after;
+    if (after && !caseIdPattern.test(cursorId)) return null;
+    const args: (string | number)[] = caseIdPattern.test(query) ? [query, query] : query ? [query] : [];
+    let order = 'id';
+    let boundary = 'id > ?';
+    if (queue) {
+      order = `${urgencyRank}, id`;
+      if (after && !rankedCursor) {
+        // Existing staff tools pass a case ID. New cursors carry the rank even if the case is deleted.
+        boundary = `(${order}) > (COALESCE((SELECT ${urgencyRank} FROM support_cases WHERE id = ?), 1), ?)`;
+        args.push(cursorId);
+      } else {
+        boundary = `(${order}) > (?, ?)`;
+        args.push(rankedCursor ? Number(rankedCursor[1]) : -1);
+      }
+    }
+    args.push(cursorId);
+    const where = `${match} AND ${boundary} AND ${visible} ORDER BY ${order} LIMIT ${pageSize}`;
+    const [page] = await db.batch<{ id: string; triage_urgency?: string }>([
+      db.prepare(`SELECT ${selectedFields} FROM support_cases WHERE ${where}`).bind(...args),
       db.prepare(`WITH matched AS (SELECT id FROM support_cases WHERE ${where})
         INSERT INTO support_access_log (actor, operation, case_id, result_count)
         SELECT ?, 'find', matched.id, matched.id IS NOT NULL FROM (SELECT 1)
         LEFT JOIN matched ON 1`).bind(...args, actor)
     ]);
+    if (queue && page.results.length === pageSize) {
+      const last = page.results[pageSize - 1];
+      const rank = last.triage_urgency === 'high' ? 0 : last.triage_urgency === 'low' ? 2 : 1;
+      return { reports: page.results, nextAfter: `${rank}:${last.id}` };
+    }
     return { reports: page.results };
   }
   if (operation !== 'export' && operation !== 'close' && operation !== 'delete') return null;
@@ -129,7 +158,7 @@ export async function supportOperation(db: D1Database, actor: string, value: unk
 
   if (operation === 'export') {
     const [selected] = await db.batch([
-      db.prepare(`SELECT ${fields} FROM support_cases WHERE id = ? AND ${visible}`).bind(id),
+      db.prepare(`SELECT ${selectedFields} FROM support_cases WHERE id = ? AND ${visible}`).bind(id),
       db.prepare(`INSERT INTO support_access_log (actor, operation, case_id, result_count)
         SELECT ?, 'export', ?, count(*) FROM support_cases WHERE id = ? AND ${visible}`)
         .bind(actor, id, id)

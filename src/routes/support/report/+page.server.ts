@@ -1,5 +1,6 @@
 import { error, fail, redirect } from '@sveltejs/kit';
 import { boundedBody, intakeReady, parseReport } from '#lib/server/support.ts';
+import { classifySupportReport } from '#lib/server/support-triage.ts';
 import { withinRateLimit } from '#lib/edge-security.js';
 import type { Actions, PageServerLoad } from './$types';
 
@@ -12,7 +13,7 @@ type ReportFailure = {
 
 export const load: PageServerLoad = ({ locals }) => ({ enabled: intakeReady(locals.env) });
 
-export const actions: Actions = {
+export const actions = {
   default: async ({ request, url, locals }) => {
     if (!intakeReady(locals.env)) error(404, 'Support reports are currently closed.');
     if (request.headers.get('origin') !== url.origin) error(403, 'Submit this form from the support page.');
@@ -34,13 +35,25 @@ export const actions: Actions = {
       }
       const { values, errors, report } = parsed;
       if (!report) return fail<ReportFailure>(400, { message: 'Correct the following fields and try again.', values, errors });
-      await locals.env.SUPPORT_DB!.prepare(`INSERT INTO support_cases
+      const db = locals.env.SUPPORT_DB!;
+      const fields = [crypto.randomUUID(), report.replyAddress, report.requestId, report.incidentTime, report.description];
+      if (locals.env.SUPPORT_TRIAGE_ENABLED === 'true') {
+        const triage = await classifySupportReport(report.description, locals.env.SUPPORT_AI);
+        await db.prepare(`INSERT INTO support_cases
+          (id, reply_address, request_id, incident_time, description,
+           triage_category, triage_urgency, triage_app, triage_source)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+          .bind(...fields, triage.category, triage.urgency, triage.app, triage.source)
+          .run();
+        return { acknowledgement: { requestId: report.requestId } };
+      }
+      await db.prepare(`INSERT INTO support_cases
         (id, reply_address, request_id, incident_time, description) VALUES (?, ?, ?, ?, ?)`)
-        .bind(crypto.randomUUID(), report.replyAddress, report.requestId, report.incidentTime, report.description)
+        .bind(...fields)
         .run();
     } catch {
       return fail<ReportFailure>(503, { message: 'We could not save your report. Try again.', values: parsed?.values });
     }
     redirect(303, '/support/report/received');
   }
-};
+} satisfies Actions;
