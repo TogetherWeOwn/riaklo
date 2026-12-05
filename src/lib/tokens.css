@@ -7,6 +7,7 @@
   --suite-color-muted: #505a72;
   --suite-color-accent: #3730a3;
   --suite-color-border: #d7dbea;
+  --suite-color-control-border: #68738a;
   --suite-space-1: 0.5rem;
   --suite-space-2: 1rem;
   --suite-space-3: 1.5rem;
@@ -24,5 +25,6 @@
     --suite-color-muted: #b7c0d8;
     --suite-color-accent: #c1bdff;
     --suite-color-border: #434d66;
+    --suite-color-control-border: #9aa8c2;
   }
 }

@@ -23,8 +23,8 @@
 
 {#snippet suiteNavigation()}
   <nav aria-label="Suite">
-    <a href="/account/apps">Apps</a>
-    <a href="/account/plan">Your plan</a>
+    <a href="/account/apps" aria-current={page.route.id === '/account/apps' ? 'page' : undefined}>Apps</a>
+    <a href="/account/plan" aria-current={page.route.id === '/account/plan' ? 'page' : undefined}>Your plan</a>
     <a href="/">Account</a>
   </nav>
 {/snippet}
@@ -47,5 +47,12 @@
 
   a {
     color: var(--suite-color-accent);
+    display: inline-flex;
+    align-items: center;
+    min-block-size: 1.5rem;
+  }
+
+  a[aria-current="page"] {
+    font-weight: 700;
   }
 </style>

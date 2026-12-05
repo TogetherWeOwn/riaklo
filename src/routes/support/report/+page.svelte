@@ -10,14 +10,17 @@
 {#if data.enabled}
   <p>Copy the request ID shown with the error. All fields are required.</p>
   {#if form?.message}
-    <p role="alert">{form.message} Request ID <code data-request-id></code></p>
+    <!-- svelte-ignore a11y_autofocus (focus the error summary after a failed submission) -->
+    <p id="report-error" role="alert" tabindex="-1" autofocus>{form.message} Request ID <code data-request-id></code></p>
   {/if}
-  <form method="post" action="/support/report" data-sveltekit-reload>
+  <form method="post" action="/support/report" data-sveltekit-reload aria-describedby={form?.message ? 'report-error' : undefined}>
     <label for="reply-address">Reply email address</label>
     <input id="reply-address" name="replyAddress" type="email" autocomplete="email" maxlength="254" required />
     <label for="request-id">Request ID</label>
     <input id="request-id" name="requestId" autocapitalize="none" spellcheck="false"
-      maxlength="36" pattern="[0-9A-Fa-f]{32}|[0-9A-Fa-f]{8}(-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}" required />
+      aria-describedby="request-id-help" maxlength="36"
+      pattern={'[0-9A-Fa-f]{32}|[0-9A-Fa-f]{8}(-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}'} required />
+    <p id="request-id-help">Include any dashes shown in the request ID.</p>
     <label for="incident-time">Time of the problem (UTC)</label>
     <input id="incident-time" name="incidentTime" type="datetime-local" required />
     <label for="description">What happened?</label>
@@ -32,6 +35,7 @@
 <style>
   form {
     display: grid;
+    grid-template-columns: minmax(0, 1fr);
     max-inline-size: 32rem;
     gap: 0.5rem;
   }
@@ -40,7 +44,7 @@
     margin-block-start: 0.75rem;
   }
 
-  #description-help {
+  form p {
     margin: 0;
   }
 
@@ -50,6 +54,12 @@
     padding: 0.5rem;
     min-block-size: 3rem;
     box-sizing: border-box;
+    min-inline-size: 0;
+    max-inline-size: 100%;
+    color: var(--suite-color-text);
+    background: var(--suite-color-surface);
+    border: 1px solid var(--suite-color-control-border);
+    border-radius: 0.375rem;
   }
 
   button {

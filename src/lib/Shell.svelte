@@ -78,9 +78,7 @@
 {/snippet}
 
 <div class="shell" class:with-footer={footer}>
-  {#if navigation}
-    <a class="skip" href="#main-content">Skip to content</a>
-  {/if}
+  <a class="skip" href="#main-content">Skip to content</a>
   <header>
     <div class="container header-content">
       <a class="brand" href={home}>{appName}</a>
@@ -112,6 +110,12 @@
     color: var(--suite-color-text);
     font-family: var(--suite-font-body);
     line-height: 1.55;
+    overflow-wrap: anywhere;
+  }
+
+  .shell :global(:focus-visible) {
+    outline: 3px solid var(--suite-color-accent);
+    outline-offset: 3px;
   }
 
   .with-footer {
@@ -140,6 +144,9 @@
   }
 
   .brand {
+    display: inline-flex;
+    align-items: center;
+    min-block-size: 1.5rem;
     color: inherit;
     font-weight: 700;
     text-decoration: none;
@@ -164,6 +171,7 @@
     position: absolute;
     inset-block-start: var(--suite-space-1);
     inset-inline-start: var(--suite-space-1);
+    z-index: 1;
     padding: var(--suite-space-1) var(--suite-space-2);
     background: var(--suite-color-surface);
     color: var(--suite-color-accent);

@@ -251,6 +251,13 @@ impl Auth<'_> {
             (Method::Post, "/signin/continue") => self.continue_signin(&req).await,
             (Method::Get, "/logout") => self.logout_page(&req).await,
             (Method::Post, "/logout") => self.logout(&mut req).await,
+            (Method::Get, "/account.css") => {
+                let mut response = Response::ok(include_str!("account.css"))?;
+                response
+                    .headers_mut()
+                    .set("Content-Type", "text/css; charset=utf-8")?;
+                Ok(response)
+            }
             (Method::Get, "/account.js") => {
                 let mut response = Response::ok(include_str!("account.js"))?;
                 response

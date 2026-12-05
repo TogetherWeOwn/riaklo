@@ -32,6 +32,7 @@
   "scripts": {
     "dev": "vite dev",
     "check": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json && node --test scripts/legal.test.mjs scripts/pricing.test.mjs scripts/edge-security.test.mjs",
+    "test:a11y": "node scripts/a11y.mjs",
     "build": "vite build --mode staging",
     "worker:dev": "wrangler dev --config wrangler.toml",
     "worker:deploy": "wrangler deploy --config wrangler.toml",
@@ -44,7 +45,9 @@
     "@sveltejs/adapter-cloudflare": "^9.0.1",
     "@sveltejs/kit": "^3.5.0",
     "@sveltejs/vite-plugin-svelte": "^7.3.3",
+    "axe-core": "4.14.1",
     "miniflare": "5.20261201.0-beta",
+    "playwright": "1.65.2",
     "svelte": "^5.60.2",
     "svelte-check": "^4.7.9",
     "typescript": "^6.0.3",

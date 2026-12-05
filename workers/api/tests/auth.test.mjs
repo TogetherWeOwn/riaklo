@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { once } from "node:events";
 import { test } from "node:test";
+import axe from "axe-core";
 import { chromium, request as createRequest } from "playwright";
 import { waitForWorker } from "../../../scripts/wait-for-worker.mjs";
 import { assertPageSecurity, assertSessions, sessionFixture, sessionPageChecks } from "./session-fixture.mjs";
@@ -15,6 +16,15 @@ import { assertSuite, suiteFixture, suiteVars } from "./suite-fixture.mjs";
 const wrangler = "./node_modules/.bin/wrangler";
 const config = "wrangler.auth-staging.toml";
 const recipient = "fixture@example.test";
+
+async function assertAccessible(page) {
+  await page.evaluate(axe.source);
+  const { violations } = await page.evaluate(() => window.axe.run({
+    runOnly: { type: "tag", values: ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"] },
+  }));
+  assert.deepEqual(violations.map(({ id, nodes }) => ({ id, targets: nodes.map(({ target }) => target) })), []);
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 320);
+}
 
 async function openPort() {
   const server = createServer().listen(0);
@@ -151,7 +161,9 @@ test("magic link and passkey issue the same OIDC subject, with one-time grants a
   }]);
   const browser = await chromium.launch();
   t.after(() => browser.close());
-  const context = await browser.newContext({ ignoreHTTPSErrors: true });
+  const context = await browser.newContext({
+    ignoreHTTPSErrors: true, viewport: { width: 320, height: 800 }, reducedMotion: "reduce",
+  });
   const page = await context.newPage();
   const request = context.request;
   await page.route("https://static.cloudflareinsights.com/**", (route) => route.abort());
@@ -192,6 +204,7 @@ test("magic link and passkey issue the same OIDC subject, with one-time grants a
   await assertPageSecurity(await page.goto(authorize.href));
   assert.equal(new URL(page.url()).pathname, "/signin");
   assert.equal(await page.locator("[data-cf-beacon]").count(), 1);
+  await assertAccessible(page);
   await page.getByLabel("Email address").fill(recipient);
   const [delivery] = await Promise.all([
     page.waitForResponse((response) => response.url() === `${issuer}/signin/email`),
@@ -223,6 +236,7 @@ test("magic link and passkey issue the same OIDC subject, with one-time grants a
   await page.goto(link);
   await page.getByRole("button", { name: "Confirm sign-in" }).click();
   await page.getByRole("heading", { name: "Your account" }).waitFor();
+  await assertAccessible(page);
   const replay = await request.post(`${issuer}/signin/confirm`, {
     headers: { Origin: issuer }, form: { token: linkToken },
   });
