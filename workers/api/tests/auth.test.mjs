@@ -228,6 +228,20 @@ test("magic link and passkey issue the same OIDC subject, with one-time grants a
   assert.equal(new URL(page.url()).pathname, "/signin");
   assert.equal(await page.locator("[data-cf-beacon]").count(), 1);
   await assertAccessible(page);
+  // Sign-up is closed: an uninvited address is refused with a request ID and
+  // leaves no account, link or email behind.
+  const uninvited = await page.request.post(`${issuer}/signin/email`, {
+    headers: { Origin: issuer }, form: { email: "stranger@example.test" },
+  });
+  assert.equal(uninvited.status(), 403);
+  const refusalId = uninvited.headers()["x-request-id"];
+  assert.match(refusalId, /^[0-9a-f]{32}$/);
+  const refusal = await uninvited.text();
+  assert.ok(refusal.includes("invite-only") && refusal.includes(`Request ID ${refusalId}`));
+  assert.deepEqual(readRows("SELECT count(*) AS n FROM accounts"), [{ n: 0 }]);
+  assert.deepEqual(readRows("SELECT count(*) AS n FROM magic_links"), [{ n: 0 }]);
+  const stranger = await request.get(`${issuer}/cdn-cgi/local/explorer/api/local/email/sending`);
+  assert.deepEqual((await stranger.json()).result ?? [], []);
   await page.getByLabel("Email address").fill(recipient);
   const [delivery] = await Promise.all([
     page.waitForResponse((response) => response.url() === `${issuer}/signin/email`),

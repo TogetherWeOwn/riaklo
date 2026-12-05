@@ -28,7 +28,7 @@ struct Settings {
     name: String,
     rum: String,
     sender: String,
-    recipient: String,
+    invites: Invites,
     clients: Vec<Client>,
     signing: Signing,
 }
@@ -61,18 +61,30 @@ impl Settings {
         {
             return Err(config_error());
         }
-        // A staging mailbox is mandatory. Enabling unrestricted outbound sign-in
-        // belongs to the reviewed production rollout.
         let sender = email(&env.var("AUTH_EMAIL_FROM")?.to_string()).ok_or_else(config_error)?;
-        let recipient =
-            email(&env.var("AUTH_STAGING_RECIPIENT")?.to_string()).ok_or_else(config_error)?;
+        // Sign-up is closed unless `SIGNUP_OPEN` is exactly "true". While closed,
+        // only invited addresses (the staging recipient and the allowlist secret)
+        // can receive a link or redeem one.
+        let invites = Invites::parse(
+            env.var("AUTH_STAGING_RECIPIENT")
+                .ok()
+                .map(|v| v.to_string())
+                .as_deref(),
+            env.secret("AUTH_INVITE_ALLOWLIST")
+                .ok()
+                .map(|v| v.to_string())
+                .as_deref(),
+            env.var("SIGNUP_OPEN")
+                .is_ok_and(|v| v.to_string() == "true"),
+        )
+        .ok_or_else(config_error)?;
         Ok(Self {
             issuer,
             origin,
             name,
             rum,
             sender,
-            recipient,
+            invites,
             clients,
             signing,
         })
@@ -84,6 +96,33 @@ impl Settings {
 
     fn rp_id(&self) -> &str {
         self.origin.host_str().expect("validated issuer hostname")
+    }
+}
+
+/// Who may start or finish an email sign-in. Closed unless `open` is set.
+struct Invites {
+    open: bool,
+    addresses: Vec<String>,
+}
+
+impl Invites {
+    fn parse(staging: Option<&str>, allowlist: Option<&str>, open: bool) -> Option<Self> {
+        let mut addresses = Vec::new();
+        let entries = staging
+            .into_iter()
+            .chain(allowlist.into_iter().flat_map(|list| {
+                list.split(|c: char| c == ',' || c.is_whitespace())
+                    .filter(|entry| !entry.is_empty())
+            }))
+            .filter(|entry| !entry.trim().is_empty());
+        for entry in entries {
+            addresses.push(email(entry)?);
+        }
+        Some(Self { open, addresses })
+    }
+
+    fn allows(&self, address: &str) -> bool {
+        self.open || self.addresses.iter().any(|invited| invited == address)
     }
 }
 
@@ -460,6 +499,36 @@ fn config_error() -> Error {
 #[cfg(test)]
 mod edge_tests {
     use super::*;
+
+    #[test]
+    fn sign_up_is_closed_unless_explicitly_opened() {
+        let closed = Invites::parse(
+            Some("fixture@EXAMPLE.test"),
+            Some("owner@example.test, tester@example.test\nsecond@example.test"),
+            false,
+        )
+        .unwrap();
+        for invited in [
+            "fixture@example.test",
+            "owner@example.test",
+            "tester@example.test",
+            "second@example.test",
+        ] {
+            assert!(closed.allows(invited), "{invited}");
+        }
+        for stranger in ["stranger@example.test", "owner@example.test.evil", ""] {
+            assert!(!closed.allows(stranger), "{stranger}");
+        }
+        // No configuration at all is closed, not open.
+        assert!(!Invites::parse(None, None, false)
+            .unwrap()
+            .allows("owner@example.test"));
+        assert!(Invites::parse(None, None, true)
+            .unwrap()
+            .allows("anyone@example.test"));
+        // A malformed entry is a configuration error, never a silent skip.
+        assert!(Invites::parse(None, Some("owner@example.test,not-an-email"), false).is_none());
+    }
 
     #[test]
     fn rate_limit_covers_signin_and_magic_link_operations() {

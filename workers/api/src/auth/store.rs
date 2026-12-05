@@ -307,6 +307,15 @@ impl Store {
         Ok(Some(token))
     }
 
+    pub async fn magic_email(&self, flow: &str, token: &str) -> Result<Option<String>> {
+        self.scalar::<String>(
+            "SELECT email FROM magic_links WHERE token_hash = ? AND flow_hash = ? AND expires_at > ?",
+            &[digest(token).into(), flow.into(), epoch(now())],
+            "email",
+        )
+        .await
+    }
+
     pub async fn redeem_magic(
         &self,
         flow: &str,
