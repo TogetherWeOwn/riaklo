@@ -1,7 +1,3 @@
-# The adapter writes its generated entry here. Root Wrangler config deploys
-# the outer web Worker, which imports this entry.
-main = "../../.svelte-kit/cloudflare/_worker.js"
-
-[assets]
-directory = "../../.svelte-kit/cloudflare"
-binding = "ASSETS"
+# Resolve server imports the same way as the outer Worker in wrangler.toml.
+compatibility_date = "2026-11-01"
+compatibility_flags = ["nodejs_compat"]

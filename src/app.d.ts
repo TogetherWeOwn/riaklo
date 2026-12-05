@@ -1,6 +1,6 @@
 declare global {
   namespace App {
-    interface Platform {
+    interface Locals {
       env: {
         APP_NAME?: string;
         ACCOUNT_SIGNUP_URL?: string;

@@ -3,6 +3,9 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
+  "imports": {
+    "#lib/*": "./src/lib/*"
+  },
   "engines": {
     "node": ">=24"
   },
@@ -24,12 +27,13 @@
     "dev": "vite dev",
     "check": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json && node --test scripts/legal.test.mjs scripts/pricing.test.mjs",
     "build": "vite build --mode staging",
-    "worker:dev": "wrangler dev",
-    "worker:deploy": "wrangler deploy",
+    "worker:dev": "wrangler dev --config wrangler.toml",
+    "worker:deploy": "wrangler deploy --config wrangler.toml",
     "build:production": "npm run check:legal-production && vite build",
     "check:legal-production": "node scripts/check-legal-production.mjs"
   },
   "devDependencies": {
+    "@cloudflare/workers-types": "5.20261202.1",
     "@opentelemetry/api": "^1.9.0",
     "@sveltejs/adapter-cloudflare": "^9.0.1",
     "@sveltejs/kit": "^3.5.0",

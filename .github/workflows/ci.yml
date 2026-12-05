@@ -106,7 +106,7 @@ jobs:
           python3 scripts/smoke-web.py http://127.0.0.1:8788 --pricing || { tail -n 50 "$RUNNER_TEMP/pricing-worker.log"; exit 1; }
       - name: Archive the deployable web build
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-        run: tar -czf web-worker.tar.gz .svelte-kit/cloudflare .svelte-kit/cloudflare-tmp .svelte-kit/output/server
+        run: tar -czf web-worker.tar.gz .svelte-kit/cloudflare
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         with:
@@ -116,14 +116,14 @@ jobs:
           retention-days: 14
       - name: Bundle the PR test-site Worker
         if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
-        run: npm run worker:deploy -- --dry-run --env test --outdir .svelte-kit/test-worker
+        run: |
+          npm run worker:deploy -- --dry-run --env test --outdir .svelte-kit/test-site/test-worker
+          cp -a .svelte-kit/cloudflare/client .svelte-kit/test-site/cloudflare
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
         with:
           name: web-test-site
-          path: |
-            .svelte-kit/test-worker/
-            .svelte-kit/cloudflare/
+          path: .svelte-kit/test-site/
           include-hidden-files: true
           if-no-files-found: error
           retention-days: 7

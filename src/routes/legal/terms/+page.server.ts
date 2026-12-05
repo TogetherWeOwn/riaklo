@@ -1,5 +1,5 @@
-import { legalDocument } from '$lib/server/legal';
+import { legalDocument } from '#lib/server/legal/index.ts';
 import type { PageServerLoad } from './$types';
 
-export const load: PageServerLoad = async ({ url, parent, platform }) =>
-  legalDocument('terms', url, (await parent()).appName, platform?.env.LEGAL_PREVIEW);
+export const load: PageServerLoad = async ({ url, parent, locals }) =>
+  legalDocument('terms', url, (await parent()).appName, locals.env.LEGAL_PREVIEW);
