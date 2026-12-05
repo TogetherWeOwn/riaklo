@@ -36,7 +36,9 @@ jobs:
       - name: Unit tests
         run: PYTHONPATH=.github/scripts python3 -B -m unittest discover -s .github/scripts/tests -p 'test_test_site_sweep.py'
       - name: Sweep web test sites
-        run: python3 .github/scripts/test_site_sweep.py --project riaklo --workers-only --apply
+        env:
+          CLOUDFLARE_RUM_SWEEP_TOKEN: ${{ secrets.CLOUDFLARE_RUM_SWEEP_TOKEN }}
+        run: python3 .github/scripts/test_site_sweep.py --project riaklo --workers-only --with-web-analytics --apply
       - name: Sweep the account, billing, and Mail test Workers and databases
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_AUTH_SWEEP_TOKEN }}

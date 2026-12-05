@@ -23,12 +23,14 @@ A ts- Worker with a custom domain breaks the workers.dev-only rule: the domain
 is detached, the site deleted, and the run exits 2 so it shows red.
 
 Env: CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID, GITHUB_TOKEN (PR lookups),
-GITHUB_REPOSITORY. Dry run unless --apply (a dry run still writes the
+GITHUB_REPOSITORY, CLOUDFLARE_RUM_SWEEP_TOKEN (with --with-web-analytics).
+Dry run unless --apply (a dry run still writes the
 first-seen marker key `__ts_sweep_seen` into ts- KV namespaces).
 """
 import argparse, datetime as dt, json, os, re, sys, urllib.error, urllib.parse, urllib.request
 
 CF = "https://api.cloudflare.com/client/v4"
+RUM_SITES = "rum/site_info"
 
 def http(method, url, token, body=None, ctype="application/json"):
     data = None if body is None else (body if isinstance(body, bytes) else json.dumps(body).encode())
@@ -67,8 +69,9 @@ class Cloudflare:
             sep = "&" if "?" in path else "?"
             q = f"cursor={urllib.parse.quote(cursor)}" if cursor else f"page={page}"
             code, body = self.http("GET", f"{CF}/accounts/{self.a}/{path}{sep}{q}&per_page=100", self.t)
-            if code != 200:
-                raise RuntimeError(f"GET {path}: {code} {str(body)[:200]}")
+            if code != 200 or body.get("success") is False:
+                errors = [error.get("code") for error in body.get("errors") or []]
+                raise RuntimeError(f"GET {path}: HTTP {code}, Cloudflare error codes {errors}")
             res = body.get("result") or []
             if isinstance(res, dict):  # R2 buckets
                 res = res.get(key or "buckets", [])
@@ -100,7 +103,8 @@ class Cloudflare:
         return now if c == 200 else None
     def delete(self, path):
         code, body = self.http("DELETE", f"{CF}/accounts/{self.a}/{path}", self.t)
-        return code in (200, 204, 404), code, body
+        ok = code in (204, 404) or (code == 200 and body.get("success") is not False)
+        return ok, code, body
 
 def inventory(cf, prefix, now=None, scope="all"):
     """All ts- resources: list of dicts kind/name/id/time."""
@@ -133,6 +137,22 @@ def inventory(cf, prefix, now=None, scope="all"):
                           "created": ts(h.get("created_on")), "modified": ts(h.get("modified_on"))})
     return items
 
+def rum_inventory(cf, rum_cf, prefix):
+    status, envelope = cf.http("GET", f"{CF}/accounts/{cf.a}/workers/subdomain", cf.t)
+    subdomain = (envelope.get("result") or {}).get("subdomain", "")
+    if status != 200 or not re.fullmatch(r"[a-z0-9-]+", subdomain):
+        raise RuntimeError("Could not verify the account's workers.dev suffix for Web Analytics cleanup")
+    lane_host = re.compile(
+        rf"({re.escape(prefix)}[a-z0-9]{{1,32}}(?:-[a-z0-9]+)*)\.{re.escape(subdomain)}\.workers\.dev"
+    )
+    for site in rum_cf.get_all(f"{RUM_SITES}/list"):
+        host = lane_host.fullmatch(site.get("host") or "")
+        tag = site.get("site_tag") or ""
+        if (host and site.get("auto_install") is False and not site.get("ruleset")
+                and not site.get("zone_tag") and re.fullmatch(r"[a-f0-9]{32}", tag)):
+            yield {"kind": "rum", "name": host[1], "id": tag,
+                   "created": ts(site.get("created")), "modified": None}
+
 def site_key(name, prefix):
     return prefix + name[len(prefix):].split("-")[0]
 
@@ -148,8 +168,10 @@ def decide(groups, now, idle_h, max_h, pr_lookup, only=None):
     for key, items in groups.items():
         if only and key != only and not any(i["name"] == only for i in items):
             continue
-        times_c = [i["created"] for i in items if i["created"]]
-        times_m = [i["modified"] or i["created"] for i in items if (i["modified"] or i["created"])]
+        # A legacy registration can survive a complete reprovision of its lane.
+        timed_items = [i for i in items if i["kind"] != "rum"] or items
+        times_c = [i["created"] for i in timed_items if i["created"]]
+        times_m = [i["modified"] or i["created"] for i in timed_items if (i["modified"] or i["created"])]
         m = re.search(r"-pr(\d+)$", key)  # key has no hyphen after the prefix
         state = pr_lookup(int(m.group(1))) if m else None
         if state in ("merged", "closed"):
@@ -160,7 +182,7 @@ def decide(groups, now, idle_h, max_h, pr_lookup, only=None):
             out[key] = f"idle over {idle_h} h"
     return out
 
-ORDER = {"worker": 0, "queue": 1, "hyperdrive": 2, "kv": 3, "d1": 4, "r2": 5}
+ORDER = {"worker": 0, "queue": 1, "hyperdrive": 2, "kv": 3, "d1": 4, "r2": 5, "rum": 6}
 
 def remove(cf, item):
     k = item["kind"]
@@ -192,7 +214,7 @@ def custom_domain_breaches(cf, prefix):
         return []
     return [d for d in doms if str(d.get("service", "")).startswith(prefix)]
 
-def main(argv=None, cf=None, now=None, pr_lookup=None):
+def main(argv=None, cf=None, now=None, pr_lookup=None, rum_cf=None):
     ap = argparse.ArgumentParser()
     ap.add_argument("--project", required=True)
     ap.add_argument("--apply", action="store_true")
@@ -202,6 +224,8 @@ def main(argv=None, cf=None, now=None, pr_lookup=None):
     scope.add_argument("--workers-and-d1", dest="scope", action="store_const", const="workers-d1",
                        help="inventory Workers and D1 without querying other services")
     ap.set_defaults(scope="all")
+    ap.add_argument("--with-web-analytics", action="store_true",
+                    help="include legacy workers.dev registrations using CLOUDFLARE_RUM_SWEEP_TOKEN")
     ap.add_argument("--idle-hours", type=float, default=24)
     ap.add_argument("--max-hours", type=float, default=72)
     ap.add_argument("--only", help="limit to one site key or resource name")
@@ -235,6 +259,16 @@ def main(argv=None, cf=None, now=None, pr_lookup=None):
             cf.delete(f"workers/domains/{d['id']}")
         rc = 2
     items = inventory(cf, prefix, now, scope=a.scope)
+    if a.with_web_analytics:
+        token = os.environ.get("CLOUDFLARE_RUM_SWEEP_TOKEN")
+        try:
+            if rum_cf is None and not token:
+                raise RuntimeError("CLOUDFLARE_RUM_SWEEP_TOKEN is required for Web Analytics cleanup")
+            rum_cf = rum_cf or Cloudflare(token, cf.a)
+            items += list(rum_inventory(cf, rum_cf, prefix))
+        except (RuntimeError, ValueError, OSError) as exc:
+            print(f"::error::Web Analytics inventory failed: {exc}")
+            rc = rc or 1
     groups = {}
     for i in items:
         if stateful_site and not stateful_site.fullmatch(i["name"]):
@@ -252,7 +286,10 @@ def main(argv=None, cf=None, now=None, pr_lookup=None):
             if not a.apply:
                 print(f"  would delete {it['kind']} {it['name']}")
                 continue
-            ok, code, body = remove(cf, it)
+            if it["kind"] == "rum":
+                ok, code, _ = rum_cf.delete(f"{RUM_SITES}/{it['id']}")
+            else:
+                ok, code, _ = remove(cf, it)
             if not ok and it["kind"] == "r2" and code == 409:
                 print(f"  pending r2 {it['name']}: not empty, set to expire in 1 day; next sweep deletes it")
                 continue
