@@ -15,10 +15,14 @@ LONG_RECORD_TYPES = {"TXT"}
 
 
 def get(token, path, params=""):
-    status, envelope = http("GET", f"{CF}/{path}{params}", token)
+    try:
+        status, envelope = http("GET", f"{CF}/{path}{params}", token)
+    except OSError as error:
+        return 0, None, [{"code": type(error).__name__}], None
     result = envelope.get("result") if isinstance(envelope, dict) else None
     errors = envelope.get("errors") if isinstance(envelope, dict) else None
-    return status, result, errors
+    info = envelope.get("result_info") if isinstance(envelope, dict) else None
+    return status, result, errors, info
 
 
 def say(line):
@@ -29,8 +33,9 @@ def say(line):
 
 
 def probe(token, label, path, render, params=""):
-    status, result, errors = get(token, path, params)
-    say(f"## {label}: HTTP {status}")
+    status, result, errors, info = get(token, path, params)
+    total = (info or {}).get("total_count")
+    say(f"## {label}: HTTP {status}" + (f" (total {total})" if total is not None else ""))
     if status != 200 or result is None:
         codes = [str(e.get("code")) for e in (errors or []) if isinstance(e, dict)]
         say(f"  unavailable (error codes: {','.join(codes) or 'none'})")
@@ -55,12 +60,14 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--zone-name", required=True)
     args = parser.parse_args()
-    token = os.environ["CLOUDFLARE_API_TOKEN"]
-    account = os.environ["CLOUDFLARE_ACCOUNT_ID"]
+    token = os.environ.get("CLOUDFLARE_API_TOKEN", "")
+    account = os.environ.get("CLOUDFLARE_ACCOUNT_ID", "")
+    if not token or not account:
+        sys.exit("Configure the production Cloudflare token secret and CLOUDFLARE_ACCOUNT_ID variable.")
     probe(token, "Token (account-owned)", f"accounts/{account}/tokens/verify",
           lambda r: f"status={r.get('status')}")
     zones = probe(token, "Zone", "zones", lambda r: f"{r.get('name')} status={r.get('status')} "
-                  f"account_match={r.get('account', {}).get('id') == account} plan={r.get('plan', {}).get('name')}",
+                  f"account_match={(r.get('account') or {}).get('id') == account} plan={(r.get('plan') or {}).get('name')}",
                   f"?name={args.zone_name}")
     zone = next((z["id"] for z in zones or [] if z.get("name") == args.zone_name), None)
     if zone:
