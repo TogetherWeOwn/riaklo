@@ -10,7 +10,7 @@ const suite = {
 
 const views = new Map([
   ['/account/apps', { suite }],
-  ['/account/plan', { suite, plans: [], close_account: true }],
+  ['/account/plan', { suite, plans: [], close_account: true, closing: false }],
   ['/account/sessions', {
     csrf_token: 'fixture',
     sessions: [{ id: 'fixture', device: 'Mobile browser', current: true, created_at: 1700000000, last_seen_at: 1700003600 }]

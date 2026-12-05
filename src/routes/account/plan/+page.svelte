@@ -66,7 +66,7 @@
   </div>
 </dl>
 
-{#if !plans.length && data.suite.exports.length}
+{#if !plans.length && data.suite.exports.length && !data.closing}
   <p>
     <strong>Your plan has ended.</strong>
     Your files are kept. You can still open, download and export them below, and new uploads are paused until you subscribe again.
@@ -156,7 +156,13 @@
   </section>
 {/if}
 
-{#if data.close_account}
+{#if data.closing}
+  <section aria-labelledby="close-heading">
+    <h2 id="close-heading">Your account is closing</h2>
+    <p>Your plan no longer renews. You can still open, download and export your files until your deadline.</p>
+    <p><a href="/account/close">See your export deadline</a></p>
+  </section>
+{:else if data.close_account}
   <section aria-labelledby="close-heading">
     <h2 id="close-heading">Close your account</h2>
     <p>Closing is permanent. You get 30 days to export your files first.</p>

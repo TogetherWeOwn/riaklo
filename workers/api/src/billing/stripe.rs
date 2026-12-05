@@ -281,23 +281,28 @@ impl Stripe {
         portal.redirect(&customer).ok_or_else(unavailable)
     }
 
-    /// Stops a subscription from renewing while keeping it active until the
-    /// end of the paid period. Repeating the call is harmless.
-    pub async fn end_renewal(&self, subscription: &str) -> Result<()> {
-        if !stripe_id(subscription, "sub_") {
-            return Err(unavailable());
+    /// Stops a subscription from charging again. A paid subscription keeps its
+    /// access until the period ends. One that is behind on payment or not yet
+    /// active is cancelled now, because Stripe could still collect on retry.
+    /// Finished subscriptions are left alone, and repeating the call is harmless.
+    pub async fn end_renewal(&self, id: &str) -> Result<()> {
+        let subscription = self.subscription(id).await?;
+        let path = format!("/subscriptions/{id}");
+        match subscription.status.as_str() {
+            "canceled" | "incomplete_expired" => Ok(()),
+            "active" | "trialing" => {
+                let form = Serializer::new(String::new())
+                    .append_pair("cancel_at_period_end", "true")
+                    .finish();
+                let key = crate::auth::random_token()?;
+                let _: serde_json::Value = self.request(&path, Some((&form, &key))).await?;
+                Ok(())
+            }
+            _ => {
+                let _: serde_json::Value = self.request_method(Method::Delete, &path, None).await?;
+                Ok(())
+            }
         }
-        let form = Serializer::new(String::new())
-            .append_pair("cancel_at_period_end", "true")
-            .finish();
-        let key = crate::auth::random_token()?;
-        let _: serde_json::Value = self
-            .request(
-                &format!("/subscriptions/{subscription}"),
-                Some((&form, &key)),
-            )
-            .await?;
-        Ok(())
     }
 
     pub async fn checkout_price(&self, id: &str) -> Result<String> {
@@ -320,6 +325,15 @@ impl Stripe {
         path: &str,
         form: Option<(&str, &str)>,
     ) -> Result<T> {
+        self.request_method(Method::Get, path, form).await
+    }
+
+    async fn request_method<T: serde::de::DeserializeOwned>(
+        &self,
+        method: Method,
+        path: &str,
+        form: Option<(&str, &str)>,
+    ) -> Result<T> {
         let mut init = RequestInit::new();
         // The Worker compatibility date supports manual redirects. The status
         // check below rejects redirect responses without forwarding credentials.
@@ -327,6 +341,7 @@ impl Stripe {
         let headers = Headers::new();
         headers.set("Authorization", &format!("Bearer {}", self.0))?;
         headers.set("Stripe-Version", VERSION)?;
+        init.with_method(method);
         if let Some((form, idempotency_key)) = form {
             headers.set("Content-Type", "application/x-www-form-urlencoded")?;
             headers.set("Idempotency-Key", idempotency_key)?;

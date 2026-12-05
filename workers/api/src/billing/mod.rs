@@ -287,6 +287,9 @@ impl<'a> Billing<'a> {
         let Some(entitlements) = plan.entitlements(catalog) else {
             return self.error("plan_unavailable", 422);
         };
+        if self.db.closing(sub).await? {
+            return self.error("account_closing", 409);
+        }
         let cents = entitlements.monthly_cents;
         if !(50..=99_999_999).contains(&cents) {
             return Err(unavailable());

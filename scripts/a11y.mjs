@@ -22,7 +22,8 @@ const account = {
   },
   plans: [{ checkout: 'fixture', plan: 'drive' }],
   csrf_token: 'fixture',
-  close_account: true
+  close_account: true,
+  closing: false
 };
 
 export const bindings = {
