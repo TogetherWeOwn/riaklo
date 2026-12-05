@@ -4,6 +4,8 @@ on:
   pull_request:
   push:
     branches: [main]
+  merge_group:
+    types: [checks_requested]
   workflow_dispatch:
     inputs:
       staging_run:
@@ -33,12 +35,88 @@ concurrency:
   group: >-
     ${{ github.event_name == 'workflow_dispatch' && (inputs.lane != '' && format('deploy-ts-{0}', inputs.lane) || 'deploy-web-production')
     || format('{0}-{1}', github.workflow, github.ref) }}
-  cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  changes:
+    name: Changed areas
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    outputs:
+      rust: ${{ steps.areas.outputs.rust }}
+      web: ${{ steps.areas.outputs.web }}
+      workers: ${{ steps.areas.outputs.workers }}
+      docs: ${{ steps.areas.outputs.docs }}
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        continue-on-error: true
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Classify paths against the PR base
+        id: areas
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          rust=false web=false workers=false docs=false
+          paths="$RUNNER_TEMP/changed-paths"
+          # Treat a rename as a deletion and an addition so both areas are checked.
+          if git diff --no-renames --name-only -z "$BASE_SHA...$HEAD_SHA" -- > "$paths"; then
+            while IFS= read -r -d '' path; do
+              case "$path" in
+                .github/*|crates/*|src/lib/*|*/migrations/*|*/Cargo.lock|*/package-lock.json)
+                  rust=true web=true workers=true docs=true
+                  break
+                  ;;
+                docs/*)
+                  docs=true
+                  ;;
+                workers/api/tests/billing-store.test.mjs|workers/api/tests/metering-store.test.mjs)
+                  web=true
+                  ;;
+                workers/api/src/billing/*.sql)
+                  rust=true web=true workers=true
+                  ;;
+                workers/api/tests/*|workers/api/scripts/*|workers/api/wrangler*.toml|workers/api/package.json)
+                  workers=true
+                  ;;
+                workers/api/*)
+                  rust=true workers=true
+                  ;;
+                src/*|workers/web/*)
+                  # Worker sign-in also builds and exercises the bound web shell.
+                  web=true workers=true
+                  ;;
+                scripts/*)
+                  web=true
+                  ;;
+                */*)
+                  # Unknown areas may be inputs to any job.
+                  rust=true web=true workers=true docs=true
+                  break
+                  ;;
+                *.md|*.markdown)
+                  docs=true
+                  ;;
+                *)
+                  rust=true web=true workers=true docs=true
+                  break
+                  ;;
+              esac
+            done < "$paths"
+          else
+            echo '::warning::Could not diff the PR. Running the full suite.'
+            rust=true web=true workers=true docs=true
+          fi
+          printf 'rust=%s\nweb=%s\nworkers=%s\ndocs=%s\n' "$rust" "$web" "$workers" "$docs" >> "$GITHUB_OUTPUT"
+
   rust:
-    if: github.event_name != 'workflow_dispatch'
-    name: Rust checks
+    name: Rust build and tests
+    needs: changes
+    if: >-
+      !cancelled() && (github.event_name == 'push' || github.event_name == 'merge_group' ||
+      needs.changes.outputs.rust == 'true')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
@@ -56,8 +134,11 @@ jobs:
         run: cargo +stable build -p suite-api-worker -p kofra-s3 --features kofra-s3/workers --release --target wasm32-unknown-unknown --locked
 
   web:
-    if: github.event_name != 'workflow_dispatch'
     name: Web checks
+    needs: changes
+    if: >-
+      !cancelled() && (github.event_name == 'push' || github.event_name == 'merge_group' ||
+      needs.changes.outputs.web == 'true')
     runs-on: ubuntu-latest
     env:
       WRANGLER_SEND_METRICS: 'false'
@@ -269,8 +350,11 @@ jobs:
         run: bash scripts/deploy-web.sh production
 
   auth:
-    if: github.event_name != 'workflow_dispatch'
     name: Worker sign-in
+    needs: changes
+    if: >-
+      !cancelled() && (github.event_name == 'push' || github.event_name == 'merge_group' ||
+      needs.changes.outputs.workers == 'true')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
@@ -322,3 +406,40 @@ jobs:
           path: core-api-worker.tar.gz
           if-no-files-found: error
           retention-days: 14
+
+  ci-ok:
+    # Keep the existing required check context during the workflow change.
+    name: Rust checks
+    needs: [changes, rust, web, auth]
+    if: always() && (github.event_name == 'pull_request' || github.event_name == 'merge_group')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Verify the selected checks
+        env:
+          CHANGES_RESULT: ${{ needs.changes.result }}
+          RUST_SELECTED: ${{ needs.changes.outputs.rust }}
+          WEB_SELECTED: ${{ needs.changes.outputs.web }}
+          WORKERS_SELECTED: ${{ needs.changes.outputs.workers }}
+          RUST_RESULT: ${{ needs.rust.result }}
+          WEB_RESULT: ${{ needs.web.result }}
+          WORKERS_RESULT: ${{ needs.auth.result }}
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" == merge_group ]]; then
+            RUST_SELECTED=true WEB_SELECTED=true WORKERS_SELECTED=true
+          elif [[ "$CHANGES_RESULT" != success ]]; then
+            echo "::error::Changed areas returned $CHANGES_RESULT"
+            exit 1
+          fi
+
+          check_result() {
+            local job=$1 selected=$2 result=$3
+            case "$selected:$result" in
+              true:success|false:skipped) return 0 ;;
+            esac
+            echo "::error::$job returned $result (selected: $selected)"
+            return 1
+          }
+
+          check_result 'Rust build and tests' "$RUST_SELECTED" "$RUST_RESULT"
+          check_result 'Web checks' "$WEB_SELECTED" "$WEB_RESULT"
+          check_result 'Worker sign-in' "$WORKERS_SELECTED" "$WORKERS_RESULT"
