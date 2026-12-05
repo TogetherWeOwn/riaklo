@@ -1,15 +1,15 @@
 {
-  "/": { "js": 0, "css": 2658 },
-  "/legal/privacy": { "js": 0, "css": 2942 },
-  "/legal/terms": { "js": 0, "css": 2942 },
-  "/pricing": { "js": 0, "css": 5946 },
-  "/signup": { "js": 0, "css": 2768 },
-  "/support/report": { "js": 0, "css": 3008 },
-  "/support/report/received": { "js": 0, "css": 2607 },
-  "/account/apps": { "js": 0, "css": 2607 },
-  "/account/plan": { "js": 0, "css": 3228 },
-  "/account/sessions": { "js": 0, "css": 3251 },
-  "@not-found": { "js": 0, "css": 2658 },
+  "/": { "js": 0, "css": 3037 },
+  "/legal/privacy": { "js": 0, "css": 3321 },
+  "/legal/terms": { "js": 0, "css": 3321 },
+  "/pricing": { "js": 0, "css": 6193 },
+  "/signup": { "js": 0, "css": 3233 },
+  "/support/report": { "js": 0, "css": 3615 },
+  "/support/report/received": { "js": 0, "css": 2986 },
+  "/account/apps": { "js": 0, "css": 2986 },
+  "/account/plan": { "js": 0, "css": 3748 },
+  "/account/sessions": { "js": 0, "css": 3630 },
+  "@not-found": { "js": 0, "css": 3037 },
   "@fallback": { "js": 0, "css": 0 },
-  "@unavailable": { "js": 0, "css": 2658 }
+  "@unavailable": { "js": 0, "css": 3037 }
 }
