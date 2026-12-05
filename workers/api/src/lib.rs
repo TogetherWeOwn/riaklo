@@ -2,6 +2,7 @@ mod auth;
 mod billing;
 mod cost_report;
 
+use suite_core::edge_security::{LOCKED_CSP, RESPONSE_HEADERS};
 use worker::{
     js_sys::{futures::JsFuture, Promise},
     wasm_bindgen::{prelude::wasm_bindgen, JsValue},
@@ -53,12 +54,15 @@ async fn fetch(req: Request, env: Env, ctx: Context) -> Result<Response> {
     }
     response.headers_mut().set("X-Request-ID", &request_id)?;
     response.headers_mut().set("Cache-Control", "no-store")?;
-    response
-        .headers_mut()
-        .set("Referrer-Policy", "same-origin")?;
-    response
-        .headers_mut()
-        .set("X-Content-Type-Options", "nosniff")?;
+    let headers = response.headers_mut();
+    for (name, value) in RESPONSE_HEADERS {
+        if !headers.has(name)? {
+            headers.set(name, value)?;
+        }
+    }
+    if !headers.has("Content-Security-Policy")? {
+        headers.set("Content-Security-Policy", LOCKED_CSP)?;
+    }
     Ok(response)
 }
 

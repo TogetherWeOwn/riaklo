@@ -1,5 +1,6 @@
 import { error, fail, redirect } from '@sveltejs/kit';
 import { boundedBody, intakeReady, parseReport } from '#lib/server/support.ts';
+import { withinRateLimit } from '#lib/edge-security.js';
 import type { Actions, PageServerLoad } from './$types';
 
 export const load: PageServerLoad = ({ locals }) => ({ enabled: intakeReady(locals.env) });
@@ -12,16 +13,15 @@ export const actions: Actions = {
       error(415, 'Use the support report form.');
     }
 
-    const body = await boundedBody(request);
-    const report = body === null ? null : parseReport(new URLSearchParams(body));
-    if (!report) {
-      return fail(400, { message: 'Check the reply address, request ID, UTC time, and description.' });
-    }
     try {
-      const { success } = await locals.env.SUPPORT_RATE_LIMIT!.limit({
-        key: request.headers.get('cf-connecting-ip') ?? 'unknown'
-      });
-      if (!success) return fail(429, { message: 'Too many reports. Try again in a minute.' });
+      if (!await withinRateLimit(locals.env.SUPPORT_RATE_LIMIT, request, 'support')) {
+        return fail(429, { message: 'Too many reports. Try again in a minute.' });
+      }
+      const body = await boundedBody(request);
+      const report = body === null ? null : parseReport(new URLSearchParams(body));
+      if (!report) {
+        return fail(400, { message: 'Check the reply address, request ID, UTC time, and description.' });
+      }
       await locals.env.SUPPORT_DB!.prepare(`INSERT INTO support_cases
         (id, reply_address, request_id, incident_time, description) VALUES (?, ?, ?, ?, ?)`)
         .bind(crypto.randomUUID(), report.replyAddress, report.requestId, report.incidentTime, report.description)

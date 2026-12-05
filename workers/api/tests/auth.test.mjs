@@ -9,7 +9,7 @@ import { once } from "node:events";
 import { test } from "node:test";
 import { chromium, request as createRequest } from "playwright";
 import { waitForWorker } from "../../../scripts/wait-for-worker.mjs";
-import { assertSessions, sessionFixture, sessionPageChecks } from "./session-fixture.mjs";
+import { assertPageSecurity, assertSessions, sessionFixture, sessionPageChecks } from "./session-fixture.mjs";
 import { assertSuite, suiteFixture, suiteVars } from "./suite-fixture.mjs";
 
 const wrangler = "./node_modules/.bin/wrangler";
@@ -189,7 +189,7 @@ test("magic link and passkey issue the same OIDC subject, with one-time grants a
   assert.ok(rejected.headers()["x-request-id"]);
   assert.equal(rejected.headers().location, undefined);
 
-  await page.goto(authorize.href);
+  await assertPageSecurity(await page.goto(authorize.href));
   assert.equal(new URL(page.url()).pathname, "/signin");
   assert.equal(await page.locator("[data-cf-beacon]").count(), 1);
   await page.getByLabel("Email address").fill(recipient);

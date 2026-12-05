@@ -12,6 +12,7 @@ mod suite;
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use futures_util::StreamExt;
 use serde_json::json;
+use suite_core::edge_security::rate_limit_key;
 use url::Url;
 use worker::{Context, Env, Error, Method, Request, Response, Result};
 
@@ -184,21 +185,27 @@ impl Auth<'_> {
         {
             return self.api_error("invalid_origin", 403);
         }
-        if matches!(
-            path,
-            "/authorize" | "/token" | "/signin" | "/signin/email" | "/signin/confirm"
-        ) || path.starts_with("/passkeys/")
-        {
-            let ip = req
-                .headers()
-                .get("CF-Connecting-IP")?
-                .unwrap_or_else(|| "local".into());
-            if !self.env.rate_limiter("AUTH_RATE")?.limit(ip).await?.success {
-                return plain_error(
-                    "Too many requests. Try again shortly.",
-                    429,
-                    self.request_id,
-                );
+        let ip = req.headers().get("CF-Connecting-IP")?;
+        if let Some(scope) = auth_rate_scope(&method, path, ip.as_deref()) {
+            let key = rate_limit_key(scope, ip.as_deref());
+            if !self
+                .env
+                .rate_limiter("AUTH_RATE")?
+                .limit(key)
+                .await?
+                .success
+            {
+                let mut response = if scope == "token" {
+                    self.api_error("rate_limited", 429)?
+                } else {
+                    plain_error(
+                        "Too many requests. Try again shortly.",
+                        429,
+                        self.request_id,
+                    )?
+                };
+                response.headers_mut().set("Retry-After", "60")?;
+                return Ok(response);
             }
         }
 
@@ -290,8 +297,22 @@ impl Auth<'_> {
     }
 }
 
-fn config_error() -> Error {
-    Error::RustError("invalid auth configuration".into())
+fn auth_rate_scope(
+    method: &Method,
+    path: &str,
+    connecting_ip: Option<&str>,
+) -> Option<&'static str> {
+    // Cloudflare uses one address for all cross-zone Worker subrequests. Grant
+    // validation still applies to token exchanges from this shared address.
+    const SHARED_WORKERS_IP: &str = "2a06:98c0:3600::103";
+    match (method, path) {
+        (Method::Post, "/token") if connecting_ip != Some(SHARED_WORKERS_IP) => Some("token"),
+        (Method::Post, "/signin/email" | "/signin/confirm") => Some("magic-link"),
+        (Method::Get, "/authorize" | "/signin" | "/signin/confirm")
+        | (Method::Post, "/signin/continue") => Some("signin"),
+        (Method::Post, path) if path.starts_with("/passkeys/") => Some("signin"),
+        _ => None,
+    }
 }
 
 pub(super) fn random_token() -> Result<String> {
@@ -422,4 +443,48 @@ fn email(value: &str) -> Option<String> {
         return None;
     }
     Some(format!("{local}@{}", domain.to_ascii_lowercase()))
+}
+
+fn config_error() -> Error {
+    Error::RustError("invalid auth configuration".into())
+}
+
+#[cfg(test)]
+mod edge_tests {
+    use super::*;
+
+    #[test]
+    fn rate_limit_covers_signin_and_magic_link_operations() {
+        for (method, path, scope) in [
+            (Method::Get, "/authorize", Some("signin")),
+            (Method::Get, "/signin", Some("signin")),
+            (Method::Post, "/signin/email", Some("magic-link")),
+            (Method::Get, "/signin/confirm", Some("signin")),
+            (Method::Post, "/signin/confirm", Some("magic-link")),
+            (Method::Post, "/signin/continue", Some("signin")),
+            (
+                Method::Post,
+                "/passkeys/authenticate/verify",
+                Some("signin"),
+            ),
+            (Method::Post, "/token", Some("token")),
+            (Method::Get, "/jwks.json", None),
+            (Method::Get, "/account.js", None),
+            (Method::Get, "/signin/email", None),
+        ] {
+            assert_eq!(
+                auth_rate_scope(&method, path, Some("192.0.2.1")),
+                scope,
+                "{method:?} {path}"
+            );
+        }
+        assert_eq!(
+            auth_rate_scope(&Method::Post, "/token", Some("2a06:98c0:3600::103")),
+            None
+        );
+        assert_eq!(
+            auth_rate_scope(&Method::Post, "/token", None),
+            Some("token")
+        );
+    }
 }

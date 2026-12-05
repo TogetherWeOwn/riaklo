@@ -46,7 +46,7 @@ async function fixture(t, enabled) {
       SUPPORT_EMAIL: 'support@example.test'
     },
     d1Databases: { SUPPORT_DB: 'support-fixture' },
-    ratelimits: { SUPPORT_RATE_LIMIT: { namespace_id: '1001', simple: { limit: 2, period: 60 } } },
+    ratelimits: { SUPPORT_RATE_LIMIT: { namespace_id: '1001', simple: { limit: 5, period: 60 } } },
     email: {
       send_email: [{
         name: 'SUPPORT_EMAIL_ROUTE',
@@ -99,6 +99,11 @@ test('flag-off report page has RUM on its canonical URL and rejects submissions'
   assert.equal(await legacy.text(), '');
   const page = await fetch(reportPath);
   const html = await page.text();
+  const csp = page.headers.get('content-security-policy');
+  const nonce = csp.match(/script-src 'nonce-([^']+)' 'strict-dynamic'/)[1];
+  assert.ok(html.includes(`<script nonce="${nonce}" defer src="https://static.cloudflareinsights.com/beacon.min.js"`));
+  assert.ok(csp.includes("connect-src 'self' https://cloudflareinsights.com"));
+  assert.equal(page.headers.get('x-frame-options'), 'DENY');
   assert.match(html, /Reports are currently closed/);
   assert.match(html, new RegExp(beaconToken));
   assert.ok(!html.includes(report.requestId) && !html.includes('Synthetic title'));

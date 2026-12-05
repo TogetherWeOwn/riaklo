@@ -256,14 +256,15 @@ impl Auth<'_> {
     }
 
     pub(super) fn page(&self, title: &str, content: &str) -> Result<Response> {
+        let nonce = crate::request_id()?;
         let response = Response::from_html(format!(
             r#"<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="request-id" content="{request_id}">
 <title>{title} · {name}</title>
-<script defer src="/account.js"></script>
-<script defer src="https://static.cloudflareinsights.com/beacon.min.js"
+<script nonce="{nonce}" defer src="/account.js"></script>
+<script nonce="{nonce}" defer src="https://static.cloudflareinsights.com/beacon.min.js"
   data-cf-beacon='{{"token":"{rum}","spa":false}}'></script>
 </head><body><main>{content}</main></body></html>"#,
             title = escape(title),
@@ -290,7 +291,7 @@ impl Auth<'_> {
             .collect::<Vec<_>>()
             .join(" ");
         response.headers().set("Content-Security-Policy", &format!(
-            "default-src 'none'; script-src 'self' https://static.cloudflareinsights.com; connect-src 'self' https://cloudflareinsights.com; base-uri 'none'; frame-ancestors 'none'; form-action 'self' {callbacks}"))?;
+            "default-src 'none'; script-src 'nonce-{nonce}' 'strict-dynamic' 'self' https://static.cloudflareinsights.com; connect-src 'self' https://cloudflareinsights.com; base-uri 'none'; object-src 'none'; frame-ancestors 'none'; form-action 'self' {callbacks}"))?;
         Ok(response)
     }
 }

@@ -55,14 +55,19 @@ impl Auth<'_> {
         if rendered.status_code() != 200 {
             return self.page_error(unavailable, 503);
         }
+        let Some(policy) = rendered.headers().get("Content-Security-Policy")? else {
+            return self.page_error(unavailable, 503);
+        };
+        let policy = policy
+            .split(';')
+            .map(str::trim)
+            .filter(|directive| !directive.starts_with("form-action "))
+            .collect::<Vec<_>>()
+            .join("; ");
         let mut response = Response::from_html(rendered.text().await?)?;
         response.headers_mut().set(
             "Content-Security-Policy",
-            &format!(
-                "default-src 'none'; script-src https://static.cloudflareinsights.com; \
-             style-src 'unsafe-inline'; connect-src 'self' https://cloudflareinsights.com; \
-             base-uri 'none'; frame-ancestors 'none'; form-action {form_targets}"
-            ),
+            &format!("{policy}; form-action {form_targets}"),
         )?;
         Ok(response)
     }

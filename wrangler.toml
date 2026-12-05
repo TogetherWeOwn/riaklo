@@ -49,3 +49,13 @@ SUPPORT_INTAKE_ENABLED = "false"
 
 [env.test.triggers]
 crons = ["*/5 * * * *"]
+
+[[env.production.ratelimits]]
+name = "SUPPORT_RATE_LIMIT"
+namespace_id = "21103"
+simple = { limit = 5, period = 60 }
+
+[[env.test.ratelimits]]
+name = "SUPPORT_RATE_LIMIT"
+namespace_id = "21104"
+simple = { limit = 5, period = 60 }
