@@ -29,10 +29,10 @@ if git diff --no-renames --name-only -z "$1" "$2" -- > "$paths"; then
       workers/api/src/billing/*.sql|workers/api/migrations/*)
         rust=true web=true workers=true
         ;;
-      workers/api/tests/*|workers/api/scripts/*|workers/api/cost-report/*|workers/api/wrangler*.toml|workers/api/package*.json)
+      workers/api/tests/*|workers/api/scripts/*|workers/api/wrangler*.toml|workers/api/package*.json)
         workers=true
         ;;
-      workers/api/src/*|workers/api/Cargo.toml)
+      workers/api/src/*|workers/api/cost-report/*|workers/api/Cargo.toml)
         rust=true workers=true
         ;;
       src/*|workers/web/*|package*.json|vite.config.*|tsconfig.json|wrangler.toml|scripts/wait-for-worker.mjs)
