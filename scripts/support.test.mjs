@@ -46,7 +46,7 @@ async function fixture(t, enabled) {
       SUPPORT_EMAIL: 'support@example.test'
     },
     d1Databases: { SUPPORT_DB: 'support-fixture' },
-    ratelimits: { SUPPORT_RATE_LIMIT: { namespace_id: '1001', simple: { limit: 2, period: 60 } } },
+    ratelimits: { SUPPORT_RATE_LIMIT: { namespace_id: '1001', simple: { limit: 5, period: 60 } } },
     email: {
       send_email: [{
         name: 'SUPPORT_EMAIL_ROUTE',

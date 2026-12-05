@@ -71,3 +71,13 @@ binding = "ACCOUNTS_DB"
 database_name = "ts-riaklo-coreprodpipe-db"
 database_id = "00000000-0000-0000-0000-000000000000"
 migrations_dir = "migrations"
+
+[[env.production.ratelimits]]
+name = "AUTH_RATE"
+namespace_id = "21101"
+simple = { limit = 60, period = 60 }
+
+[[env.test.ratelimits]]
+name = "AUTH_RATE"
+namespace_id = "21102"
+simple = { limit = 60, period = 60 }

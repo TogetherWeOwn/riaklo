@@ -11,6 +11,8 @@
   },
   "files": [
     "src/lib/Shell.svelte",
+    "src/lib/edge-security.d.ts",
+    "src/lib/edge-security.js",
     "src/lib/support-navigation.d.ts",
     "src/lib/support-navigation.js",
     "src/lib/tokens.css"
@@ -21,6 +23,7 @@
       "default": "./src/lib/Shell.svelte"
     },
     "./tokens.css": "./src/lib/tokens.css",
+    "./edge-security": "./src/lib/edge-security.js",
     "./support-navigation": "./src/lib/support-navigation.js"
   },
   "peerDependencies": {
@@ -28,7 +31,7 @@
   },
   "scripts": {
     "dev": "vite dev",
-    "check": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json && node --test scripts/legal.test.mjs scripts/pricing.test.mjs",
+    "check": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json && node --test scripts/legal.test.mjs scripts/pricing.test.mjs scripts/edge-security.test.mjs",
     "build": "vite build --mode staging",
     "worker:dev": "wrangler dev --config wrangler.toml",
     "worker:deploy": "wrangler deploy --config wrangler.toml",

@@ -2,6 +2,7 @@ import { WorkerEntrypoint, withEnv } from 'cloudflare:workers';
 import app from '../../.svelte-kit/cloudflare/worker/index.js';
 import errorPage from '../../src/error.html';
 import { cleanSupportUrl } from '../../src/lib/support-navigation.js';
+import { secureResponse } from '../../src/lib/edge-security.js';
 import { maintainSupport } from './support/lifecycle.js';
 
 function isHtml(value) {
@@ -16,10 +17,10 @@ function fallback(status) {
 }
 
 function decorateHtml(response, token, requestId) {
+  const nonce = secureResponse(response.headers);
   if (!response.body || !isHtml(response.headers.get('content-type'))) {
     return response;
   }
-  response.headers.delete('etag');
   const rewriter = new HTMLRewriter()
     .on('[data-request-id]', {
       element(element) {
@@ -32,7 +33,7 @@ function decorateHtml(response, token, requestId) {
       }
     });
   if (/^[a-f0-9]{32}$/i.test(token ?? '')) {
-    const beacon = `<script defer src="https://static.cloudflareinsights.com/beacon.min.js" data-cf-beacon='{"token":"${token}"}'></script>`;
+    const beacon = `<script nonce="${nonce}" defer src="https://static.cloudflareinsights.com/beacon.min.js" data-cf-beacon='{"token":"${token}"}'></script>`;
     rewriter.on('body', {
       element(element) {
         element.append(beacon, { html: true });
@@ -66,7 +67,10 @@ export default {
   async fetch(request, env) {
     const requestId = crypto.randomUUID();
     const cleanup = cleanSupportUrl(request, requestId);
-    if (cleanup) return cleanup;
+    if (cleanup) {
+      secureResponse(cleanup.headers);
+      return cleanup;
+    }
     const url = new URL(request.url);
     const headers = new Headers(request.headers);
     headers.set('x-request-id', requestId);

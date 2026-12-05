@@ -12,6 +12,7 @@ mod suite;
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use futures_util::StreamExt;
 use serde_json::json;
+use suite_core::edge_security::rate_limit_key;
 use url::Url;
 use worker::{Context, Env, Error, Method, Request, Response, Result};
 
@@ -184,21 +185,23 @@ impl Auth<'_> {
         {
             return self.api_error("invalid_origin", 403);
         }
-        if matches!(
-            path,
-            "/authorize" | "/token" | "/signin" | "/signin/email" | "/signin/confirm"
-        ) || path.starts_with("/passkeys/")
-        {
-            let ip = req
-                .headers()
-                .get("CF-Connecting-IP")?
-                .unwrap_or_else(|| "local".into());
-            if !self.env.rate_limiter("AUTH_RATE")?.limit(ip).await?.success {
-                return plain_error(
+        if let Some(scope) = auth_rate_scope(&method, path) {
+            let ip = req.headers().get("CF-Connecting-IP")?;
+            let key = rate_limit_key(scope, ip.as_deref());
+            if !self
+                .env
+                .rate_limiter("AUTH_RATE")?
+                .limit(key)
+                .await?
+                .success
+            {
+                let mut response = plain_error(
                     "Too many requests. Try again shortly.",
                     429,
                     self.request_id,
-                );
+                )?;
+                response.headers_mut().set("Retry-After", "60")?;
+                return Ok(response);
             }
         }
 
@@ -287,6 +290,45 @@ impl Auth<'_> {
         let mut response = Response::from_json(&json!({ "next": "/" }))?;
         set_cookie(&mut response, SESSION_COOKIE, &token, SESSION_TTL)?;
         Ok(response)
+    }
+}
+
+fn auth_rate_scope(method: &Method, path: &str) -> Option<&'static str> {
+    match (method, path) {
+        (Method::Post, "/token") => Some("token"),
+        (Method::Post, "/signin/email" | "/signin/confirm") => Some("magic-link"),
+        (Method::Get, "/authorize" | "/signin" | "/signin/confirm")
+        | (Method::Post, "/signin/continue") => Some("signin"),
+        (Method::Post, path) if path.starts_with("/passkeys/") => Some("signin"),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod edge_tests {
+    use super::*;
+
+    #[test]
+    fn rate_limit_covers_signin_and_magic_link_operations() {
+        for (method, path, scope) in [
+            (Method::Get, "/authorize", Some("signin")),
+            (Method::Get, "/signin", Some("signin")),
+            (Method::Post, "/signin/email", Some("magic-link")),
+            (Method::Get, "/signin/confirm", Some("signin")),
+            (Method::Post, "/signin/confirm", Some("magic-link")),
+            (Method::Post, "/signin/continue", Some("signin")),
+            (
+                Method::Post,
+                "/passkeys/authenticate/verify",
+                Some("signin"),
+            ),
+            (Method::Post, "/token", Some("token")),
+            (Method::Get, "/jwks.json", None),
+            (Method::Get, "/account.js", None),
+            (Method::Get, "/signin/email", None),
+        ] {
+            assert_eq!(auth_rate_scope(&method, path), scope, "{method:?} {path}");
+        }
     }
 }
 
