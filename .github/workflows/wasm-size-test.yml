@@ -34,7 +34,8 @@ jobs:
   measure:
     name: Measure the core API wasm size and cold start on workers.dev
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    if: github.ref == 'refs/heads/main'
+    timeout-minutes: 180
     environment:
       name: staging
       deployment: false
@@ -120,6 +121,17 @@ jobs:
             status=1
           fi
           exit "$status"
+      - name: Delete any test site this run left behind
+        if: always()
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CORE_API_CLOUDFLARE_API_TOKEN || secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          cd after
+          for side in before after; do
+            python3 -B .github/scripts/test_site_sweep.py --project riaklo --workers-and-d1 \
+              --only "ts-riaklo-wasmsize$side" --apply --delete-site
+          done
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:

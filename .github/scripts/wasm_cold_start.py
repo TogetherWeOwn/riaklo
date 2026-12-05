@@ -345,6 +345,13 @@ def hosted_site(args, sleep=time.sleep):
                 "secrets_file": secrets_file, "database": database["database_name"], "wasm_path": wasm_path,
             }
     finally:
+        # A cancelled job sends SIGINT and then SIGTERM a few seconds later. Cleanup must
+        # finish, so ignore both from here on.
+        for number in (signal.SIGINT, signal.SIGTERM):
+            try:
+                signal.signal(number, signal.SIG_IGN)
+            except ValueError:  # not the main thread
+                pass
         problems = []
         for path in (script, db_path):
             if path:
@@ -442,12 +449,13 @@ def measure_site(site, report, args, context=None):
 
 
 def terminate(signum, frame):
-    # A cancelled job gets SIGTERM; raising lets the cleanup in hosted_site run.
+    # A cancelled job gets SIGINT, then SIGTERM; raising lets the cleanup in hosted_site run.
     raise KeyboardInterrupt(f"signal {signum}")
 
 
 def hosted(args):
     signal.signal(signal.SIGTERM, terminate)
+    signal.signal(signal.SIGINT, terminate)
     report = {"label": args.label, "key": args.key, "members": args.members,
               "planned_d1_rows": planned_rows(args.members, REFRESHES), "warm_requests": args.warm_requests}
     try:
