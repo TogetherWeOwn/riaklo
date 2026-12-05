@@ -19,6 +19,7 @@ import subprocess
 import tempfile
 import time
 import tomllib
+import urllib.request
 import uuid
 
 from check_observability import check as check_observability
@@ -248,7 +249,21 @@ def projection(operations):
             "usd": read * D1_READ_USD_PER_MILLION / 1e6 + written * D1_WRITE_USD_PER_MILLION / 1e6}
 
 
+def discovery_ready(origin):
+    """Probe the public discovery document without sending any credential."""
+    try:
+        with urllib.request.urlopen(f"{origin}/.well-known/openid-configuration", timeout=15) as response:
+            return response.status == 200 and json.load(response).get("issuer") == origin
+    except (OSError, ValueError):
+        return False
+
+
 def hosted(args):
+    # Keep the plan inside the 5,000-row cap before any resource exists: about
+    # 3 seed rows, 14 code-grant rows and 15 per refresh for each member.
+    planned = args.members * (3 + 14 + 15 * args.refreshes) + 200
+    if not 1 <= args.members <= 40 or planned > 5000:
+        raise SystemExit(f"Plan of about {planned} D1 rows is outside the 5,000-row test cap")
     worker_dir = Path(args.worker_dir).resolve()
     sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=worker_dir, text=True).strip()
     _, host = cloudflare("GET", "workers/subdomain")
@@ -282,8 +297,7 @@ def hosted(args):
             wrangler(worker_dir, config_path, "d1", "execute", "ACCOUNTS_DB", "--remote", "--file", directory / "seed.sql")
             wrangler(worker_dir, config_path, "deploy", "--no-bundle", "--secrets-file", secrets_file)
             for _ in range(24):
-                probe = http("GET", f"{origin}/.well-known/openid-configuration", os.environ["CLOUDFLARE_API_TOKEN"])
-                if probe[0] == 200 and probe[1].get("issuer") == origin:
+                if discovery_ready(origin):
                     break
                 time.sleep(5)
             else:
@@ -294,7 +308,7 @@ def hosted(args):
             report["journey_requests"] = counts
             report["journey_seconds"] = round(seconds)
             rows = insights(worker_dir, config_path, database["database_name"], time.monotonic() + 15 * 60)
-            report["d1_queries"] = rows
+            report["d1_queries"] = [row for row in rows if classify(row["query"]) != "setup"]
             report["operations"], report["step_counts"] = summarize(rows, args)
             report["member_month"] = projection(report["operations"])
             written = sum(int(row["totalRowsWritten"]) for row in rows)

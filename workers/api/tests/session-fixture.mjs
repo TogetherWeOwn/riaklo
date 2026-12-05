@@ -191,6 +191,7 @@ export async function assertSessions(request, issuer, fixture, page) {
     await error(await refresh(tok.refresh_token), 400, "invalid_grant");
     await error(await userinfo(tok.access_token), 401, "invalid_token");
   }
+  await error(await appSession(), 401, "invalid_token");
   assert.equal((await list(stranger)).sessions.length, 1);
 
   if (fixture.expireClosure) {

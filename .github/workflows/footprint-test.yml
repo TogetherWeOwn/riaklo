@@ -43,6 +43,17 @@ jobs:
         run: |
           [[ "$BEFORE" =~ ^[0-9a-f]{40}$ && "$AFTER" =~ ^[0-9a-f]{40}$ ]]
           [[ "$MEMBERS" =~ ^[0-9]+$ && "$MEMBERS" -ge 1 && "$MEMBERS" -le 40 ]]
+      - name: Require both commits to be on main
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          BEFORE: ${{ inputs.before }}
+          AFTER: ${{ inputs.after }}
+        run: |
+          for sha in "$BEFORE" "$AFTER"; do
+            state="$(gh api "repos/$REPO/compare/$sha...main" --jq .status)"
+            [[ "$state" == ahead || "$state" == identical ]] || { echo "::error::$sha is not on main"; exit 1; }
+          done
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ inputs.after }}
