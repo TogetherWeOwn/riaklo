@@ -101,7 +101,10 @@ if sys.argv[2:] == ['--pricing']:
 else:
     assert 'href="/pricing"' not in home, 'Home linked to disabled pricing'
     check_after_deploy(base + '/pricing', 404)
-check_after_deploy(base + '/legal/privacy', 200, title=f'{app} Privacy Policy')
+privacy = check_after_deploy(base + '/legal/privacy', 200, title=f'{app} Privacy Policy')
+privacy_effective_date = os.environ.get('PRIVACY_EFFECTIVE_DATE', '').strip()
+if privacy_effective_date:
+    assert f'<p>— Effective {privacy_effective_date}</p>' in unescape(privacy), 'Privacy notice showed the wrong effective date'
 check_after_deploy(base + '/legal/terms', 200, title=f'{app} Terms of Service')
 signup = base + '/signup'
 signup_title = f'Sign up · {app}'

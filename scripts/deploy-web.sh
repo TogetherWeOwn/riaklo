@@ -44,6 +44,7 @@ smoke_args=()
 if [[ "$target" == production ]]; then
   npm run check:legal-production
   legal_preview=false
+  deploy_args+=(--var "PRIVACY_EFFECTIVE_DATE:$PRIVACY_EFFECTIVE_DATE")
 elif [[ "$target" == test && "${TEST_PRICING:-}" == true ]]; then
   BILLING_CATALOG="$(cat crates/core/tests/fixtures/billing-test-mode.json)"
   ACCOUNT_SIGNUP_URL="$(python3 -c 'import tomllib; print(tomllib.load(open("wrangler.toml", "rb"))["env"]["test"]["vars"]["ACCOUNT_SIGNUP_URL"])')"
