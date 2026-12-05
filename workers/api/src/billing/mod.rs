@@ -3,6 +3,7 @@ mod metering;
 mod reconciliation;
 mod store;
 mod stripe;
+pub(crate) mod suite;
 
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -113,7 +114,12 @@ struct Billing<'a> {
 
 pub(super) async fn serve(req: Request, env: &Env, request_id: &str) -> Result<Response> {
     let result = async {
-        if let Some(issuer) = test_issuer(env)? {
+        let issuer = if req.path() == suite::API_V1 {
+            suite::issuer(env)?
+        } else {
+            test_issuer(env)?
+        };
+        if let Some(issuer) = issuer {
             if req.url()?.origin() == issuer.origin() {
                 return Billing::new(env, &issuer, request_id)?.route(req).await;
             }
@@ -182,7 +188,10 @@ impl<'a> Billing<'a> {
                 (Method::Post, "/billing/checkout")
                     | (
                         Method::Get,
-                        "/billing/entitlements" | ENTITLEMENTS_V1 | "/billing/v1/offers"
+                        "/billing/entitlements"
+                            | ENTITLEMENTS_V1
+                            | "/billing/v1/offers"
+                            | suite::API_V1
                     )
             )
         {
@@ -234,6 +243,9 @@ impl<'a> Billing<'a> {
 
         let rows = self.account_entitlements(&sub, &catalog).await?;
         let view = entitlements::View::from_rows(&account, &catalog, &rows)?;
+        if path == suite::API_V1 {
+            return Response::from_json(&self.suite_view(&sub, &catalog, &rows, &view).await?);
+        }
         if let Some(route) = storage_route {
             return self
                 .storage(route, &mut req, &sub, &catalog, &rows, &view)

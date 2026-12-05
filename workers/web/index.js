@@ -18,11 +18,17 @@ function decorateHtml(response, token, requestId) {
     return response;
   }
   response.headers.delete('etag');
-  const rewriter = new HTMLRewriter().on('[data-request-id]', {
-    element(element) {
-      element.setInnerContent(requestId);
-    }
-  });
+  const rewriter = new HTMLRewriter()
+    .on('[data-request-id]', {
+      element(element) {
+        element.setInnerContent(requestId);
+      }
+    })
+    .on('head', {
+      element(element) {
+        element.append(`<meta name="request-id" content="${requestId}">`, { html: true });
+      }
+    });
   if (/^[a-f0-9]{32}$/i.test(token ?? '')) {
     const beacon = `<script defer src="https://static.cloudflareinsights.com/beacon.min.js" data-cf-beacon='{"token":"${token}"}'></script>`;
     rewriter.on('body', {
@@ -37,17 +43,22 @@ function decorateHtml(response, token, requestId) {
 // Only the account Worker's named service binding reaches this entry point.
 export class SessionPage extends WorkerEntrypoint {
   async fetch(request) {
-    if (request.method !== 'POST' || new URL(request.url).pathname !== '/account/sessions') {
+    const path = new URL(request.url).pathname;
+    const binding = path === '/account/sessions'
+      ? 'MEMBER_SESSIONS'
+      : ['/account/apps', '/account/plan'].includes(path) && 'MEMBER_SUITE';
+    if (request.method !== 'POST' || !binding) {
       return new Response(null, { status: 404 });
     }
-    const { view, appName, rumToken } = await request.json();
+    const { view, appName, rumToken, requestId } = await request.json();
     const response = await app.fetch(
       new Request(request.url),
-      { ...this.env, MEMBER_SESSIONS: view, APP_NAME: appName },
+      { ...this.env, [binding]: view, APP_NAME: appName },
       this.ctx
     );
     if (response.status !== 200) return new Response(null, { status: 503 });
-    return decorateHtml(new Response(response.body, response), rumToken, '');
+    const id = typeof requestId === 'string' && /^[a-f0-9]{32}$/i.test(requestId) ? requestId : '';
+    return decorateHtml(new Response(response.body, response), rumToken, id);
   }
 }
 

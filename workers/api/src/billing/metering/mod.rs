@@ -2,7 +2,7 @@ mod store;
 
 use js_sys::Date;
 use p256::elliptic_curve::subtle::ConstantTimeEq;
-use serde::{de::DeserializeOwned, Deserialize};
+use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use serde_json::json;
 use suite_core::billing::{
     AccountId, BillingPeriod, Catalog, Entitlements, StorageEvent, StorageMeter,
@@ -57,6 +57,19 @@ struct SnapshotInput {
     at: u64,
     sequence: u32,
     total_bytes: u64,
+}
+
+#[derive(Serialize)]
+pub(super) struct Status {
+    period_start: u64,
+    period_end: u64,
+    included_storage_bytes: u64,
+    storage_limit_bytes: u64,
+    retained_bytes: Option<u64>,
+    extra_storage_gb: Option<u64>,
+    accepted_at: Option<u64>,
+    projected_charge_cents: Option<u64>,
+    suspended: bool,
 }
 
 impl Billing<'_> {
@@ -127,6 +140,9 @@ impl Billing<'_> {
         rows: &[EntitlementRow],
         view: &View<'_>,
     ) -> Result<Response> {
+        if route == Route::Status {
+            return Response::from_json(&self.storage_status(sub, catalog, rows, view).await?);
+        }
         let ledger = Ledger(&self.db.0);
         let current = now();
         let period = current_month(current)?;
@@ -138,38 +154,6 @@ impl Billing<'_> {
         let consent = ledger.consent(sub, period).await?;
         let included = entitlements.included_storage_bytes;
         let rate = catalog.payg_microusd_per_gb_month;
-        if route == Route::Status {
-            let accepted = consent.filter(|record| record.accepted_at.is_some());
-            let active = accepted
-                .as_ref()
-                .filter(|record| record.matches(&plans, included, rate));
-            let cap = active.map(|record| record.extra_gb);
-            let mut projected = None;
-            if let Some(record) = active {
-                let snapshots = ledger.snapshots(sub, period).await?;
-                if let Some(meter) = storage_meter(view.account_id, period, &snapshots)? {
-                    let terms = catalog
-                        .storage_terms(&entitlements, cap)
-                        .map_err(|_| unavailable())?;
-                    projected = Some(
-                        meter
-                            .quote_from(terms, record.accepted_at.ok_or_else(unavailable)?)
-                            .map_err(|_| unavailable())?
-                            .charge_cents,
-                    );
-                }
-            }
-            let limit = catalog
-                .storage_terms(&entitlements, cap)
-                .map_err(|_| unavailable())?
-                .storage_limit_bytes();
-            return Response::from_json(&json!({
-                "period_start": period.start(), "period_end": period.end(),
-                "included_storage_bytes": included, "storage_limit_bytes": limit,
-                "extra_storage_gb": cap, "accepted_at": active.and_then(|record| record.accepted_at),
-                "projected_charge_cents": projected, "suspended": accepted.is_some() && active.is_none(),
-            }));
-        }
         if route == Route::Activate {
             let Some(input) = read_json::<ActivateInput>(req).await? else {
                 return self.error("invalid_activation", 400);
@@ -244,6 +228,59 @@ impl Billing<'_> {
             "gb_month_byte_seconds": period.gb_month_byte_seconds().to_string(),
             "projected_charge_cents": usage.charge_cents,
         }))
+    }
+
+    pub(super) async fn storage_status(
+        &self,
+        sub: &str,
+        catalog: &Catalog,
+        rows: &[EntitlementRow],
+        view: &View<'_>,
+    ) -> Result<Status> {
+        let ledger = Ledger(&self.db.0);
+        let period = current_month(now())?;
+        let plans = plan_stamp(rows)?;
+        let included = view.included_storage_bytes;
+        let entitlements = Entitlements {
+            included_storage_bytes: included,
+            ..Entitlements::default()
+        };
+        let accepted = ledger
+            .consent(sub, period)
+            .await?
+            .filter(|record| record.accepted_at.is_some());
+        let active = accepted
+            .as_ref()
+            .filter(|record| record.matches(&plans, included, catalog.payg_microusd_per_gb_month));
+        let cap = active.map(|record| record.extra_gb);
+        let terms = catalog
+            .storage_terms(&entitlements, cap)
+            .map_err(|_| unavailable())?;
+        let accepted_at = active.and_then(|record| record.accepted_at);
+        let (retained_bytes, projected_charge_cents) = if let Some(at) = accepted_at {
+            let snapshots = ledger.snapshots(sub, period).await?;
+            let charge = storage_meter(view.account_id, period, &snapshots)?
+                .map(|meter| meter.quote_from(terms, at).map(|quote| quote.charge_cents))
+                .transpose()
+                .map_err(|_| unavailable())?;
+            (
+                snapshots.last().map(|snapshot| snapshot.total_bytes),
+                charge,
+            )
+        } else {
+            (ledger.retained_bytes(sub, period).await?, None)
+        };
+        Ok(Status {
+            period_start: period.start(),
+            period_end: period.end(),
+            included_storage_bytes: included,
+            storage_limit_bytes: terms.storage_limit_bytes(),
+            retained_bytes,
+            extra_storage_gb: cap,
+            accepted_at,
+            projected_charge_cents,
+            suspended: accepted.is_some() && active.is_none(),
+        })
     }
 }
 

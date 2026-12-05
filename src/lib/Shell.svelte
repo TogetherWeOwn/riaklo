@@ -1,3 +1,48 @@
+<script module lang="ts">
+  export type SuiteApp = 'drive' | 'docs' | 'sheets';
+  type EntitledApp = SuiteApp | 'mail';
+  export type SuitePlan = EntitledApp | 'bundle';
+
+  export interface SuiteLink {
+    app: SuiteApp;
+    href: string;
+  }
+
+  export interface SuiteV1 {
+    entitlements: {
+      account_id: string;
+      active_plans: SuitePlan[];
+      bundle_active: boolean;
+      apps: EntitledApp[];
+      included_storage_bytes: number;
+      export_apps: EntitledApp[];
+    };
+    launcher: SuiteLink[];
+    exports: SuiteLink[];
+    storage: {
+      period_start: number;
+      period_end: number;
+      included_storage_bytes: number;
+      storage_limit_bytes: number;
+      retained_bytes: number | null;
+      extra_storage_gb: number | null;
+      accepted_at: number | null;
+      projected_charge_cents: number | null;
+      suspended: boolean;
+    } | null;
+  }
+
+  export const suitePlanNames: Record<SuitePlan, string> = {
+    drive: 'Drive',
+    docs: 'Docs',
+    sheets: 'Sheets',
+    mail: 'Mail',
+    bundle: 'Suite bundle'
+  };
+
+  export { suiteLauncherV1 };
+</script>
+
 <script lang="ts">
   import type { Snippet } from 'svelte';
   import './tokens.css';
@@ -16,6 +61,20 @@
     children: Snippet;
   } = $props();
 </script>
+
+{#snippet suiteLauncherV1(links: SuiteV1['launcher'])}
+  {#if links.length}
+    <nav class="launcher" aria-label="Available apps">
+      <ul>
+        {#each links as { app, href } (app)}
+          <li><a {href}>{suitePlanNames[app]}</a></li>
+        {/each}
+      </ul>
+    </nav>
+  {:else}
+    <p>No apps are available on your current plan.</p>
+  {/if}
+{/snippet}
 
 <div class="shell" class:with-footer={footer}>
   {#if navigation}
@@ -108,5 +167,24 @@
 
   .skip:not(:focus) {
     clip-path: inset(50%);
+  }
+
+  .launcher ul {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr));
+    gap: var(--suite-space-2);
+    margin-block: 0;
+    padding: 0;
+    list-style: none;
+  }
+
+  .launcher a {
+    display: block;
+    padding: var(--suite-space-3);
+    border: 1px solid var(--suite-color-border);
+    border-radius: var(--suite-radius);
+    background: var(--suite-color-surface);
+    color: var(--suite-color-accent);
+    font-weight: 600;
   }
 </style>

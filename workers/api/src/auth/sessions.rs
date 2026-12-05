@@ -19,31 +19,50 @@ impl Auth<'_> {
         if !page {
             return Response::from_json(&view);
         }
+        self.render_account_page(
+            PAGE,
+            view,
+            "The session page is temporarily unavailable.",
+            "'self'",
+        )
+        .await
+    }
+
+    pub(super) async fn render_account_page(
+        &self,
+        path: &str,
+        view: serde_json::Value,
+        unavailable: &str,
+        form_targets: &str,
+    ) -> Result<Response> {
         let Ok(renderer) = self.env.service("ACCOUNT_SHELL") else {
-            return self.page_error("The session page is temporarily unavailable.", 503);
+            return self.page_error(unavailable, 503);
         };
         let headers = worker::Headers::new();
         headers.set("Content-Type", "application/json")?;
         let payload = json!({
             "view": view,
             "appName": self.settings.name,
-            "rumToken": self.settings.rum
+            "rumToken": self.settings.rum,
+            "requestId": self.request_id
         });
         let mut init = RequestInit::new();
         init.with_method(Method::Post)
             .with_headers(headers)
             .with_body(Some(JsValue::from_str(&payload.to_string())));
-        let req = Request::new_with_init(self.settings.origin.join(PAGE)?.as_str(), &init)?;
+        let req = Request::new_with_init(self.settings.origin.join(path)?.as_str(), &init)?;
         let mut rendered = renderer.fetch_request(req).await?;
         if rendered.status_code() != 200 {
-            return self.page_error("The session page is temporarily unavailable.", 503);
+            return self.page_error(unavailable, 503);
         }
         let mut response = Response::from_html(rendered.text().await?)?;
         response.headers_mut().set(
             "Content-Security-Policy",
-            "default-src 'none'; script-src https://static.cloudflareinsights.com; \
+            &format!(
+                "default-src 'none'; script-src https://static.cloudflareinsights.com; \
              style-src 'unsafe-inline'; connect-src 'self' https://cloudflareinsights.com; \
-             base-uri 'none'; frame-ancestors 'none'; form-action 'self'",
+             base-uri 'none'; frame-ancestors 'none'; form-action {form_targets}"
+            ),
         )?;
         Ok(response)
     }

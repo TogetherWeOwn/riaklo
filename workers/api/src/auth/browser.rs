@@ -53,6 +53,9 @@ impl Auth<'_> {
         );
         if self.env.service("ACCOUNT_SHELL").is_ok() {
             content.push_str(r#"<p><a href="/account/sessions">Manage sessions</a></p>"#);
+            if crate::billing::suite::issuer(self.env)?.is_some() {
+                content.push_str(r#"<nav aria-label="Suite"><a href="/account/apps">Apps</a> <a href="/account/plan">Your plan</a></nav>"#);
+            }
         }
         if self.closure_requests_enabled() {
             content.push_str(r#"<p><a href="/account/close">Close your account</a></p>"#);
