@@ -150,8 +150,13 @@ test('every shell route and error renderer serves RUM and stays within its bundl
     const response = await web.fetch(origin + '/support/staff/cases', { method, headers: { accept: 'application/json', origin } });
     assert.equal(response.status, status);
     assert.match(response.headers.get('content-type'), /^application\/json\b/);
-    assert.equal((await response.json()).requestId, requestId(response));
+    const body = await response.json();
+    assert.equal(body.requestId, requestId(response));
+    if (status === 405) assert.equal(body.message, 'GET method not allowed');
   }
+  const methodNotAllowed = await get('/support/staff/cases');
+  assert.equal(methodNotAllowed.headers.get('allow'), 'POST');
+  await htmlPage(methodNotAllowed, 405, 'Request failed');
 
   if (process.env.PRINT_ROUTE_BUDGETS === '1') {
     console.log(JSON.stringify(measured, null, 2));

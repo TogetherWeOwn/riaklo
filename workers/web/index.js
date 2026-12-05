@@ -9,13 +9,10 @@ function isHtml(value) {
   return value?.toLowerCase().startsWith('text/html');
 }
 
-function fallback(status, headers = new Headers()) {
-  headers.set('content-type', 'text/html; charset=utf-8');
-  headers.delete('content-length');
-  return new Response(errorPage, {
-    status,
-    headers
-  });
+function removeBodyHeaders(headers) {
+  for (const header of ['content-disposition', 'content-encoding', 'content-length', 'content-range', 'etag']) {
+    headers.delete(header);
+  }
 }
 
 function decorateHtml(response, token, requestId) {
@@ -61,24 +58,32 @@ async function errorResponse(response, request, requestId) {
   const type = response.headers.get('content-type')?.split(';')[0];
   const accept = request.headers.get('accept') ?? '';
   if (isHtml(type)) return response;
+  const headers = new Headers(response.headers);
+  const init = { status: response.status, headers };
   if (accept.includes('text/html')) {
     await response.body?.cancel();
-    return fallback(response.status, new Headers(response.headers));
+    removeBodyHeaders(headers);
+    headers.set('content-type', 'text/html; charset=utf-8');
+    return new Response(errorPage, init);
   }
-  const headers = new Headers(response.headers);
-  headers.delete('content-length');
-  headers.delete('etag');
-  const init = { status: response.status, headers };
-  if (type === 'application/json' || type?.endsWith('+json') || accept.includes('application/json')) {
+  const isJson = type === 'application/json' || type?.endsWith('+json');
+  const isText = type === 'text/plain' || !type;
+  const wantsJson = accept.includes('application/json');
+  if (!isJson && !isText && !wantsJson) return response;
+
+  removeBodyHeaders(headers);
+  if (isJson) {
     const body = await response.json().catch(() => ({ message: 'Request failed' }));
-    if (type !== 'application/json' && !type?.endsWith('+json')) headers.delete('content-type');
-    return Response.json({ ...body, requestId }, init);
+    const fields = body && typeof body === 'object' && !Array.isArray(body) ? body : { error: body };
+    return Response.json({ ...fields, requestId }, init);
   }
-  if (type === 'text/plain' || !type) {
-    const message = (await response.text()) || 'Request failed';
-    return new Response(`${message}\nRequest ID ${requestId}`, init);
+  if (!isText) await response.body?.cancel();
+  const message = (isText && await response.text()) || 'Request failed';
+  if (wantsJson) {
+    headers.delete('content-type');
+    return Response.json({ message, requestId }, init);
   }
-  return response;
+  return new Response(`${message}\nRequest ID ${requestId}`, init);
 }
 
 // Only the account Worker's named service binding reaches this entry point.
