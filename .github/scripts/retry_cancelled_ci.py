@@ -21,7 +21,7 @@ def retry(run, repository):
         run["event"] != "pull_request"
         or run["path"] != ".github/workflows/ci.yml"
         or run["run_attempt"] != 1
-        or run["conclusion"] not in {"cancelled", "failure"}
+        or run["conclusion"] not in {"cancelled", "failure", "timed_out"}
         or not run["head_repository"]
     ):
         return "Run is outside the retry policy."
@@ -38,41 +38,49 @@ def retry(run, repository):
 
     source = run["head_repository"]
     branch = run["head_branch"]
-    candidates = paginated(
-        f"{repo}/actions/workflows/{run['workflow_id']}/runs",
-        "workflow_runs",
-        event="pull_request",
-        branch=branch,
-        created=f">={run['created_at']}",
-        per_page=100,
-    )
-    if any(
-        candidate["run_number"] > run["run_number"]
+    newer_runs = [
+        candidate
+        for candidate in paginated(
+            f"{repo}/actions/workflows/{run['workflow_id']}/runs",
+            "workflow_runs",
+            event="pull_request",
+            branch=branch,
+            created=f">={run['created_at']}",
+            per_page=100,
+        )
+        if candidate["run_number"] > run["run_number"]
         and (candidate["head_repository"] or {}).get("id") == source["id"]
-        for candidate in candidates
-    ):
-        return "A newer CI run already covers this branch."
-
-    # The run's pull_requests array can be empty, including for forks.
-    prs = list(paginated(
-        f"{repo}/pulls", state="open", head=f"{source['owner']['login']}:{branch}", per_page=100
-    ))
-    if len(prs) != 1:
-        return "The run does not have a unique open pull request."
-    pr = prs[0]
-    linked_prs = run.get("pull_requests", [])
-    if (
-        (pr["head"]["repo"] or {}).get("id") != source["id"]
-        or pr["head"]["sha"] != run["head_sha"]
-        or (linked_prs and {entry["number"] for entry in linked_prs} != {pr["number"]})
-    ):
-        return "The pull request has superseded this run."
+    ]
 
     current = api(path)
     if current["run_attempt"] != 1 or current["status"] != "completed":
         return "Another retry already started."
+
+    # Read the live PR head last. The run can omit PR links, including for forks.
+    matching_prs = [
+        pr
+        for pr in paginated(
+            f"{repo}/pulls", state="open", head=f"{source['owner']['login']}:{branch}", per_page=100
+        )
+        if (pr["head"]["repo"] or {}).get("id") == source["id"]
+        and pr["head"]["sha"] == run["head_sha"]
+    ]
+    linked_prs = {pr["number"] for pr in run.get("pull_requests", [])}
+    prs = [pr for pr in matching_prs if not linked_prs or pr["number"] in linked_prs]
+    if len(prs) != 1:
+        return "The run does not have a unique open pull request at this SHA."
+
+    number = prs[0]["number"]
+    for candidate in newer_runs:
+        candidate_prs = {pr["number"] for pr in candidate.get("pull_requests", [])}
+        if number in candidate_prs or (
+            not candidate_prs and len(matching_prs) == 1 and candidate["head_sha"] == run["head_sha"]
+        ):
+            return "A newer CI run already covers this pull request."
+
+    # GitHub's failed-jobs endpoint includes cancelled jobs and their dependents.
     api(f"{path}/rerun-failed-jobs", "-X", "POST")
-    return f"Queued one retry for CI run {run['id']} on PR #{pr['number']}."
+    return f"Queued one retry for CI run {run['id']} on PR #{number}."
 
 
 if __name__ == "__main__":
