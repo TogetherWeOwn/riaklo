@@ -31,7 +31,7 @@ permissions:
 concurrency:
   group: >-
     ${{ github.event_name == 'workflow_dispatch' && (inputs.lane != '' && format('deploy-ts-{0}', inputs.lane) || 'deploy-web-production')
-    || format('{0}-{1}', github.workflow, github.ref) }}
+    || format('ci-{0}', github.event.pull_request.number || github.ref) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -52,13 +52,16 @@ jobs:
       - name: Classify paths against the PR merge commit's first parent
         id: areas
         run: bash .github/scripts/ci_changed_areas.sh HEAD^1 HEAD >> "$GITHUB_OUTPUT"
+      - name: Test the test-site sweeper
+        if: steps.areas.outputs.sweeper == 'true'
+        run: PYTHONPATH=.github/scripts python3 -B -m unittest discover -s .github/scripts/tests -p 'test_test_site_sweep.py'
 
   rust:
     name: Rust build and tests
     needs: changes
     if: >-
       !cancelled() && (github.event_name == 'push' || github.event_name == 'merge_group' ||
-      needs.changes.outputs.rust == 'true')
+      (needs.changes.result == 'success' && needs.changes.outputs.rust == 'true'))
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
@@ -66,25 +69,30 @@ jobs:
           persist-credentials: false
       - name: Set up Rust
         run: rustup toolchain install stable --profile minimal --component rustfmt,clippy --target wasm32-unknown-unknown
+      - name: Format
+        run: cargo +stable fmt --all --check
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           cache-bin: false
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - name: Format
-        run: cargo +stable fmt --all --check
       - name: Lint
         run: cargo +stable clippy --workspace --all-targets --locked -- -D warnings
       - name: Test
         run: cargo +stable test --workspace --locked
-      - name: Build Worker and S3 adapter
+      - name: Build Worker and S3 adapter for release CI
+        if: github.event_name != 'pull_request'
         run: cargo +stable build -p suite-api-worker -p kofra-s3 --features kofra-s3/workers --release --target wasm32-unknown-unknown --locked
+      - name: Build the S3 adapter
+        # Worker sign-in builds the API Worker when its inputs change.
+        if: github.event_name == 'pull_request'
+        run: cargo +stable build -p kofra-s3 --features workers --release --target wasm32-unknown-unknown --locked
 
   web:
     name: Web checks
     needs: changes
     if: >-
       !cancelled() && (github.event_name == 'push' || github.event_name == 'merge_group' ||
-      needs.changes.outputs.web == 'true')
+      (needs.changes.result == 'success' && needs.changes.outputs.web == 'true'))
     runs-on: ubuntu-latest
     env:
       WRANGLER_SEND_METRICS: 'false'
@@ -96,14 +104,26 @@ jobs:
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
           node-version: '24'
-          cache: npm
-      - run: npm ci --no-audit --no-fund
+          cache: ${{ github.ref == 'refs/heads/main' && 'npm' || '' }}
+          package-manager-cache: false
+      - name: Locate the npm download cache
+        id: npm-cache
+        if: github.ref != 'refs/heads/main'
+        run: printf 'path=%s\n' "$(npm config get cache)" >> "$GITHUB_OUTPUT"
+      - name: Restore npm downloads
+        if: github.ref != 'refs/heads/main'
+        uses: actions/cache/restore@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
+        with:
+          path: ${{ steps.npm-cache.outputs.path }}
+          key: node-cache-${{ runner.os }}-${{ runner.arch == 'X64' && 'x64' || 'arm64' }}-npm-${{ hashFiles('package-lock.json') }}
       - name: Check Workers observability in every Wrangler environment
         run: python3 -B .github/scripts/check_observability.py
       - name: Test billing database idempotency
         run: node --test workers/api/tests/billing-store.test.mjs workers/api/tests/metering-store.test.mjs
       - name: Test the test-site sweeper
+        if: github.event_name != 'pull_request'
         run: PYTHONPATH=.github/scripts python3 -B -m unittest discover -s .github/scripts/tests -p 'test_test_site_sweep.py'
+      - run: npm ci --no-audit --no-fund
       - run: npm run check
       - run: npm run build
       - name: Bundle the PR test-site Worker
@@ -340,7 +360,7 @@ jobs:
     needs: changes
     if: >-
       !cancelled() && (github.event_name == 'push' || github.event_name == 'merge_group' ||
-      needs.changes.outputs.workers == 'true')
+      (needs.changes.result == 'success' && needs.changes.outputs.workers == 'true'))
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
@@ -349,10 +369,21 @@ jobs:
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
           node-version: "24"
-          cache: npm
+          cache: ${{ github.ref == 'refs/heads/main' && 'npm' || '' }}
+          package-manager-cache: false
           cache-dependency-path: |
             package-lock.json
             workers/api/package-lock.json
+      - name: Locate the npm download cache
+        id: npm-cache
+        if: github.ref != 'refs/heads/main'
+        run: printf 'path=%s\n' "$(npm config get cache)" >> "$GITHUB_OUTPUT"
+      - name: Restore npm downloads
+        if: github.ref != 'refs/heads/main'
+        uses: actions/cache/restore@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
+        with:
+          path: ${{ steps.npm-cache.outputs.path }}
+          key: node-cache-${{ runner.os }}-${{ runner.arch == 'X64' && 'x64' || 'arm64' }}-npm-${{ hashFiles('package-lock.json', 'workers/api/package-lock.json') }}
       - name: Set up Rust
         run: rustup toolchain install stable --profile minimal --target wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3

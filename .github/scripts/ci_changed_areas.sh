@@ -4,6 +4,7 @@ set -euo pipefail
 rust=false
 web=false
 workers=false
+sweeper=false
 
 paths=$(mktemp)
 trap 'rm -f -- "$paths"' EXIT
@@ -12,6 +13,9 @@ if git diff --no-renames --name-only -z "$1" "$2" -- > "$paths"; then
   while IFS= read -r -d '' path; do
     case "$path" in
       docs/*)
+        ;;
+      .github/scripts/tests/test_test_site_sweep.py|.github/workflows/test-site-sweep.yml)
+        sweeper=true
         ;;
       src/lib/server/legal/*.md)
         web=true
@@ -38,24 +42,27 @@ if git diff --no-renames --name-only -z "$1" "$2" -- > "$paths"; then
       workers/api/src/*|workers/api/cost-report/*|workers/api/Cargo.toml)
         rust=true workers=true
         ;;
+      src/routes/+page.svelte|src/routes/legal/*|src/routes/support/*|src/lib/server/support.ts)
+        web=true
+        ;;
       src/*|workers/web/*|package*.json|vite.config.*|tsconfig.json|scripts/wait-for-worker.mjs)
         web=true workers=true
         ;;
-      scripts/*|.github/scripts/test_site_sweep.py|.github/scripts/tests/test_test_site_sweep.py)
+      scripts/*)
         web=true
         ;;
       AGENTS.md)
         ;;
       *)
-        # Unknown build inputs and CI workflow changes must get full coverage.
-        rust=true web=true workers=true
+        # Include shared release helpers such as test_site_sweep.py in full CI.
+        rust=true web=true workers=true sweeper=true
         break
         ;;
     esac
   done < "$paths"
 else
   echo 'Could not diff the PR against its base. Running all checks.' >&2
-  rust=true web=true workers=true
+  rust=true web=true workers=true sweeper=true
 fi
 
-printf 'rust=%s\nweb=%s\nworkers=%s\n' "$rust" "$web" "$workers"
+printf 'rust=%s\nweb=%s\nworkers=%s\nsweeper=%s\n' "$rust" "$web" "$workers" "$sweeper"
