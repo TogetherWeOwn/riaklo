@@ -1,6 +1,6 @@
 # Docs and Sheets member beta rehearsal
 
-**Release decision — NO-GO for member admission.** The synthetic cohort exercised the shared-account journey on disposable workers.dev sites. Storage calls used the pinned shared S3 client against a lane-local S3 fixture. Member admission still requires save, export and purge proof with a scoped Kofra customer grant on the current builds. Privacy & Legal Officer clearance is required before either app processes live member data.
+**Release decision — NO-GO for member admission.** The synthetic cohort exercised the shared-account journey on disposable workers.dev sites. Storage calls used the pinned shared S3 client against a lane-local S3 fixture. The baseline Docs build failed the cross-member 403 check; Docs PR #26 fixed it on its reviewed head, but the merged Docs build has not been re-run. Member admission still requires that re-run and save, export and purge proof with a scoped Kofra customer grant on the current builds. Privacy & Legal Officer clearance is required before either app processes live member data.
 
 ## Candidates
 
@@ -52,7 +52,7 @@ The Core scheduler closed all 15 accounts. Both app schedulers acknowledged all 
 
 The HTML checks verified the shared staging RUM beacon and token on the sampled Core and app pages, including error pages. The cohort asserted that the `X-Request-Id` header matched the visible reference on 280 error responses, plus the 401 on the first closure-window attempt. For example, the interrupted Docs save returned 503 with `a75344c0-2a62-4d93-b3bb-7ed147dce0fe`, and the denied Sheets CSV export returned 403 with `2ac7ec73-cbcf-4e5b-b609-e1e0ca6c214a`.
 
-Logs and Traces were enabled on all seven Workers. Cloudflare returned log and span records for Core and both apps' web and API Workers. The sanitized log sample contained no synthetic email or document markers. The successful account purge batches logged request IDs `c46f3685-8235-4c92-8309-d93175ebaa8e` (Docs) and `74872d8a-00ac-4f3e-9f41-4c5606adf7f4` (Sheets). Cloudflare capped some query results at 100 events.
+Logs and Traces were enabled on all seven Workers. Records were queried for five of them: Cloudflare returned log and span records for Core and both apps' web and API Workers. The two S3 fixture Workers were not queried. The sanitized log sample contained no synthetic email or document markers. The successful account purge batches logged request IDs `c46f3685-8235-4c92-8309-d93175ebaa8e` (Docs) and `74872d8a-00ac-4f3e-9f41-4c5606adf7f4` (Sheets). Cloudflare capped some query results at 100 events.
 
 ## Permission fix
 
@@ -62,7 +62,7 @@ Main advanced during the rehearsal. Core #48 documented the D1 cap. Sheets #22 a
 
 ## Cloud D1 and teardown
 
-Cloudflare D1 analytics queried through 08:09 UTC on 2026-12-05 reported the following writes. The cap was 5,000 writes per database. The largest count was 3,069. [Rehearsal cap](d1-restore.md)
+Cloudflare D1 analytics queried through 08:09 UTC on 2026-12-05 reported the following rows written. The cap was 5,000 rows written per database. The largest count was 3,069. [Rehearsal cap](d1-restore.md)
 
 | Database | Rows written |
 | --- | ---: |
@@ -78,4 +78,4 @@ Stripe sandbox readback showed 16 completed and two expired Checkout sessions, 1
 
 ## Launch gate
 
-Run the current release builds against fresh lane-scoped Kofra customer grants and verify provider-backed save, export and purge, including latency and empty prefix readback. The 05:51 UTC production rehearsal and earlier Kofra durability evidence cover different candidates. The Privacy & Legal Officer's clearance remains a pre-live requirement.
+Re-run the cross-member 403 check on the merged Docs build `c31b89000cbf7c07ce1025ec356a265f23cad43e` or later. Run the current release builds against fresh lane-scoped Kofra customer grants and verify provider-backed save, export and purge, including latency and empty prefix readback. The 05:51 UTC smoke-level prod rehearsal (no member journeys; production flags stayed off) and earlier Kofra durability evidence cover different candidates. The Privacy & Legal Officer's clearance remains a pre-live requirement.
