@@ -101,6 +101,8 @@ jobs:
           node-version: '24'
           cache: npm
       - run: npm ci --no-audit --no-fund
+      - name: Check Workers observability in every Wrangler environment
+        run: python3 -B .github/scripts/check_observability.py
       - name: Test billing database idempotency
         run: node --test workers/api/tests/billing-store.test.mjs workers/api/tests/metering-store.test.mjs
       - name: Test the test-site sweeper
@@ -115,6 +117,8 @@ jobs:
           npm run test:a11y
       - name: Prove synthetic support intake, access, retention and telemetry settings
         run: node --test scripts/support.test.mjs
+      - name: Guard HTML routes, error references and client bundle budgets
+        run: node --test scripts/observability.test.mjs
       - name: Smoke-test the Worker locally
         env:
           APP_NAME: Shell test

@@ -16,6 +16,7 @@ import { assertSuite, suiteFixture, suiteVars } from "./suite-fixture.mjs";
 const wrangler = "./node_modules/.bin/wrangler";
 const config = "wrangler.auth-staging.toml";
 const recipient = "fixture@example.test";
+const rumToken = "0123456789abcdef0123456789abcdef";
 
 async function assertAccessible(page) {
   await page.evaluate(axe.source);
@@ -111,6 +112,7 @@ entrypoint = "SessionPage"
     "--local-protocol", "https", "--upstream-protocol", "https",
     "--ip", "127.0.0.1", "--port", String(port), "--persist-to", directory,
     "--var", `AUTH_ISSUER:${issuer}`, "--var", `OIDC_CLIENTS:${JSON.stringify(clients)}`,
+    "--var", `CF_RUM_TOKEN:${rumToken}`,
     ...(fixture ? ["--var", "ACCOUNT_CLOSURE_REQUESTS_ENABLED:true", "--test-scheduled"] : []),
     ...(fixture?.seedSuite ? Object.entries(suiteVars).flatMap(([key, value]) => ["--var", `${key}:${value}`]) : []),
     "--env-file", secretFile, "--show-interactive-dev-session=false",
@@ -182,6 +184,19 @@ test("magic link and passkey issue the same OIDC subject, with one-time grants a
   const metadata = await request.get(`${issuer}/.well-known/openid-configuration`);
   assert.equal(metadata.status(), 200, await metadata.text());
   const discovery = await metadata.json();
+  for (const [path, status] of [["/signin", 200], ["/signin/confirm", 200], ["/logout", 200], ["/missing", 404]]) {
+    const response = await request.get(issuer + path, { maxRedirects: 0 });
+    assert.equal(response.status(), status, path);
+    assert.match(response.headers()["content-type"], /^text\/html\b/);
+    const body = await response.text();
+    assert.equal(body.split("static.cloudflareinsights.com/beacon.min.js").length, 2);
+    assert.ok(body.includes(`"token":"${rumToken}"`), path);
+    if (status >= 400) {
+      const requestId = response.headers()["x-request-id"];
+      assert.match(requestId, /^[0-9a-f]{32}$/);
+      assert.ok(body.includes(`Request ID ${requestId}`), path);
+    }
+  }
   assert.equal(discovery.issuer, issuer);
   const { keys: [jwk] } = await (await request.get(discovery.jwks_uri)).json();
   const verifyKey = await crypto.subtle.importKey("jwk", jwk, { name: "ECDSA", namedCurve: "P-256" }, false, ["verify"]);
@@ -198,7 +213,9 @@ test("magic link and passkey issue the same OIDC subject, with one-time grants a
   badRedirect.searchParams.set("redirect_uri", "https://unregistered.example.test/callback");
   const rejected = await request.get(badRedirect.href, { maxRedirects: 0 });
   assert.equal(rejected.status(), 400);
-  assert.ok(rejected.headers()["x-request-id"]);
+  const rejectedId = rejected.headers()["x-request-id"];
+  assert.match(rejectedId, /^[0-9a-f]{32}$/);
+  assert.ok((await rejected.text()).includes(`Request ID ${rejectedId}`));
   assert.equal(rejected.headers().location, undefined);
 
   await assertPageSecurity(await page.goto(authorize.href));
@@ -337,5 +354,5 @@ test("the suite shell isolates member plans and preserves exports after plan cha
   const issuer = await startWorker(t, fixture.clients, fixture);
   const request = await createRequest.newContext({ ignoreHTTPSErrors: true });
   t.after(() => request.dispose());
-  await assertSuite(request, issuer, fixture, fixture.execute);
+  await assertSuite(request, issuer, fixture, fixture.execute, rumToken);
 });

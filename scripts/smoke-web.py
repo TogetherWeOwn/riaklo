@@ -40,6 +40,7 @@ def check_page(url, status, *, fallback=False, title=None, fields=None):
     actual_status = int(status_line.split()[1])
     headers = message_from_bytes(fields)
     assert actual_status == status, f'{url} returned {actual_status}, expected {status}'
+    assert headers.get('cf-mitigated') is None, f'{url} returned a Cloudflare challenge'
     content_type = headers.get_content_type()
     assert content_type == 'text/html', f'{url} returned {content_type}, expected HTML'
     assert headers.get('x-app-revision') == os.environ['GIT_SHA'], f'{url} served a different revision'
@@ -122,4 +123,7 @@ if 'Synthetic sign-up preview' in html:
 check_after_deploy(base + '/shell-smoke-missing', 404)
 check_after_deploy(base + '/shell-smoke-missing', 404, fallback=True)
 check_after_deploy(base + '/account/sessions', 404)
+check_after_deploy(base + '/account/apps', 404)
+check_after_deploy(base + '/account/plan', 404)
 check_after_deploy(base + '/support/report', 200, title='Report a problem')
+check_after_deploy(base + '/support/report/received', 200, title='Report received')

@@ -16,6 +16,9 @@ if git diff --no-renames --name-only -z "$1" "$2" -- > "$paths"; then
       src/lib/server/legal/*.md)
         web=true
         ;;
+      *wrangler*.toml)
+        rust=true web=true workers=true
+        ;;
       Cargo.toml|Cargo.lock|rust-toolchain*|crates/core/*)
         rust=true workers=true
         if [[ "$path" == crates/core/tests/fixtures/* ]]; then web=true; fi
@@ -29,13 +32,13 @@ if git diff --no-renames --name-only -z "$1" "$2" -- > "$paths"; then
       workers/api/src/billing/*.sql|workers/api/migrations/*)
         rust=true web=true workers=true
         ;;
-      workers/api/tests/*|workers/api/scripts/*|workers/api/wrangler*.toml|workers/api/package*.json)
+      workers/api/tests/*|workers/api/scripts/*|workers/api/package*.json)
         workers=true
         ;;
       workers/api/src/*|workers/api/cost-report/*|workers/api/Cargo.toml)
         rust=true workers=true
         ;;
-      src/*|workers/web/*|package*.json|vite.config.*|tsconfig.json|wrangler.toml|scripts/wait-for-worker.mjs)
+      src/*|workers/web/*|package*.json|vite.config.*|tsconfig.json|scripts/wait-for-worker.mjs)
         web=true workers=true
         ;;
       scripts/*|.github/scripts/test_site_sweep.py|.github/scripts/tests/test_test_site_sweep.py)

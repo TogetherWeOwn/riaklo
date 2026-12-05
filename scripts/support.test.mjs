@@ -240,4 +240,13 @@ test('only the four report fields reach staff, and case operations are audited a
   for (const value of [report.requestId, report.description, report.replyAddress, id, sent.headers.get('x-request-id')]) {
     assert.ok(!spans.includes(value), 'Report data must be absent from trace attributes');
   }
+
+  // A failure in the isolated database exercises the real staff endpoint's 5xx response.
+  await db.prepare('DROP TABLE support_access_log').run();
+  const unavailable = await staff({ operation: 'find', query: report.requestId }, jwt);
+  assert.equal(unavailable.status, 503);
+  assert.match(unavailable.headers.get('content-type'), /^application\/json\b/);
+  const requestId = unavailable.headers.get('x-request-id');
+  assert.match(requestId, /^[0-9a-f-]{36}$/);
+  assert.equal((await unavailable.json()).requestId, requestId);
 });

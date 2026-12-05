@@ -9,11 +9,10 @@ function isHtml(value) {
   return value?.toLowerCase().startsWith('text/html');
 }
 
-function fallback(status) {
-  return new Response(errorPage, {
-    status,
-    headers: { 'content-type': 'text/html; charset=utf-8' }
-  });
+function removeBodyHeaders(headers) {
+  for (const header of ['content-disposition', 'content-encoding', 'content-length', 'content-range', 'etag']) {
+    headers.delete(header);
+  }
 }
 
 function decorateHtml(response, token, requestId) {
@@ -21,9 +20,12 @@ function decorateHtml(response, token, requestId) {
   if (!response.body || !isHtml(response.headers.get('content-type'))) {
     return response;
   }
+  response.headers.delete('content-length');
+  let hasReference = false;
   const rewriter = new HTMLRewriter()
     .on('[data-request-id]', {
       element(element) {
+        hasReference = true;
         element.setInnerContent(requestId);
       }
     })
@@ -32,6 +34,15 @@ function decorateHtml(response, token, requestId) {
         element.append(`<meta name="request-id" content="${requestId}">`, { html: true });
       }
     });
+  if (response.status >= 400) {
+    rewriter.on('body', {
+      element(element) {
+        element.onEndTag((tag) => {
+          if (!hasReference) tag.before(`<p>Request ID <code data-request-id>${requestId}</code></p>`, { html: true });
+        });
+      }
+    });
+  }
   if (/^[a-f0-9]{32}$/i.test(token ?? '')) {
     const beacon = `<script nonce="${nonce}" defer src="https://static.cloudflareinsights.com/beacon.min.js" data-cf-beacon='{"token":"${token}"}'></script>`;
     rewriter.on('body', {
@@ -43,23 +54,68 @@ function decorateHtml(response, token, requestId) {
   return rewriter.transform(response);
 }
 
+async function errorResponse(response, request, requestId) {
+  const type = response.headers.get('content-type')?.split(';')[0];
+  const accept = request.headers.get('accept') ?? '';
+  if (isHtml(type)) return response;
+  const headers = new Headers(response.headers);
+  const init = { status: response.status, headers };
+  if (accept.includes('text/html')) {
+    await response.body?.cancel();
+    removeBodyHeaders(headers);
+    headers.set('content-type', 'text/html; charset=utf-8');
+    return new Response(errorPage, init);
+  }
+  const isJson = type === 'application/json' || type?.endsWith('+json');
+  const isText = type === 'text/plain' || !type;
+  const wantsJson = accept.includes('application/json');
+  if (!isJson && !isText && !wantsJson) return response;
+
+  removeBodyHeaders(headers);
+  if (isJson) {
+    const body = await response.json().catch(() => ({ message: 'Request failed' }));
+    const fields = body && typeof body === 'object' && !Array.isArray(body) ? body : { error: body };
+    return Response.json({ ...fields, requestId }, init);
+  }
+  if (!isText) await response.body?.cancel();
+  const message = (isText && await response.text()) || 'Request failed';
+  if (wantsJson) {
+    headers.delete('content-type');
+    return Response.json({ message, requestId }, init);
+  }
+  return new Response(`${message}\nRequest ID ${requestId}`, init);
+}
+
 // Only the account Worker's named service binding reaches this entry point.
 export class SessionPage extends WorkerEntrypoint {
   async fetch(request) {
+    let id = crypto.randomUUID().replaceAll('-', '');
+    const fail = (status, message) => Response.json({ message, requestId: id }, {
+      status, headers: { 'x-request-id': id, 'cache-control': 'no-store' }
+    });
     const path = new URL(request.url).pathname;
     const binding = path === '/account/sessions'
       ? 'MEMBER_SESSIONS'
       : ['/account/apps', '/account/plan'].includes(path) && 'MEMBER_SUITE';
     if (request.method !== 'POST' || !binding) {
-      return new Response(null, { status: 404 });
+      return fail(404, 'Page not found');
     }
-    const { view, appName, rumToken, requestId } = await request.json();
-    // The adapter reads the imported environment during SSR. Keep the view scoped to this RPC.
-    const env = { ...this.env, [binding]: view, APP_NAME: appName };
-    const response = await withEnv(env, () => app.fetch(new Request(request.url), env));
-    if (response.status !== 200) return new Response(null, { status: 503 });
-    const id = typeof requestId === 'string' && /^[a-f0-9]{32}$/i.test(requestId) ? requestId : '';
-    return decorateHtml(new Response(response.body, response), rumToken, id);
+    try {
+      const { view, appName, rumToken, requestId } = await request.json();
+      if (typeof requestId === 'string' && /^[a-f0-9]{32}$/i.test(requestId)) id = requestId;
+      // The adapter reads the imported environment during SSR. Keep the view scoped to this RPC.
+      const env = { ...this.env, [binding]: view, APP_NAME: appName };
+      const response = await withEnv(env, () => app.fetch(new Request(request.url), env));
+      if (response.status === 200) {
+        const result = new Response(response.body, response);
+        result.headers.set('x-request-id', id);
+        return decorateHtml(result, rumToken, id);
+      }
+      await response.body?.cancel();
+    } catch {
+      // Report only the reference. The render input contains member data.
+    }
+    return fail(503, 'Page unavailable');
   }
 }
 
@@ -78,18 +134,11 @@ export default {
     try {
       response = await app.fetch(new Request(request, { headers }), env);
     } catch {
-      response = fallback(500);
+      response = new Response('Request failed', { status: 500 });
     }
 
     const failed = response.status >= 400;
-    if (
-      failed &&
-      !isHtml(response.headers.get('content-type')) &&
-      request.headers.get('accept')?.includes('text/html')
-    ) {
-      await response.body?.cancel();
-      response = fallback(response.status);
-    }
+    if (failed && request.method !== 'HEAD') response = await errorResponse(response, request, requestId);
 
     const result = new Response(response.body, response);
     result.headers.set('x-request-id', requestId);
