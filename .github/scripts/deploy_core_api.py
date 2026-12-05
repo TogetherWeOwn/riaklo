@@ -10,6 +10,7 @@ import tempfile
 import time
 import tomllib
 import urllib.error
+import urllib.parse
 import urllib.request
 import uuid
 
@@ -38,8 +39,12 @@ def config_for(target, sha):
     app = root["vars"]["APP_NAME"]
     config = root | settings
     config["vars"].update(APP_NAME=app, GIT_SHA=sha)
-    if config["routes"] or config["preview_urls"] or config["workers_dev"] != (target == "test"):
-        raise RuntimeError("The core API release config must keep all custom routes and previews off")
+    if config["preview_urls"] or config["workers_dev"] != (target == "test"):
+        raise RuntimeError("The core API release config must keep previews off and workers.dev for the test site only")
+    if target == "test" and config["routes"]:
+        raise RuntimeError("The core API test site must not declare routes")
+    if target == "production" and config["routes"] and production_host(config) is None:
+        raise RuntimeError("Production may declare only one exact Custom Domain hostname route")
     if config["vars"]["AUTH_ENABLED"] != "false":
         raise RuntimeError("Account sign-in requires the live launch release")
     if config["vars"].get("SIGNUP_OPEN", "false") != "false":
@@ -49,6 +54,62 @@ def config_for(target, sha):
     if config["vars"]["ACCOUNT_CLOSURE_REQUESTS_ENABLED"] != "false":
         raise RuntimeError("Member-initiated account closure requires the live launch release")
     return config
+
+
+HOSTNAME = re.compile(r"(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
+
+
+def production_host(config):
+    """Return the one Custom Domain hostname, or None when the routes are anything else."""
+    routes = config["routes"]
+    if len(routes) != 1 or set(routes[0]) != {"pattern", "custom_domain"} or routes[0]["custom_domain"] is not True:
+        return None
+    host = routes[0]["pattern"]
+    return host if HOSTNAME.fullmatch(host) and not host.endswith(".workers.dev") else None
+
+
+def note(message):
+    print(message, flush=True)
+    if summary := os.environ.get("GITHUB_STEP_SUMMARY"):
+        with open(summary, "a") as out:
+            print(message, file=out)
+
+
+def production_database_id(name):
+    """Use the configured production D1 database, or find or create it by name."""
+    configured = os.environ.get("CORE_API_D1_ID", "")
+    if configured:
+        database_id = str(uuid.UUID(configured))
+        _, database = cloudflare("GET", f"d1/database/{database_id}")
+        if database.get("name") != name:
+            raise RuntimeError("The production D1 database name does not match the deployment config")
+        return database_id
+    _, listing = cloudflare("GET", f"d1/database?name={urllib.parse.quote(name)}&per_page=100")
+    matches = [row for row in listing if row.get("name") == name]
+    if len(matches) > 1:
+        raise RuntimeError("More than one production D1 database has the configured name")
+    if matches:
+        database_id = str(uuid.UUID(matches[0]["uuid"]))
+        note(f"Found production D1 database {name} ({database_id}). Set CORE_API_D1_ID to this ID.")
+    else:
+        _, created = cloudflare("POST", "d1/database", {"name": name}, statuses=(200, 201))
+        database_id = str(uuid.UUID(created["uuid"]))
+        note(f"Created production D1 database {name} ({database_id}). Set CORE_API_D1_ID to this ID.")
+    return database_id
+
+
+def record_rollback_point(name):
+    """Print the live Worker deployment so a bad release can be rolled back."""
+    status, deployments = cloudflare("GET", f"workers/scripts/{name}/deployments", statuses=(200, 404))
+    if status == 404:
+        note(f"No earlier {name} deployment exists. Rollback is to remove its Custom Domain and delete the Worker.")
+        return
+    versions = [
+        f"{version.get('version_id')} {version.get('percentage')}%"
+        for item in (deployments or {}).get("deployments", [])[:1]
+        for version in item.get("versions", [])
+    ]
+    note(f"Rollback point for {name}: {', '.join(versions) or 'unknown'}. Run wrangler rollback to restore it.")
 
 
 def deploy(config, database_id, *, dry_run=False):
@@ -76,8 +137,8 @@ def smoke_request(url):
     return urllib.request.urlopen(request, timeout=10)
 
 
-def smoke(url, sha):
-    for attempt in range(12):
+def smoke(url, sha, attempts=12):
+    for attempt in range(attempts):
         try:
             with smoke_request(f"{url}/health") as response:
                 body = json.load(response)
@@ -87,7 +148,7 @@ def smoke(url, sha):
             pass
         time.sleep(5)
     else:
-        raise RuntimeError("Test-site /health did not report the expected commit SHA")
+        raise RuntimeError(f"{url}/health did not report the expected commit SHA")
     for attempt in range(12):
         try:
             smoke_request(f"{url}/missing").close()
@@ -108,7 +169,7 @@ def smoke(url, sha):
                 time.sleep(5)
                 continue
         break
-    raise RuntimeError("Test-site error response did not expose a matching request ID")
+    raise RuntimeError(f"{url} error response did not expose a matching request ID")
 
 
 def deploy_test(config, sha):
@@ -163,11 +224,12 @@ def main():
         return
     if os.environ.get("GITHUB_REF") != "refs/heads/main" or os.environ.get("GITHUB_SHA") != sha:
         raise RuntimeError("Deploy production through the main-branch release workflow")
-    database_id = str(uuid.UUID(os.environ["CORE_API_D1_ID"]))
-    _, database = cloudflare("GET", f"d1/database/{database_id}")
-    if database.get("name") != config["d1_databases"][0]["database_name"]:
-        raise RuntimeError("The production D1 database name does not match the deployment config")
+    database_id = production_database_id(config["d1_databases"][0]["database_name"])
+    record_rollback_point(config["name"])
     deploy(config, database_id)
+    if host := production_host(config):
+        # A new Custom Domain waits for its certificate, so allow five minutes.
+        smoke(f"https://{host}", sha, attempts=60)
 
 
 if __name__ == "__main__":

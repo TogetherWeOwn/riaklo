@@ -6,6 +6,7 @@ declare global {
         ACCOUNT_SIGNUP_URL?: string;
         BILLING_CATALOG?: string;
         LEGAL_PREVIEW?: string;
+        LEGAL_DRAFT?: string;
         PRIVACY_EFFECTIVE_DATE?: string;
         PRICING_PAGE_ENABLED?: string;
         PAID_BILLING_ENABLED?: string;

@@ -3,7 +3,7 @@ import tempfile
 import tomllib
 import unittest
 
-from release_preflight import CONFIGS, FLAGS, ROOT, check_production_flags
+from release_preflight import CONFIGS, FLAGS, ROOT, check_production_flags, legal_mode
 
 
 SHA = "a" * 40
@@ -58,3 +58,36 @@ class ProductionFlagsTest(unittest.TestCase):
             (root / CONFIGS[0]).write_text('[env.production.vars]\nPAID_BILLING_ENABLED = true\n')
             with self.assertRaisesRegex(ValueError, "PAID_BILLING_ENABLED"):
                 check_production_flags(root, SHA, RECORD, {})
+
+
+class LegalModeTest(unittest.TestCase):
+    def tree(self, directory, *, draft=None, signup="false", signup_url=None):
+        root = Path(directory)
+        (root / "workers/api").mkdir(parents=True)
+        web = "[env.production.vars]\n" + (f'LEGAL_DRAFT = "{draft}"\n' if draft is not None else "")
+        web += f'ACCOUNT_SIGNUP_URL = "{signup_url}"\n' if signup_url else ""
+        (root / "wrangler.toml").write_text(web)
+        (root / "workers/api/wrangler.toml").write_text(f'[env.production.vars]\nSIGNUP_OPEN = "{signup}"\n')
+        return root
+
+    def test_checked_in_profile_serves_draft_pages_while_sign_up_is_closed(self):
+        self.assertEqual(legal_mode(ROOT), "draft")
+
+    def test_draft_pages_need_closed_public_sign_up(self):
+        with tempfile.TemporaryDirectory() as directory:
+            self.assertEqual(legal_mode(self.tree(directory, draft="true")), "draft")
+        for kwargs in ({"signup": "true"}, {"signup_url": "https://account.example.test/signin"}):
+            with self.subTest(kwargs=kwargs), tempfile.TemporaryDirectory() as directory:
+                with self.assertRaisesRegex(ValueError, "public sign-up is closed"):
+                    legal_mode(self.tree(directory, draft="true", **kwargs))
+
+    def test_final_documents_are_required_without_the_draft_flag(self):
+        for draft in (None, "false"):
+            with self.subTest(draft=draft), tempfile.TemporaryDirectory() as directory:
+                self.assertEqual(legal_mode(self.tree(directory, draft=draft)), "final")
+                self.assertEqual(legal_mode(self.tree(directory + "/open", draft=draft, signup="true")), "final")
+
+    def test_rejects_an_unknown_draft_value(self):
+        with tempfile.TemporaryDirectory() as directory:
+            with self.assertRaises(ValueError):
+                legal_mode(self.tree(directory, draft="maybe"))

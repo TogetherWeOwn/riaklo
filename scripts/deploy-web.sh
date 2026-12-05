@@ -49,9 +49,15 @@ pricing_setting() {
 legal_preview=true
 smoke_args=()
 if [[ "$target" == production ]]; then
-  npm run check:legal-production
   legal_preview=false
-  deploy_args+=(--var "PRIVACY_EFFECTIVE_DATE:$PRIVACY_EFFECTIVE_DATE")
+  if [[ "$(python3 -B .github/scripts/release_preflight.py legal-mode)" == draft ]]; then
+    # Closed beta: draft pages with the preview banner while public sign-up is closed.
+    echo "Draft legal documents: public sign-up is closed."
+    export LEGAL_DRAFT=true
+  else
+    npm run check:legal-production
+    deploy_args+=(--var "PRIVACY_EFFECTIVE_DATE:$PRIVACY_EFFECTIVE_DATE")
+  fi
   if [[ "$(pricing_setting PRICING_PAGE_ENABLED)" == true ]]; then
     ACCOUNT_SIGNUP_URL="$(pricing_setting ACCOUNT_SIGNUP_URL)"
     smoke_args+=(--free-pricing)
