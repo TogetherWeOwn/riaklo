@@ -50,13 +50,17 @@ legal_preview=true
 smoke_args=()
 if [[ "$target" == production ]]; then
   legal_preview=false
-  if [[ "$(python3 -B .github/scripts/release_preflight.py legal-mode)" == draft ]]; then
+  # A failing assignment stops the script under set -e, unlike a command inside [[ ]].
+  legal_mode="$(python3 -B .github/scripts/release_preflight.py legal-mode)"
+  if [[ "$legal_mode" == draft ]]; then
     # Closed beta: draft pages with the preview banner while public sign-up is closed.
     echo "Draft legal documents: public sign-up is closed."
     export LEGAL_DRAFT=true
+    deploy_args+=(--var "LEGAL_DRAFT:true")
   else
+    [[ "$legal_mode" == final ]]
     npm run check:legal-production
-    deploy_args+=(--var "PRIVACY_EFFECTIVE_DATE:$PRIVACY_EFFECTIVE_DATE")
+    deploy_args+=(--var "PRIVACY_EFFECTIVE_DATE:$PRIVACY_EFFECTIVE_DATE" --var "LEGAL_DRAFT:false")
   fi
   if [[ "$(pricing_setting PRICING_PAGE_ENABLED)" == true ]]; then
     ACCOUNT_SIGNUP_URL="$(pricing_setting ACCOUNT_SIGNUP_URL)"

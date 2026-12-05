@@ -87,6 +87,14 @@ class LegalModeTest(unittest.TestCase):
                 self.assertEqual(legal_mode(self.tree(directory, draft=draft)), "final")
                 self.assertEqual(legal_mode(self.tree(directory + "/open", draft=draft, signup="true")), "final")
 
+    def test_deploy_script_stops_when_the_gate_refuses(self):
+        # A failing command inside [[ ]] does not stop `set -e`; only an assignment does.
+        script = (ROOT / "scripts/deploy-web.sh").read_text()
+        self.assertIn('legal_mode="$(python3 -B .github/scripts/release_preflight.py legal-mode)"', script)
+        self.assertNotIn('[[ "$(python3', script)
+        self.assertIn('--var "LEGAL_DRAFT:false"', script)
+        self.assertIn('--var "LEGAL_DRAFT:true"', script)
+
     def test_rejects_an_unknown_draft_value(self):
         with tempfile.TemporaryDirectory() as directory:
             with self.assertRaises(ValueError):

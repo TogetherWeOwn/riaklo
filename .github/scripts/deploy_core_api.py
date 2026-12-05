@@ -85,6 +85,8 @@ def production_database_id(name):
             raise RuntimeError("The production D1 database name does not match the deployment config")
         return database_id
     _, listing = cloudflare("GET", f"d1/database?name={urllib.parse.quote(name)}&per_page=100")
+    if len(listing) >= 100:
+        raise RuntimeError("Too many D1 databases match the production name to pick one safely")
     matches = [row for row in listing if row.get("name") == name]
     if len(matches) > 1:
         raise RuntimeError("More than one production D1 database has the configured name")

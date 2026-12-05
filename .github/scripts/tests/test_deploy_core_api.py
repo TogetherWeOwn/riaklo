@@ -77,6 +77,12 @@ class ProductionDatabaseTest(unittest.TestCase):
         self.assertEqual(result, ID)
         self.assertEqual(calls, [("GET", "d1/database"), ("POST", "d1/database")])
 
+    def test_refuses_a_full_page_of_matches(self):
+        rows = [{"name": "db-name", "uuid": ID}] + [{"name": f"other-{n}", "uuid": ID} for n in range(99)]
+        result, calls = self.run_with({("GET", "d1/database"): rows})
+        self.assertIsInstance(result, RuntimeError)
+        self.assertNotIn("POST", [method for method, _ in calls])
+
     def test_refuses_duplicate_names(self):
         result, calls = self.run_with({("GET", "d1/database"): [{"name": "db-name", "uuid": ID}, {"name": "db-name", "uuid": ID}]})
         self.assertIsInstance(result, RuntimeError)
