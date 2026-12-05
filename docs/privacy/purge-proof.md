@@ -13,7 +13,7 @@ The harness lives in [`scripts/purge-proof/`](../../scripts/purge-proof). It wri
 ## How the run works
 
 - **Workers:** `build.sh` builds Core from this checkout. It builds Drive, Docs and Sheets from fresh clones of each repo's `main` and records each commit and whether its checkout was clean. All app Workers run in Miniflare with local D1.
-- **Kofra:** without a grant, a local Kofra stand-in enforces the documented grant: one credential per app, keys inside its prefix and multipart operations for Drive only. With a grant file, the same Workers sign their requests to the live Kofra customer endpoint.
+- **Kofra:** without a grant, a local Kofra stand-in enforces the documented grant: its own access key ID for each app, keys inside its prefix and multipart operations for Drive only. With a grant file, the same Workers sign their requests to the live Kofra customer endpoint.
 - **Seeding:** Drive files upload through Drive's storage Worker, with matching library rows. One upload has a part in Kofra but no Drive record, as after a lost initiation reply. Docs and Sheets saves go through their API Workers. Member A saves 11 revisions in each app and member B saves 2.
 - **Time shortcuts:**
   - The closure window is inserted with its 30-day deadline already past, as `request_closure` would leave it at day 30. `auth.test.mjs` covers the member-facing request.
@@ -31,7 +31,7 @@ Ask Velmora for a short-lived SigV4 grant in Riaklo's Kofra staging customer ten
 | Docs | `lanes/docspurgeproof/docs/` | PutObject, GetObject, DeleteObject, ListObjectsV2 |
 | Sheets | `lanes/sheetspurgeproof/sheets/` | PutObject, GetObject, DeleteObject, ListObjectsV2 |
 
-The lanes must be new and empty, and their names must start with `drivepurgeproof`, `docspurgeproof` and `sheetspurgeproof`. The run refuses any other lane, and stops before seeding if a lane holds data. Versioning must never have been enabled on the buckets, because a plain listing does not show noncurrent versions. List permissions must stay inside each prefix. Keep the grant active until the run finishes, then revoke it and confirm that LIST returns 403. The grant file uses the same fields as earlier Riaklo grants:
+The lanes must be new and empty, and their names must start with `drivepurgeproof`, `docspurgeproof` and `sheetspurgeproof`. The run refuses any other lane, and stops before seeding if a lane holds data. Versioning must never have been enabled on the buckets, because a plain listing does not show noncurrent versions. The prefix-scoped grant cannot read bucket versioning, so Velmora declares it in the grant file and the evidence records it as declared, not measured. List permissions must stay inside each prefix. Keep the grant active until the run finishes, then revoke it and confirm that LIST returns 403. The grant file uses the same fields as earlier Riaklo grants:
 
 ```
 KOFRA_ENDPOINT=https://…
@@ -59,7 +59,7 @@ The Cloudflare file supplies `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_API_TOKEN` 
 
 ## Expected evidence
 
-A passing file has `"result": "pass"`. Its `kofra.mode` is `grant`, `kofra.bucket_versioning` is `disabled`, `core.mode` is `workers.dev` and every artifact has `clean: true`. It contains these steps in order:
+A passing file has `"result": "pass"`. Its `kofra.mode` is `grant`, `kofra.bucket_versioning_declared_by_grant` is `disabled`, `core.mode` is `workers.dev` and every artifact has `clean: true`. It contains these steps in order:
 
 | Step | Expected values |
 | --- | --- |

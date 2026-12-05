@@ -218,7 +218,7 @@ const evidence = {
   started_at: startedAt,
   artifacts: Object.fromEntries(Object.entries(artifacts).map(([app, { commit, clean }]) => [app, { commit, clean }])),
   kofra: {
-    mode: kofra.mode, endpoint_host: new URL(kofra.endpoint).host, bucket_versioning: kofra.versioning,
+    mode: kofra.mode, endpoint_host: new URL(kofra.endpoint).host, bucket_versioning_declared_by_grant: kofra.versioning,
     scopes: Object.fromEntries(apps.map((app) => [app, { bucket: kofra[app].bucket, prefix: kofra[app].prefix }])),
   },
   core: { mode: core.mode, ...(core.worker ? { worker: core.worker } : {}) },
@@ -479,19 +479,28 @@ try {
   // Evidence must not link to a member or credential. Any hit is redacted and fails the run.
   const identifiers = [kofra.drive, kofra.docs, kofra.sheets].flatMap((s) => [s.accessKeyId, s.secretAccessKey])
     .concat(Object.values(members ?? {}).flatMap((m) => [m.sub, m.email, m.accountId, m.owner]));
-  let text = JSON.stringify(evidence, null, 2) + "\n";
-  const hits = identifiers.filter((value) => text.includes(value)).length;
-  for (const value of identifiers) text = text.replaceAll(value, "<redacted>");
-  text = text.replace(/[A-Za-z0-9_-]{43}/g, "<redacted>").replace(/[a-f0-9]{64}/g, "<redacted>")
-    .replace(/[\w.+-]+@[\w.-]+\.[a-z]+/gi, "<redacted>");
+  // Redact inside string values so the serialized evidence always stays valid JSON.
+  let hits = 0;
+  const scrub = (value) => {
+    if (typeof value === "string") {
+      let out = value;
+      for (const id of identifiers) if (out.includes(id)) { hits++; out = out.replaceAll(id, "<redacted>"); }
+      return out.replace(/[A-Za-z0-9_-]{43}/g, "<redacted>").replace(/[a-f0-9]{64}/g, "<redacted>")
+        .replace(/[\w.+-]+@[\w.-]+\.[a-z]+/gi, "<redacted>");
+    }
+    if (Array.isArray(value)) return value.map(scrub);
+    if (value && typeof value === "object") {
+      return Object.fromEntries(Object.entries(value).map(([k, v]) => [scrub(k), scrub(v)]));
+    }
+    return value;
+  };
+  const redacted = scrub(evidence);
   if (hits) {
-    const redacted = JSON.parse(text);
-    redacted.result = "fail";
+    redacted.result = evidence.result = "fail";
     redacted.redaction = `${hits} member or credential identifiers had to be removed from this evidence`;
-    text = JSON.stringify(redacted, null, 2) + "\n";
-    evidence.result = "fail";
     process.exitCode = 1;
   }
+  const text = JSON.stringify(redacted, null, 2) + "\n";
   writeFileSync(args.evidence, text);
   chmodSync(args.evidence, 0o600);
   log(`${evidence.result}: evidence written to ${args.evidence}`);

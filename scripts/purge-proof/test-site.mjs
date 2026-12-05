@@ -21,13 +21,16 @@ for (const name of ["CLOUDFLARE_ACCOUNT_ID", "CLOUDFLARE_API_TOKEN"]) {
 }
 const run = (...args) => execFileSync(wrangler, args, { cwd: apiDir, encoding: "utf8", stdio: ["ignore", "pipe", "inherit"] });
 
-if (process.argv[2] === "down") {
+function down() {
   execFileSync("python3", [
     join(root, ".github/scripts/test_site_sweep.py"), "--project", "riaklo", "--workers-and-d1",
     "--only", "ts-riaklo-purgeproof", "--apply", "--delete-site",
   ], { stdio: "inherit" });
   rmSync(join(work, "site.json"), { force: true });
   rmSync(join(work, "site.toml"), { force: true });
+}
+if (process.argv[2] === "down") {
+  down();
   process.exit(0);
 }
 if (!["check", "up"].includes(process.argv[2])) throw new Error("Usage: test-site.mjs check|up|down");
@@ -51,6 +54,9 @@ const issuer = `https://${worker}.${subdomain}.workers.dev`;
 
 mkdirSync(work, { recursive: true, mode: 0o700 });
 const databaseId = run("d1", "create", database).match(/[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}/)[0];
+// This run created the site, so a failed start deletes it here. prove.sh sets
+// its own cleanup only after a successful start, so it never deletes another run's site.
+process.on("exit", (code) => { if (code !== 0) down(); });
 const clients = ["drive", "docs", "sheets"].map((id) => ({
   id: `purgeproof-${id}`, name: `Synthetic ${id}`, redirect_uris: [`https://${id}.purge-proof.test/auth/callback`],
 }));

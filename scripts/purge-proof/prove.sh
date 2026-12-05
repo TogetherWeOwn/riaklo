@@ -25,8 +25,8 @@ if [[ -n "$cloudflare" ]]; then
   source "$cloudflare"
   set +a
   node "$root/scripts/purge-proof/test-site.mjs" check
-  trap 'node "$root/scripts/purge-proof/test-site.mjs" down' EXIT
   node "$root/scripts/purge-proof/test-site.mjs" up
+  trap 'node "$root/scripts/purge-proof/test-site.mjs" down' EXIT
   run+=(--core-site "$root/.purge-proof/site.json")
 fi
 "${run[@]}"
