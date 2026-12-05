@@ -28,7 +28,12 @@ if git diff --no-renames --name-only -z "$1" "$2" -- > "$paths"; then
         if [[ "$path" == crates/core/tests/fixtures/* ]]; then web=true; fi
         ;;
       crates/kofra-s3/*)
-        rust=true
+        # The Worker compiles the S3 adapter into its wasm.
+        rust=true workers=true
+        ;;
+      .github/wasm-budget.json|.github/scripts/wasm_budget.py|.github/scripts/tests/test_wasm_budget.py)
+        # The budget check runs in the Worker sign-in job, on the built wasm.
+        workers=true
         ;;
       workers/api/tests/billing-store.test.mjs|workers/api/tests/metering-store.test.mjs)
         web=true

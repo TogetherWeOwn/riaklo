@@ -1,0 +1,144 @@
+name: Core wasm size test sites
+
+# Proof for the wasm size and cold start loop. Builds two commits of the core
+# API, deploys 30 successive versions of each on its own isolated workers.dev
+# site and D1 database, reads the platform-reported Worker Startup Time, times
+# the first request to each new version, reads Cloudflare's Workers CPU time
+# analytics for warm requests, deletes both sites and prints one before/after
+# table in the job summary. Dispatch it after a change merges: before is the
+# main commit just before the merge, after is the merge commit. Synthetic data
+# only; each site writes a few hundred D1 rows, far below the 5,000-row cap.
+on:
+  workflow_dispatch:
+    inputs:
+      before:
+        description: Full commit SHA of the baseline core API build (on main)
+        required: true
+        type: string
+      after:
+        description: Full commit SHA of the changed core API build (on main)
+        required: true
+        type: string
+      runs:
+        description: Successive versions deployed per site for the cold start figures (5 to 40)
+        required: false
+        default: '30'
+        type: string
+
+permissions:
+  contents: read
+
+concurrency: deploy-ts-riaklo-wasmsize
+
+jobs:
+  measure:
+    name: Measure the core API wasm size and cold start on workers.dev
+    runs-on: ubuntu-latest
+    if: github.ref == 'refs/heads/main'
+    timeout-minutes: 180
+    environment:
+      name: staging
+      deployment: false
+    steps:
+      - name: Check the inputs
+        env:
+          BEFORE: ${{ inputs.before }}
+          AFTER: ${{ inputs.after }}
+          RUNS: ${{ inputs.runs }}
+        run: |
+          [[ "$BEFORE" =~ ^[0-9a-f]{40}$ && "$AFTER" =~ ^[0-9a-f]{40}$ ]]
+          [[ "$RUNS" =~ ^[0-9]+$ && "$RUNS" -ge 5 && "$RUNS" -le 40 ]]
+      - name: Require both commits to be on main
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          BEFORE: ${{ inputs.before }}
+          AFTER: ${{ inputs.after }}
+        run: |
+          for sha in "$BEFORE" "$AFTER"; do
+            state="$(gh api "repos/$REPO/compare/$sha...main" --jq .status)"
+            [[ "$state" == ahead || "$state" == identical ]] || { echo "::error::$sha is not on main"; exit 1; }
+          done
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.after }}
+          path: after
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.before }}
+          path: before
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Set up Rust
+        run: rustup toolchain install stable --profile minimal --target wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: worker-build-0.9.0
+          workspaces: |
+            after -> target
+            before -> target
+          save-if: 'false'
+      - name: Install Worker build tool
+        run: |
+          if ! command -v worker-build >/dev/null || [[ "$(worker-build --version)" != 0.9.0 ]]; then
+            cargo +stable install worker-build --version 0.9.0 --locked
+          fi
+      - name: Install Worker dependencies and Wrangler
+        run: |
+          for side in before after; do
+            npm ci --prefix "$side/workers/api" --ignore-scripts --no-audit --no-fund
+          done
+      - name: Build both API Workers
+        run: |
+          for side in before after; do
+            (cd "$side/workers/api" && worker-build --release . --locked)
+          done
+      - name: Unit tests
+        working-directory: after
+        run: PYTHONPATH=.github/scripts python3 -B -m unittest discover -s .github/scripts/tests -p 'test_wasm_cold_start.py'
+      - name: Measure each build on its own test site
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CORE_API_CLOUDFLARE_API_TOKEN || secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          WRANGLER_SEND_METRICS: 'false'
+          RUNS: ${{ inputs.runs }}
+        run: |
+          cd after
+          # Measure both sides even if one fails, then fail the job at the end.
+          status=0
+          for side in before after; do
+            python3 -B .github/scripts/wasm_cold_start.py hosted --worker-dir "../$side/workers/api" \
+              --key "wasmsize$side" --label "$side" --cold-runs "$RUNS" --out "$RUNNER_TEMP/$side.json" || status=1
+          done
+          if [[ -s "$RUNNER_TEMP/before.json" && -s "$RUNNER_TEMP/after.json" ]]; then
+            python3 -B .github/scripts/wasm_cold_start.py compare "$RUNNER_TEMP/before.json" "$RUNNER_TEMP/after.json" \
+              --out "$RUNNER_TEMP/wasm-size-table.md" || status=1
+          else
+            status=1
+          fi
+          exit "$status"
+      - name: Delete any test site this run left behind
+        if: always()
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CORE_API_CLOUDFLARE_API_TOKEN || secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          cd after
+          for side in before after; do
+            python3 -B .github/scripts/test_site_sweep.py --project riaklo --workers-and-d1 \
+              --only "ts-riaklo-wasmsize$side" --apply --delete-site
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: wasm-size-reports
+          path: |
+            ${{ runner.temp }}/before.json
+            ${{ runner.temp }}/after.json
+            ${{ runner.temp }}/wasm-size-table.md
+          if-no-files-found: ignore
+          retention-days: 30

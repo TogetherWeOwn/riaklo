@@ -70,6 +70,10 @@ jobs:
         run: PYTHONPATH=.github/scripts python3 -B -m unittest discover -s .github/scripts/tests -p 'test_deploy_core_api.py'
       - name: Test the production inspect report
         run: PYTHONPATH=.github/scripts python3 -B -m unittest discover -s .github/scripts/tests -p 'test_inspect_production.py'
+      - name: Test the wasm size budget check, path classification and cold start report
+        run: |
+          PYTHONPATH=.github/scripts python3 -B -m unittest discover -s .github/scripts/tests -p 'test_wasm_budget.py'
+          PYTHONPATH=.github/scripts python3 -B -m unittest discover -s .github/scripts/tests -p 'test_wasm_cold_start.py'
       - name: Test the test-site sweeper
         if: steps.areas.outputs.sweeper == 'true'
         run: PYTHONPATH=.github/scripts python3 -B -m unittest discover -s .github/scripts/tests -p 'test_test_site_sweep.py'
@@ -439,6 +443,11 @@ jobs:
       - name: Run the thirty-run sign-in matrix
         working-directory: workers/api
         run: npm run test:signin-matrix
+      - name: Hold the shipped Worker to its gzip wasm budget
+        # The sign-in run above built workers/api/build/index_bg.wasm with the
+        # release profile (`worker-build --release . --locked` in
+        # wrangler.auth-staging.toml). A missing or empty build fails closed.
+        run: python3 -B .github/scripts/wasm_budget.py check
       - name: Exercise the Mail issuer and a bound client
         working-directory: workers/api
         run: node --test tests/mail-issuer.test.mjs
