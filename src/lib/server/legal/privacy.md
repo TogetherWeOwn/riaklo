@@ -97,7 +97,9 @@ The ZIP excludes earlier versions, stored Sheets formulas, and account, billing 
 
 ### Support
 
-For help with Drive, Docs, Sheets or a download, email {SUPPORT_EMAIL}. Include your reply address, the request ID shown on the page, the time of the problem and a short description. Leave out passwords, sign-in links and private content. Only staff assigned to your case can access your support request, and we log their access. To request a copy or deletion of your support data, email {PRIVACY_EMAIL}.
+For help with Drive, Docs, Sheets or a download, email {SUPPORT_EMAIL}. When the Docs and Sheets report form is available, you can also use it to contact us. Include your reply address, the request ID shown on the page, the time of the problem and a short description. Leave out passwords, sign-in links, document or sheet titles, and private content.
+
+We store reports from the form in Cloudflare D1 and use the support mailbox for replies. Only staff assigned to handle reports can access those cases, and we log their access. To request a copy or deletion of your support data, email {PRIVACY_EMAIL}.
 
 ## 12. Age
 {APP_NAME} is for people aged 18 or over. We do not knowingly collect data from anyone under 18. If we learn that we have, we close the account and delete the data.
