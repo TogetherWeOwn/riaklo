@@ -180,7 +180,6 @@ class Stripe:
         check(parsed.scheme == "https" and parsed.netloc == "checkout.stripe.com" and match,
               "Drive did not return a Stripe test Checkout", drive_request_id)
         self.session = match[1]
-        self.cleanup.callback(self.clean_checkout)
         # The browser needs only the one-time Checkout URL and fixture details.
         env = {key: value for key, value in os.environ.items() if key not in
                {"STRIPE_TEST_SECRET_KEY", "CLOUDFLARE_API_TOKEN"}}
@@ -212,10 +211,14 @@ class Stripe:
         check(result["status"] == "canceled", "Stripe did not cancel the test subscription", request_id)
         print(f"Canceled Stripe test subscription ({request_id})", flush=True)
 
-    def clean_checkout(self):
-        session, _ = self.call("GET", f"/checkout/sessions/{self.session}?expand[]=subscription")
+    def clean_checkout(self, session_id, issuer):
+        check(re.fullmatch(r"cs_test_[a-zA-Z0-9]+", session_id), "Unexpected sandbox session ID", "unavailable")
+        path = f"/checkout/sessions/{session_id}"
+        session, request_id = self.call("GET", f"{path}?expand[]=subscription")
+        check(session.get("success_url") == issuer + "/?billing=success",
+              "Checkout belongs to a different issuer", request_id)
         if session["status"] == "open":
-            self.call("POST", f"/checkout/sessions/{self.session}/expire")
+            self.call("POST", f"{path}/expire")
         subscription = session["subscription"]
         if subscription and subscription["status"] != "canceled":
             self.cancel(subscription["id"])
@@ -223,6 +226,12 @@ class Stripe:
             result, request_id = self.call("DELETE", f"/customers/{session['customer']}")
             check(result.get("deleted") is True, "Stripe did not delete the synthetic customer", request_id)
             print(f"Deleted Stripe test customer ({request_id})", flush=True)
+        items, request_id = self.call("GET", f"{path}/line_items?limit=2")
+        check(len(items["data"]) == 1, "Expected one Checkout line item", request_id)
+        product = items["data"][0]["price"]["product"]
+        item, request_id = self.call("POST", f"/products/{product}", {"active": "false"})
+        check(item.get("active") is False, "Stripe did not archive the test Checkout product", request_id)
+        print(f"Cleaned up the Stripe test Checkout and archived its product ({request_id})", flush=True)
 
 
 def b64digest(secret):
@@ -255,6 +264,15 @@ class Core:
                                      "STRIPE_WEBHOOK_SECRET": stripe.webhook(self.origin)},
                     migrate="ACCOUNTS_DB", wasm=True)
         site.health("core", sha, rust_api=True)
+        def clean_checkouts():
+            result = site.cf("POST", query, {"sql": "SELECT stripe_session FROM billing_checkouts "
+                                                     "WHERE stripe_session IS NOT NULL"})
+            if not result[0]["success"]:
+                raise RuntimeError("Could not look up the synthetic Core checkout for cleanup")
+            for row in result[0]["results"]:
+                stripe.clean_checkout(row["stripe_session"], self.origin)
+
+        site.cleanup.callback(clean_checkouts)
         now = int(time.time())
         for index, token in enumerate(self.tokens):
             sub, session_hash = secrets.token_hex(16), b64digest(secrets.token_urlsafe(32))
