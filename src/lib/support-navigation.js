@@ -1,18 +1,25 @@
 export const supportReportPath = '/support/report';
 
+const supportPath = /^\/support(?:\/|$)/i;
+
 /** @param {string} pathname */
 function isSupportPath(pathname) {
-  for (;;) {
-    if (/^\/support(?:\/|$)/i.test(pathname)) return true;
+  if (supportPath.test(pathname)) return true;
+  if (!pathname.includes('%')) return false;
 
-    // Decode for matching only. Malformed escapes elsewhere in the path
-    // must not prevent recognizing an encoded support segment.
-    const decoded = pathname.replace(/%(?:25)*([0-9a-f]{2})/gi, (_, hex) =>
-      String.fromCharCode(Number.parseInt(hex, 16))
-    );
-    if (decoded === pathname) return false;
-    pathname = decoded;
+  // Decode for matching only. Reduce each completed escape in place so
+  // nested encodings take linear work and malformed escapes stay literal.
+  const decoded = [];
+  for (const char of pathname) {
+    decoded.push(char);
+    while (decoded.at(-3) === '%') {
+      const hex = decoded.slice(-2).join('');
+      if (!/^[0-9a-f]{2}$/i.test(hex)) break;
+      decoded.length -= 3;
+      decoded.push(String.fromCharCode(Number.parseInt(hex, 16)));
+    }
   }
+  return supportPath.test(decoded.join(''));
 }
 
 /**
@@ -23,9 +30,9 @@ function isSupportPath(pathname) {
  */
 export function cleanSupportUrl(request, requestId) {
   const url = new URL(request.url);
+  url.hash = '';
   const original = url.href;
   url.search = '';
-  url.hash = '';
   if (url.href === original || !isSupportPath(url.pathname)) return null;
   const headers = {
     'cache-control': 'no-store',

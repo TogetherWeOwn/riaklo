@@ -22,6 +22,7 @@ const report = {
 test('support URLs discard the entire query and fragment before rendering', async () => {
   const crafted = `?%72equestId=${report.requestId}&requestId=duplicate&title=%ZZ&next=%2F%2Fexample.test`;
   const fragment = `#requestId=${report.requestId}`;
+  const nestedEscape = '%' + '25'.repeat(4_000);
   for (const [pathname, suffix, method] of [
     ['/support', crafted, 'GET'],
     ['/support/', '?unexpected', 'HEAD'],
@@ -31,7 +32,7 @@ test('support URLs discard the entire query and fragment before rendering', asyn
     ['/support%2F', crafted, 'GET'],
     ['/%2573upport%252fReport', crafted, 'GET'],
     ['/%25%37%33upport%2f%ZZ', crafted, 'GET'],
-    ['/support', fragment, 'GET'],
+    [`/${nestedEscape}73upport`, crafted, 'GET'],
     ['/support', '?', 'GET']
   ]) {
     const response = cleanSupportUrl(new Request(origin + pathname + suffix, { method }), 'fresh-id');
@@ -43,7 +44,7 @@ test('support URLs discard the entire query and fragment before rendering', asyn
     assert.equal(await response.text(), '');
   }
 
-  for (const path of ['/support', reportPath, '/supporter' + crafted, '/%73upporting' + crafted, '/other' + crafted]) {
+  for (const path of ['/support', reportPath, '/supporter' + crafted, '/%73upporting' + crafted, `/${nestedEscape}6fther${crafted}`]) {
     assert.equal(cleanSupportUrl(new Request(origin + path), 'fresh-id'), null, path);
   }
 
