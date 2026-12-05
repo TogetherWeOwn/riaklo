@@ -9,3 +9,12 @@
 </svelte:head>
 
 <h1>{data.appName}</h1>
+{#if data.pricingEnabled}
+  <p><a href="/pricing">View pricing</a></p>
+{/if}
+
+<style>
+  a {
+    color: var(--suite-color-accent);
+  }
+</style>

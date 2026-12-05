@@ -1,5 +1,5 @@
-import { WorkerEntrypoint } from 'cloudflare:workers';
-import app from '../../.svelte-kit/cloudflare/_worker.js';
+import { WorkerEntrypoint, withEnv } from 'cloudflare:workers';
+import app from '../../.svelte-kit/cloudflare/worker/index.js';
 import errorPage from '../../src/error.html';
 
 function isHtml(value) {
@@ -51,11 +51,9 @@ export class SessionPage extends WorkerEntrypoint {
       return new Response(null, { status: 404 });
     }
     const { view, appName, rumToken, requestId } = await request.json();
-    const response = await app.fetch(
-      new Request(request.url),
-      { ...this.env, [binding]: view, APP_NAME: appName },
-      this.ctx
-    );
+    // The adapter reads the imported environment during SSR. Keep the view scoped to this RPC.
+    const env = { ...this.env, [binding]: view, APP_NAME: appName };
+    const response = await withEnv(env, () => app.fetch(new Request(request.url), env));
     if (response.status !== 200) return new Response(null, { status: 503 });
     const id = typeof requestId === 'string' && /^[a-f0-9]{32}$/i.test(requestId) ? requestId : '';
     return decorateHtml(new Response(response.body, response), rumToken, id);
@@ -63,11 +61,11 @@ export class SessionPage extends WorkerEntrypoint {
 }
 
 export default {
-  async fetch(request, env, ctx) {
+  async fetch(request, env) {
     const requestId = crypto.randomUUID();
     let response;
     try {
-      response = await app.fetch(request, env, ctx);
+      response = await app.fetch(request, env);
     } catch (error) {
       console.error('Web Worker request failed', { requestId, error });
       response = fallback(500);

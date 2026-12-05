@@ -21,6 +21,10 @@ on:
       test_beacon:
         description: Public Web Analytics site token registered for this workers.dev test host
         type: string
+      test_pricing:
+        description: Enable synthetic catalog pricing on this test site
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -85,9 +89,24 @@ jobs:
           worker_pid=$!
           trap 'kill "$worker_pid" 2>/dev/null || true' EXIT
           python3 scripts/smoke-web.py http://127.0.0.1:8787 || { tail -n 50 "$RUNNER_TEMP/web-worker.log"; exit 1; }
+      - name: Smoke-test catalog pricing locally
+        env:
+          APP_NAME: Shell test
+          CF_WEB_ANALYTICS_TOKEN: '00000000000000000000000000000000'
+          GIT_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          export BILLING_CATALOG="$(cat crates/core/tests/fixtures/billing-test-mode.json)"
+          export ACCOUNT_SIGNUP_URL="$(python3 -c 'import tomllib; print(tomllib.load(open("wrangler.toml", "rb"))["env"]["test"]["vars"]["ACCOUNT_SIGNUP_URL"])')"
+          npm run worker:dev -- --ip 127.0.0.1 --port 8788 --env test \
+            --var "APP_NAME:$APP_NAME" --var "GIT_SHA:$GIT_SHA" --var "CF_WEB_ANALYTICS_TOKEN:$CF_WEB_ANALYTICS_TOKEN" \
+            --var "PRICING_PAGE_ENABLED:true" --var "BILLING_CATALOG:$BILLING_CATALOG" \
+            > "$RUNNER_TEMP/pricing-worker.log" 2>&1 &
+          worker_pid=$!
+          trap 'kill "$worker_pid" 2>/dev/null || true' EXIT
+          python3 scripts/smoke-web.py http://127.0.0.1:8788 --pricing || { tail -n 50 "$RUNNER_TEMP/pricing-worker.log"; exit 1; }
       - name: Archive the deployable web build
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-        run: tar -czf web-worker.tar.gz .svelte-kit/cloudflare .svelte-kit/cloudflare-tmp .svelte-kit/output/server
+        run: tar -czf web-worker.tar.gz .svelte-kit/cloudflare
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         with:
@@ -97,14 +116,14 @@ jobs:
           retention-days: 14
       - name: Bundle the PR test-site Worker
         if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
-        run: npm run worker:deploy -- --dry-run --env test --outdir .svelte-kit/test-worker
+        run: |
+          npm run worker:deploy -- --dry-run --env test --outdir .svelte-kit/test-site/test-worker
+          cp -a .svelte-kit/cloudflare/client .svelte-kit/test-site/cloudflare
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
         with:
           name: web-test-site
-          path: |
-            .svelte-kit/test-worker/
-            .svelte-kit/cloudflare/
+          path: .svelte-kit/test-site/
           include-hidden-files: true
           if-no-files-found: error
           retention-days: 7
@@ -196,6 +215,7 @@ jobs:
           CF_WEB_ANALYTICS_TOKEN: ${{ inputs.test_beacon }}
           GIT_SHA: ${{ steps.candidate.outputs.revision }}
           LANE: ${{ inputs.lane }}
+          TEST_PRICING: ${{ inputs.test_pricing }}
           WEB_URL: ${{ vars.WEB_URL }}
           WRANGLER_SEND_METRICS: 'false'
         run: bash scripts/deploy-web.sh test "$LANE" "$RUNNER_TEMP/test-site"

@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { suitePlanNames } from '$lib/Shell.svelte';
+  import { suitePlanNames } from '#lib/Shell.svelte';
   import type { PageProps } from './$types';
 
   let { data }: PageProps = $props();

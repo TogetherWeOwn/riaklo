@@ -1,6 +1,6 @@
 <script lang="ts">
   import { page } from '$app/state';
-  import Shell, { type SuiteV1 } from '$lib/Shell.svelte';
+  import Shell, { type SuiteV1 } from '#lib/Shell.svelte';
   import type { LayoutProps } from './$types';
 
   let { children, data }: LayoutProps = $props();

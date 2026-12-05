@@ -1,5 +1,6 @@
 import { error } from '@sveltejs/kit';
-import type { SuitePlan, SuiteV1 } from '$lib/Shell.svelte';
+import type { RequestEvent } from '@sveltejs/kit';
+import type { SuitePlan, SuiteV1 } from '#lib/Shell.svelte';
 
 export interface AccountSuitePage {
   suite: SuiteV1;
@@ -7,9 +8,8 @@ export interface AccountSuitePage {
   csrf_token: string;
 }
 
-export function accountSuitePage({ platform }: { platform?: App.Platform }): AccountSuitePage {
-  const env = platform?.env as (App.Platform['env'] & { MEMBER_SUITE?: AccountSuitePage }) | undefined;
-  const view = env?.MEMBER_SUITE;
+export function accountSuitePage({ locals }: Pick<RequestEvent, 'locals'>): AccountSuitePage {
+  const view = locals.env.MEMBER_SUITE;
   if (!view) error(404);
   return view;
 }

@@ -40,14 +40,21 @@ if [[ "$target" != test ]]; then
 fi
 export APP_NAME GIT_SHA
 legal_preview=true
+smoke_args=()
 if [[ "$target" == production ]]; then
   npm run check:legal-production
   legal_preview=false
+elif [[ "$target" == test && "${TEST_PRICING:-}" == true ]]; then
+  BILLING_CATALOG="$(cat crates/core/tests/fixtures/billing-test-mode.json)"
+  ACCOUNT_SIGNUP_URL="$(python3 -c 'import tomllib; print(tomllib.load(open("wrangler.toml", "rb"))["env"]["test"]["vars"]["ACCOUNT_SIGNUP_URL"])')"
+  export BILLING_CATALOG ACCOUNT_SIGNUP_URL
+  deploy_args+=(--var "PRICING_PAGE_ENABLED:true" --var "BILLING_CATALOG:$BILLING_CATALOG")
+  smoke_args+=(--pricing)
 fi
 npm run worker:deploy -- --env "$target" "${deploy_args[@]}" \
   --var "APP_NAME:$APP_NAME" --var "GIT_SHA:$GIT_SHA" --var "CF_WEB_ANALYTICS_TOKEN:$CF_WEB_ANALYTICS_TOKEN" \
   --var "LEGAL_PREVIEW:$legal_preview"
-python3 scripts/smoke-web.py "$WEB_URL"
+python3 scripts/smoke-web.py "$WEB_URL" "${smoke_args[@]}"
 
 if [[ "$target" == test ]]; then
   printf 'Test-site smoke passed for %s at %s\n' "$WEB_URL" "$GIT_SHA" | tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}"

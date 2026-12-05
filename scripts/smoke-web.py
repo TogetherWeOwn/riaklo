@@ -6,6 +6,7 @@ import re
 import subprocess
 import sys
 import time
+from decimal import Decimal
 from email import message_from_bytes
 from html import unescape
 from html.parser import HTMLParser
@@ -71,9 +72,35 @@ def check_after_deploy(url, status, **options):
             time.sleep(2)
 
 
+def check_pricing(home):
+    catalog = json.loads(os.environ['BILLING_CATALOG'])
+    assert 'href="/pricing"' in home, 'Home omitted the enabled pricing link'
+    html = unescape(check_after_deploy(base + '/pricing', 200, title=f'Pricing · {app}'))
+    assert 'All prices are placeholders in USD.' in html, 'Pricing preview omitted its placeholder label'
+    assert f'href="{os.environ["ACCOUNT_SIGNUP_URL"]}"' in html, 'Pricing omitted the account sign-up link'
+    table_rows = re.findall(r'<tr\b[^>]*>(.*?)</tr>', html, re.S)
+    cells = [re.findall(r'<(?:th|td)\b[^>]*>(.*?)</(?:th|td)>', row, re.S) for row in table_rows]
+    comparison = {name.strip(): (price.strip(), storage.strip()) for name, price, storage, _ in cells}
+    offers = {'Suite bundle': catalog['bundle']['offer']}
+    offers.update((f'{name.title()} standalone', offer) for name, offer in catalog['standalone'].items())
+    for name, offer in offers.items():
+        price = f'${Decimal(offer["monthly_cents"]) / 100:,.2f}'
+        storage = f'{offer["storage_gb"]:,} GB'
+        assert comparison.get(name) == (price, storage), f'{name} did not display its catalog price and allowance'
+    rate = Decimal(catalog['payg_microusd_per_gb_month']) / 1_000_000
+    dollars, fraction = f'{rate:,.6f}'.split('.')
+    assert f'${dollars}.{fraction.rstrip("0").ljust(2, "0")}' in html, 'Missing catalog storage rate'
+    assert 'Can I export my files after I cancel?' in html, 'Pricing omitted cancellation and export'
+
+
 base = sys.argv[1].rstrip('/')
 app = os.environ['APP_NAME']
-check_after_deploy(base + '/', 200, title=app)
+home = check_after_deploy(base + '/', 200, title=app)
+if sys.argv[2:] == ['--pricing']:
+    check_pricing(home)
+else:
+    assert 'href="/pricing"' not in home, 'Home linked to disabled pricing'
+    check_after_deploy(base + '/pricing', 404)
 check_after_deploy(base + '/legal/privacy', 200, title=f'{app} Privacy Policy')
 check_after_deploy(base + '/legal/terms', 200, title=f'{app} Terms of Service')
 signup = base + '/signup'
@@ -87,3 +114,4 @@ if 'Synthetic sign-up preview' in html:
     assert re.search(r'<time datetime="\d{4}-\d{2}-\d{2}T[\d:.]+Z">', accepted), 'Sign-up omitted the UTC acceptance timestamp'
 check_after_deploy(base + '/shell-smoke-missing', 404)
 check_after_deploy(base + '/shell-smoke-missing', 404, fallback=True)
+check_after_deploy(base + '/account/sessions', 404)
