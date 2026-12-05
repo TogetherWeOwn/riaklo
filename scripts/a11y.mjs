@@ -103,6 +103,17 @@ async function audit() {
       }
       const page = await context.newPage();
       page.setDefaultTimeout(10_000);
+      async function auditPage(path) {
+        await page.evaluate(axe.source);
+        const violations = await page.evaluate(async () => (await window.axe.run({
+          runOnly: { type: 'tag', values: ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'] }
+        })).violations.map(({ id, nodes }) => ({ id, targets: nodes.map(({ target }) => target) })));
+        const label = `${path} at ${width}px (${colorScheme})`;
+        const scrollWidth = await page.evaluate(() => document.documentElement.scrollWidth);
+        if (scrollWidth > width) problems.push(`${label}: page overflows to ${scrollWidth}px`);
+        if (violations.length) problems.push(`${label}: ${JSON.stringify(violations)}`);
+        return label;
+      }
       for (const [path, title] of [
         ['/', null],
         ['/pricing', 'Plans & pricing'],
@@ -119,14 +130,7 @@ async function audit() {
         if (title) assert.equal(await page.getByRole('heading', { level: 1 }).textContent(), title);
         if (path === '/signup') await page.getByRole('checkbox').waitFor();
         if (path === '/support/report') await page.getByLabel('Reply email address').waitFor();
-        await page.evaluate(axe.source);
-        const violations = await page.evaluate(async () => (await window.axe.run({
-          runOnly: { type: 'tag', values: ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'] }
-        })).violations.map(({ id, nodes }) => ({ id, targets: nodes.map(({ target }) => target) })));
-        const label = `${path} at ${width}px (${colorScheme})`;
-        const scrollWidth = await page.evaluate(() => document.documentElement.scrollWidth);
-        if (scrollWidth > width) problems.push(`${label}: page overflows to ${scrollWidth}px`);
-        if (violations.length) problems.push(`${label}: ${JSON.stringify(violations)}`);
+        const label = await auditPage(path);
         await page.keyboard.press('Tab');
         const skip = page.getByRole('link', { name: 'Skip to content' });
         if (!(await skip.count()) || !(await skip.evaluate((link) => document.activeElement === link && getComputedStyle(link).outlineStyle !== 'none'))) {
@@ -143,21 +147,34 @@ async function audit() {
           await page.keyboard.press('Space');
           assert.equal(await question.locator('..').getAttribute('open'), '');
         }
-        if (path === '/support/report' && width === 320 && colorScheme === 'light') {
-          await page.getByLabel('Reply email address').fill('synthetic@example.test');
-          await page.getByLabel('Request ID', { exact: true }).fill('392ef5e0-84a4-4ba3-b772-4eb69113280f');
-          await page.getByLabel('Time of the problem (UTC)').fill('2026-01-01T10:30');
-          await page.getByLabel('What happened?').fill(' ');
+        if (path === '/support/report' && width === 320) {
+          const inputs = [
+            [page.getByLabel('Reply email address'), 'synthetic@example.test'],
+            [page.getByLabel('Request ID', { exact: true }), '392ef5e0-84a4-4ba3-b772-4eb69113280f'],
+            [page.getByLabel('Time of the problem (UTC)'), '2026-01-01T10:30'],
+            [page.getByLabel('What happened?'), ' ']
+          ];
+          for (const [input, text] of inputs) await input.fill(text);
           assert.equal(await page.locator('form').evaluate((form) => form.checkValidity()), true);
           const [invalid] = await Promise.all([
             page.waitForResponse((response) => response.request().method() === 'POST'),
             page.getByRole('button', { name: 'Send report' }).press('Enter')
           ]);
           assert.equal(invalid.status(), 400);
+          assert.match(invalid.headers()['cache-control'], /\bno-store\b/);
           const error = page.getByRole('alert');
           await error.waitFor();
-          assert.match(await error.textContent(), /Check the reply address.*Request ID [a-f0-9-]{36}/);
+          assert.match(await error.textContent(), /Request ID [a-f0-9-]{36}/);
           await page.waitForFunction(() => document.activeElement?.id === 'report-error');
+          for (const [input, text] of inputs) assert.equal(await input.inputValue(), text);
+          const description = page.getByLabel('What happened?');
+          assert.equal(await description.getAttribute('aria-invalid'), 'true');
+          await auditPage('support report validation error');
+          await page.keyboard.press('Tab');
+          const correction = error.getByRole('link', { name: /enter a description/i });
+          assert.ok(await correction.evaluate((link) => document.activeElement === link));
+          await page.keyboard.press('Enter');
+          assert.ok(await description.evaluate((input) => document.activeElement === input));
         }
       }
       await context.close();
