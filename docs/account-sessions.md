@@ -14,7 +14,7 @@ binding at that site's web Worker.
 - `GET /api/sessions` returns the signed-in member's active `sessions` and
   their current session's `csrf_token`. Each session has an opaque `id`,
   `device`, Unix-second `created_at` and `last_seen_at`, and `current`.
-  Last-seen writes are coalesced to one per minute. Existing sessions start with
+  Last-seen writes are coalesced to one per five minutes. Existing sessions start with
   their sign-in time and an unknown-browser label. The core stores a coarse
   device/browser label derived at sign-in.
 - `POST /api/sessions/revoke` accepts URL-encoded `session_id` and `csrf_token`.
