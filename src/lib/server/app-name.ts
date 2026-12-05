@@ -1,5 +1,3 @@
-import { env } from '$env/dynamic/private';
-
-export function appName(platform: App.Platform | undefined) {
-  return platform?.env.APP_NAME ?? env.APP_NAME ?? 'Account';
+export function appName(env: App.Locals['env']) {
+  return env.APP_NAME ?? process.env.APP_NAME ?? 'Account';
 }

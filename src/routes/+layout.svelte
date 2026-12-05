@@ -1,8 +1,17 @@
 <script lang="ts">
-  import Shell from '$lib/Shell.svelte';
+  import { page } from '$app/state';
+  import Shell, { type SuiteV1 } from '#lib/Shell.svelte';
   import type { LayoutProps } from './$types';
 
   let { children, data }: LayoutProps = $props();
+  const suitePage = $derived(
+    page.status === 200 && (page.route.id === '/account/apps' || page.route.id === '/account/plan')
+  );
+  const launcher = $derived(
+    suitePage && page.route.id === '/account/apps'
+      ? (page.data.launcher as SuiteV1['launcher'])
+      : undefined
+  );
 </script>
 
 {#snippet legalFooter()}
@@ -12,7 +21,20 @@
   </nav>
 {/snippet}
 
-<Shell appName={data.appName} footer={data.memberSessionsPage ? undefined : legalFooter}>
+{#snippet suiteNavigation()}
+  <nav aria-label="Suite">
+    <a href="/account/apps">Apps</a>
+    <a href="/account/plan">Your plan</a>
+    <a href="/">Account</a>
+  </nav>
+{/snippet}
+
+<Shell
+  appName={data.appName}
+  navigation={suitePage ? suiteNavigation : undefined}
+  footer={data.memberSessionsPage || suitePage ? undefined : legalFooter}
+  launcherV1={launcher}
+>
   {@render children()}
 </Shell>
 

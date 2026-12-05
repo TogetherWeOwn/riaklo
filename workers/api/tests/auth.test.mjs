@@ -10,6 +10,7 @@ import { test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { chromium, request as createRequest } from "playwright";
 import { assertSessions, sessionFixture, sessionPageChecks } from "./session-fixture.mjs";
+import { assertSuite, suiteFixture, suiteVars } from "./suite-fixture.mjs";
 
 const wrangler = "./node_modules/.bin/wrangler";
 const config = "wrangler.auth-staging.toml";
@@ -31,6 +32,7 @@ async function startWorker(t, clients, fixture) {
   const { privateKey } = generateKeyPairSync("ec", { namedCurve: "prime256v1" });
   const secrets = [`OIDC_SIGNING_KEY=${privateKey.export({ format: "jwk" }).d}`];
   if (fixture) secrets.push(`ACCOUNT_CLOSURE_KEYS=${JSON.stringify(fixture.keys)}`);
+  if (fixture?.seedSuite) secrets.push("STRIPE_TEST_SECRET_KEY=sk_test_fixture");
   await writeFile(secretFile, secrets.join("\n") + "\n", { mode: 0o600 });
   const env = {
     ...process.env,
@@ -49,7 +51,10 @@ async function startWorker(t, clients, fixture) {
       .replace(/^main = .*$/m, `main = ${JSON.stringify(resolve("build/index.js"))}`)
       .replace(/^command = .*$/m, `$&\ncwd = ${JSON.stringify(resolve("."))}`)
       .replace(/^migrations_dir = .*$/m, `migrations_dir = ${JSON.stringify(resolve("migrations"))}`)
-      .replace('["OIDC_SIGNING_KEY"]', '["OIDC_SIGNING_KEY", "ACCOUNT_CLOSURE_KEYS"]') + `
+      .replace('["OIDC_SIGNING_KEY"]', JSON.stringify([
+        "OIDC_SIGNING_KEY", "ACCOUNT_CLOSURE_KEYS",
+        ...(fixture.seedSuite ? ["STRIPE_TEST_SECRET_KEY"] : []),
+      ])) + `
 [[services]]
 binding = "ACCOUNT_SHELL"
 service = "${shellName}"
@@ -73,11 +78,15 @@ entrypoint = "SessionPage"
       assert.equal(result.at(-1).results[0].issued, 0, "Expired closure should prevent a new session");
     };
     const seed = join(directory, "fixture.sql");
-    await writeFile(seed, fixture.sql, { mode: 0o600 });
+    await writeFile(seed, fixture.sql + (fixture.seedSuite?.(issuer) ?? ""), { mode: 0o600 });
     execFileSync(wrangler, [
       "d1", "execute", "ACCOUNTS_DB", "--local", "--config", workerConfig,
       "--persist-to", directory, "--file", seed,
     ], { env });
+    fixture.execute = (sql) => execFileSync(wrangler, [
+      "d1", "execute", "ACCOUNTS_DB", "--local", "--config", workerConfig,
+      "--persist-to", directory, "--command", sql,
+    ], { env, stdio: "pipe" });
   }
   const processGroup = spawn(wrangler, [
     "dev", "--local", "--config", workerConfig,
@@ -86,6 +95,7 @@ entrypoint = "SessionPage"
     "--ip", "127.0.0.1", "--port", String(port), "--persist-to", directory,
     "--var", `AUTH_ISSUER:${issuer}`, "--var", `OIDC_CLIENTS:${JSON.stringify(clients)}`,
     ...(fixture ? ["--var", "ACCOUNT_CLOSURE_REQUESTS_ENABLED:true", "--test-scheduled"] : []),
+    ...(fixture?.seedSuite ? Object.entries(suiteVars).flatMap(([key, value]) => ["--var", `${key}:${value}`]) : []),
     "--env-file", secretFile, "--show-interactive-dev-session=false",
   ], { env, detached: true, stdio: ["ignore", "pipe", "pipe"] });
   let output = "";
@@ -298,4 +308,12 @@ test("manage sessions, rotate or revoke app grants, and deliver closure events",
   t.after(() => request.dispose());
   t.after(() => browser.close());
   await assertSessions(request, issuer, fixture, sessionPageChecks(browser, issuer, true));
+});
+
+test("the suite shell isolates member plans and preserves exports after plan changes", { timeout: 240_000 }, async (t) => {
+  const fixture = suiteFixture();
+  const issuer = await startWorker(t, fixture.clients, fixture);
+  const request = await createRequest.newContext({ ignoreHTTPSErrors: true });
+  t.after(() => request.dispose());
+  await assertSuite(request, issuer, fixture, fixture.execute);
 });

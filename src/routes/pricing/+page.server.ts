@@ -1,12 +1,12 @@
 import { error } from '@sveltejs/kit';
-import { pricingCatalog } from '$lib/server/pricing-catalog';
+import { pricingCatalog } from '#lib/server/pricing-catalog.ts';
 import type { PageServerLoad } from './$types';
 
-export const load: PageServerLoad = async ({ parent, platform }) => {
+export const load: PageServerLoad = async ({ parent, locals }) => {
   const { pricingEnabled } = await parent();
   if (!pricingEnabled) error(404, 'Page not found');
 
-  const { ACCOUNT_SIGNUP_URL, BILLING_CATALOG } = platform?.env ?? {};
+  const { ACCOUNT_SIGNUP_URL, BILLING_CATALOG } = locals.env;
   try {
     if (!ACCOUNT_SIGNUP_URL || !BILLING_CATALOG) throw new Error('Missing pricing configuration');
     const signup = new URL(ACCOUNT_SIGNUP_URL);
