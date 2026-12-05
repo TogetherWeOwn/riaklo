@@ -211,8 +211,11 @@ jobs:
 
   staging:
     name: Deploy web staging
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     needs: [rust, web]
+    # The PR-only changes job is skipped on main pushes.
+    if: >-
+      !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+      needs.rust.result == 'success' && needs.web.result == 'success'
     runs-on: ubuntu-latest
     environment:
       name: staging
@@ -274,6 +277,11 @@ jobs:
           fi
           gh api "repos/$GITHUB_REPOSITORY/pulls/$pr" |
             jq -e --arg sha "$revision" '.state == "open" and .head.sha == $sha and .base.ref == "main"'
+          if ! gh api "repos/$GITHUB_REPOSITORY/actions/runs/$TEST_RUN/artifacts?name=web-test-site" |
+            jq -e 'any(.artifacts[]; .name == "web-test-site" and .expired == false)' > /dev/null; then
+            echo "::error::CI run $TEST_RUN has no available web-test-site artifact. Use a successful PR run that built the web Worker."
+            exit 1
+          fi
           printf 'revision=%s\n' "$revision" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
