@@ -112,7 +112,7 @@ pub(super) async fn serve(
     }
 
     let step = step_for(&path);
-    let json = json_endpoint(&req.method(), &path);
+    let json = json_endpoint(&req.method(), &path) || machine_endpoint(&path);
     let result = async {
         let auth = Auth {
             env,
@@ -147,6 +147,13 @@ fn step_for(path: &str) -> &'static str {
         _ if path.starts_with("/passkeys/") => "Sign in with a passkey",
         _ => "Your account",
     }
+}
+
+/// Endpoints read by other programs, which expect JSON rather than a page.
+fn machine_endpoint(path: &str) -> bool {
+    path.starts_with("/api/")
+        || path.starts_with("/.well-known/")
+        || matches!(path, "/userinfo" | "/jwks.json")
 }
 
 /// The endpoints the account page script calls with `fetch` and reads as JSON.
@@ -492,6 +499,15 @@ mod edge_tests {
         assert_eq!(step_for("/passkeys/register/options"), "Add a passkey");
         assert_eq!(step_for("/authorize"), "Start sign-in");
         assert_eq!(step_for("/elsewhere"), "Your account");
+        for path in [
+            "/api/v1/account-session",
+            "/userinfo",
+            "/jwks.json",
+            "/.well-known/openid-configuration",
+        ] {
+            assert!(machine_endpoint(path), "{path}");
+        }
+        assert!(!machine_endpoint("/signin") && !machine_endpoint("/account/sessions"));
         for (method, path, json) in [
             (Method::Post, "/signin/confirm", true),
             (Method::Post, "/passkeys/authenticate/options", true),

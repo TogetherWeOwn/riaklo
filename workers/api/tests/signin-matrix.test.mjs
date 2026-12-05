@@ -219,9 +219,9 @@ async function retry(env, session, failure) {
   await session.page.waitForLoadState("domcontentloaded");
 }
 
-// The status line keeps the last failure until the next attempt replaces it.
-async function clearStatus(session) {
-  await session.page.evaluate(() => { document.querySelector("#status").textContent = ""; });
+// The failure must name the actual cause, not a generic message.
+function cause(result, pattern) {
+  assert.match(result.failure.text, pattern);
 }
 
 function record(env, session) {
@@ -293,6 +293,7 @@ async function expiredLink(env) {
   await session.page.getByRole("button", { name: "Confirm sign-in" }).click();
   const result = await outcome(session);
   assert.ok(!result.ok, "an expired link must not sign in");
+  cause(result, /expired/);
   await retry(env, session, result.failure);
   await session.page.getByLabel("Email address").waitFor();
   await openLink(session, await requestLink(env, session));
@@ -310,6 +311,7 @@ async function secondDevice(env) {
   await second.page.getByRole("button", { name: "Confirm sign-in" }).click();
   const result = await outcome(second);
   assert.ok(!result.ok, "a link opened on another device must not sign in");
+  cause(result, /another browser or device/);
   await retry(env, second, result.failure);
   await second.page.getByLabel("Email address").waitFor();
   await openLink(second, await requestLink(env, second));
@@ -330,6 +332,7 @@ async function replayedLink(env) {
   await session.page.getByRole("button", { name: "Confirm sign-in" }).click();
   const result = await outcome(session);
   assert.ok(!result.ok, "a used link must not sign in again");
+  cause(result, /already used/);
   await finish(env, session);
 }
 
@@ -339,6 +342,7 @@ async function staleFlowPasskey(env) {
   env.sql("UPDATE signin_flows SET expires_at = unixepoch() - 1");
   const result = await usePasskey(session);
   assert.ok(!result.ok, "a passkey on an expired page must not sign in");
+  cause(result, /sign-in page has expired/);
   await retry(env, session, result.failure);
   await session.page.getByRole("heading", { name: "Sign in" }).waitFor();
   assert.ok((await usePasskey(session)).ok, "the passkey should work after the retry");
@@ -351,6 +355,7 @@ async function stalePasskey(env) {
   env.sql("DELETE FROM passkeys");
   const result = await usePasskey(session);
   assert.ok(!result.ok, "a removed passkey must not sign in");
+  cause(result, /not registered/);
   await retry(env, session, result.failure);
   await session.page.getByLabel("Email address").waitFor();
   await openLink(session, await requestLink(env, session));
@@ -371,6 +376,7 @@ async function passkeyCancelled(env) {
   });
   const result = await usePasskey(session);
   assert.ok(!result.ok, "a cancelled passkey prompt must not sign in");
+  cause(result, /cancelled/);
   assert.ok(await session.page.getByRole("button", { name: "Sign in with a passkey" }).isEnabled(), "the passkey button stays usable");
   assert.ok((await usePasskey(session)).ok, "the passkey should work when tried again");
   await finish(env, session);
@@ -384,9 +390,9 @@ async function offlineConfirm(env) {
   await session.page.getByRole("button", { name: "Confirm sign-in" }).click();
   const result = await outcome(session);
   assert.ok(!result.ok, "an offline confirmation must not sign in");
+  cause(result, /offline/);
   await session.context.setOffline(false);
-  await clearStatus(session);
-  await session.page.getByRole("button", { name: /Confirm sign-in|Try again/ }).first().click();
+  await retry(env, session, result.failure);
   assert.ok((await outcome(session)).ok, "confirming again online should sign in");
   await finish(env, session);
 }
@@ -411,8 +417,8 @@ async function rateLimitedConfirm(env) {
   await session.page.getByRole("button", { name: "Confirm sign-in" }).click();
   const result = await outcome(session);
   assert.ok(!result.ok, "a rate-limited confirmation must not sign in");
-  await clearStatus(session);
-  await session.page.getByRole("button", { name: /Confirm sign-in|Try again/ }).first().click();
+  cause(result, /Too many attempts/);
+  await retry(env, session, result.failure);
   assert.ok((await outcome(session)).ok, "confirming again should sign in");
   await finish(env, session);
 }

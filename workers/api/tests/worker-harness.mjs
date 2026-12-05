@@ -9,6 +9,7 @@ import { once } from "node:events";
 import axe from "axe-core";
 import { request as createRequest } from "playwright";
 import { waitForWorker } from "../../../scripts/wait-for-worker.mjs";
+import { suiteVars } from "./suite-fixture.mjs";
 
 export const wrangler = "./node_modules/.bin/wrangler";
 const config = "wrangler.auth-staging.toml";

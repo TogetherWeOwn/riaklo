@@ -70,7 +70,7 @@ async function post(path, body) {
 const CONFIRM_FAILURES = {
   terms_acceptance_required: "The Terms have changed. Reopen your sign-in link to review and accept the current Terms.",
   link_expired: "This sign-in link has expired. Links work for 10 minutes.",
-  link_used: "This sign-in link was already used. Each link works once.",
+  link_used: "This sign-in link was already used or has expired. Each link works once, for 10 minutes.",
   wrong_browser: "This link was requested in another browser or device, or its sign-in page expired. Open the link where you asked for it, or send a new link from this one.",
   signin_expired: "The sign-in page that requested this link has expired or finished.",
   invalid_link: "This link is incomplete. Open the whole link from your email.",
