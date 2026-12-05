@@ -17,9 +17,11 @@ The shared web Worker serves public `/legal/privacy` and `/legal/terms` on eithe
 
 The Markdown under `src/lib/server/legal/` is the officer's draft body. Set the approved public values in `config.json` after owner approval. Its keys match `preview.json`, which provides synthetic values on loopback and on workers.dev when the deployment sets `LEGAL_PREVIEW=true`. `npm run build:production` requires the deployment's `APP_NAME` and validates the rendered documents before building. The production deploy script runs the same check before publishing the staged artifact and sets `LEGAL_PREVIEW=false`.
 
+Set the issuer's `AUTH_TERMS_URL` to the matching web build's HTTPS `/legal/terms` page and use the same `APP_NAME` on both builds. Release matching web and issuer builds together when the Terms change. Verify that the version link on the issuer's confirmation page opens the published Terms before enabling or resuming email sign-in. Keep each released Terms revision available for later reference.
+
 Before publishing, reconcile the session, export and account closure promises with the shipped features. Verify Kofra Mail's published privacy policy and matching shared-account terms before enabling its shared sign-in. Enable paid plans only after the owner approves the billing copy and live prices.
 
-The `/signup` preview exercises the Terms form and server-issued acceptance record using synthetic configuration. CORE-AUTH #3 creates accounts after verified magic-link redemption in `redeem_magic_link`, through `Store::upsert_account`. In the member sign-up flow, include the legal links, tie the checked version to the verified sign-up flow, then persist `termsVersion` and UTC `acceptedAt` for the opaque `accounts.sub` with account creation. Preserve the initial record on retries and routine sign-ins. Keep the matching Terms revision available for later reference. The Privacy & Legal Officer must check the member-data path before it goes live.
+The `/signup` preview uses synthetic configuration. The issuer records the Terms version and UTC acceptance time after explicit assent and email verification in the same transaction that creates the account. It preserves the first acceptance time for each version. The Privacy & Legal Officer must check the member-data path and Terms evidence retention before it goes live.
 
 ## Pricing
 

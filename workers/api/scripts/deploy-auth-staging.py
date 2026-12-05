@@ -41,7 +41,7 @@ def main():
     database = config["d1_databases"][0]
     database["database_id"] = database_id
 
-    for key in ("AUTH_EMAIL_FROM", "AUTH_STAGING_RECIPIENT", "CF_RUM_TOKEN"):
+    for key in ("AUTH_EMAIL_FROM", "AUTH_STAGING_RECIPIENT", "AUTH_TERMS_URL", "CF_RUM_TOKEN"):
         config["vars"][key] = required(key)
     config["vars"]["APP_NAME"] = tomllib.loads((WORKER_DIR / "wrangler.toml").read_text())["vars"]["APP_NAME"]
     config["vars"]["AUTH_ISSUER"] = issuer

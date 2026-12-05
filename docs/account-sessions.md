@@ -45,7 +45,8 @@ random 32-byte base64url key for each. Send the relevant key in the
   and the applicable download period has ended. The core revokes all issuer
   sessions, blocks new sessions for that subject, and queues delivery in one
   transaction. It returns HTTP 202 and the same `{id, sub, closed_at}` event
-  on retry.
+  on retry while the event exists. Once Core erasure and all deliveries are
+  complete, a repeat publish returns HTTP 204 and creates no delivery.
 - App Workers poll `GET /api/account-closures` with their consumer key.
   The response contains up to 100 pending `closures` for that app.
 - The app uses `(issuer, sub)` to scope its purge and the event `id` to
@@ -54,10 +55,12 @@ random 32-byte base64url key for each. Send the relevant key in the
   consumer registered until its pending events are processed. Register consumers
   before publishing so they receive future closures.
 
-The hook delivers purge-ready events over the core HTTP API. The calling
-lifecycle service owns closure approval, the download window, and erasure of
-the core account record. Each consumer owns deletion of its own data. The core
-keeps the closure marker to block new sessions and make publishing idempotent.
+The calling lifecycle service owns closure approval and the applicable
+download window for publisher-initiated closures. Each consumer owns deletion
+of its own data. Core keeps only the opaque subject in its permanent
+tombstone. It keeps delivery metadata until the last consumer acknowledges.
+Before the erasure release, count any existing closures that still have an
+account row. The scheduled job will erase those accounts on its next runs.
 Keep publishing and live member data behind
 the production release gate and the Privacy & Legal Officer's check.
 
@@ -75,10 +78,11 @@ a member can confirm permanent closure at `/account/close` on the issuer
 within ten minutes of signing in.
 Core keeps sign-in available for export for 30 days. Drive freezes changes
 when it learns the deadline. After the deadline, the issuer stops accepting
-the member's sign-in and the scheduled job revokes sessions and delivers a
-purge-ready event. Keep `AUTH_ENABLED=true`, the auth cron and consumer keys in
-place while any closure is pending, including when new closure requests are
-paused. The lifecycle publisher receives `409 download_window_active` while
+the member's sign-in. The scheduled job revokes sessions, queues app purge
+deliveries and deletes the Core account within seven days. Account deletion
+also clears pending sign-in links, passkeys, grants and Terms acceptance
+records. Keep the cron and consumer keys in place while any closure is
+pending. The lifecycle publisher receives `409 download_window_active` while
 the member's export window is open.
 
 `GET /api/v1/account-closures` returns up to 100 deliveries scoped to the
@@ -87,8 +91,6 @@ For `window`, store the deadline that makes the app export-only. For `purge`,
 verify the account's data was deleted. After either step is durable, send
 `id` and `phase` as form fields to `POST /api/v1/account-closures/ack`.
 The original consumer API continues to deliver only purge-ready events.
-These endpoints manage sign-in and app deletion. Core account-record erasure
-still follows the account lifecycle service's process.
 
 API errors include a request reference in the `X-Request-ID` header and
 response body.

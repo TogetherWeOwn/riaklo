@@ -33,15 +33,22 @@ if (confirm) {
   const token = location.hash.slice(1);
   history.replaceState(null, "", "/signin/confirm");
   if (/^[A-Za-z0-9_-]{43}$/.test(token)) {
+    const submit = confirm.querySelector('button[type="submit"]');
     confirm.hidden = false;
-    confirm.addEventListener("click", async () => {
-      confirm.disabled = true;
+    confirm.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const fields = new URLSearchParams(new FormData(confirm));
+      fields.set("token", token);
+      submit.disabled = true;
       try {
-        const result = await post("/signin/confirm", new URLSearchParams({ token }));
+        const result = await post("/signin/confirm", fields);
         location.assign(result.next);
       } catch (error) {
-        showError("This sign-in link could not be used. Open the link in the browser that requested it, or request a new link.", error.requestId || requestId);
-        confirm.disabled = false;
+        const message = error.code === "terms_acceptance_required"
+          ? "The Terms have changed. Reopen your sign-in link to review and accept the current Terms."
+          : "This sign-in link could not be used. Open the link in the browser that requested it, or request a new link.";
+        showError(message, error.requestId || requestId);
+        submit.disabled = false;
       }
     });
   } else {
