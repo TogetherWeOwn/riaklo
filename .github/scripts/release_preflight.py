@@ -51,6 +51,16 @@ def legal_mode(root):
     return "draft"
 
 
+def check_legal_alignment(root):
+    """The issuer and the web build must hash the same Terms source."""
+    with (root / "wrangler.toml").open("rb") as file:
+        web = tomllib.load(file)["env"]["production"].get("vars", {})
+    with (root / "workers/api/wrangler.toml").open("rb") as file:
+        api = tomllib.load(file)["env"]["production"].get("vars", {})
+    if web.get("LEGAL_DRAFT", "false") != api.get("LEGAL_DRAFT", "false"):
+        raise ValueError("LEGAL_DRAFT must match in the web and API production profiles")
+
+
 def main():
     if sys.argv[1:] == ["legal-mode"]:
         try:
@@ -61,6 +71,7 @@ def main():
     sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
     try:
         check_production_flags(ROOT, sha, os.environ.get("RELEASE_RECORD", ""), os.environ)
+        check_legal_alignment(ROOT)
     except ValueError as error:
         raise SystemExit(str(error)) from None
 

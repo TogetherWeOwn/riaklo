@@ -3,7 +3,7 @@ import tempfile
 import tomllib
 import unittest
 
-from release_preflight import CONFIGS, FLAGS, ROOT, check_production_flags, legal_mode
+from release_preflight import CONFIGS, FLAGS, ROOT, check_legal_alignment, check_production_flags, legal_mode
 
 
 SHA = "a" * 40
@@ -86,6 +86,15 @@ class LegalModeTest(unittest.TestCase):
             with self.subTest(draft=draft), tempfile.TemporaryDirectory() as directory:
                 self.assertEqual(legal_mode(self.tree(directory, draft=draft)), "final")
                 self.assertEqual(legal_mode(self.tree(directory + "/open", draft=draft, signup="true")), "final")
+
+    def test_issuer_and_web_profiles_agree_on_draft_documents(self):
+        check_legal_alignment(ROOT)
+        with tempfile.TemporaryDirectory() as directory:
+            root = self.tree(directory, draft="true")
+            with self.assertRaisesRegex(ValueError, "must match"):
+                check_legal_alignment(root)
+            (root / "workers/api/wrangler.toml").write_text('[env.production.vars]\nLEGAL_DRAFT = "true"\n')
+            check_legal_alignment(root)
 
     def test_deploy_script_stops_when_the_gate_refuses(self):
         # A failing command inside [[ ]] does not stop `set -e`; only an assignment does.

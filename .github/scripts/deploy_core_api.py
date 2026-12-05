@@ -1,10 +1,12 @@
 """Deploy the built core API to the protected release target or its test site."""
 
 import argparse
+import base64
 import json
 import os
 from pathlib import Path
 import re
+import secrets
 import subprocess
 import tempfile
 import time
@@ -45,8 +47,13 @@ def config_for(target, sha):
         raise RuntimeError("The core API test site must not declare routes")
     if target == "production" and config["routes"] and production_host(config) is None:
         raise RuntimeError("Production may declare only one exact Custom Domain hostname route")
-    if config["vars"]["AUTH_ENABLED"] != "false":
-        raise RuntimeError("Account sign-in requires the live launch release")
+    auth = config["vars"]["AUTH_ENABLED"]
+    if auth not in ("false", "true"):
+        raise RuntimeError('AUTH_ENABLED must be "false" or "true"')
+    if auth == "true":
+        if target != "production":
+            raise RuntimeError("Only the production release enables account sign-in")
+        check_live_auth(config)
     if config["vars"].get("SIGNUP_OPEN", "false") != "false":
         raise RuntimeError("Public sign-up stays closed until the public launch gate")
     if config["vars"]["MAIL_OIDC_ENABLED"] != "false":
@@ -66,6 +73,91 @@ def production_host(config):
         return None
     host = routes[0]["pattern"]
     return host if HOSTNAME.fullmatch(host) and not host.endswith(".workers.dev") else None
+
+
+EMAIL = re.compile(r"[^@\s,;]+@[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?\.[a-z]{2,}", re.I)
+P256_ORDER = 0xFFFFFFFF00000000FFFFFFFFFFFFFFFFBCE6FAADA7179E84F3B9CAC2FC632551
+
+
+def check_live_auth(config):
+    """Refuse to enable sign-in unless the issuer, terms, mail sender and clients agree."""
+    host = production_host(config)
+    values = config["vars"]
+    if host is None or values.get("AUTH_ISSUER") != f"https://{host}":
+        raise RuntimeError("AUTH_ISSUER must be the https origin of the production Custom Domain")
+    terms = urllib.parse.urlsplit(values.get("AUTH_TERMS_URL", ""))
+    if (terms.scheme != "https" or terms.path != "/legal/terms" or terms.query or terms.fragment
+            or terms.username or terms.password or not terms.hostname or terms.hostname.endswith(".workers.dev")):
+        raise RuntimeError("AUTH_TERMS_URL must be the public https /legal/terms page")
+    sender = values.get("AUTH_EMAIL_FROM", "")
+    if not EMAIL.fullmatch(sender):
+        raise RuntimeError("AUTH_EMAIL_FROM must be an email address")
+    bindings = [item for item in config.get("send_email", []) if item.get("name") == "AUTH_EMAIL"]
+    if len(bindings) != 1 or bindings[0].get("allowed_sender_addresses") != [sender] \
+            or "allowed_destination_addresses" in bindings[0]:
+        raise RuntimeError("Production needs one AUTH_EMAIL binding pinned to the sender and open to members")
+    clients = json.loads(values.get("OIDC_CLIENTS", "[]"))
+    ids = [client.get("id") for client in clients]
+    if not clients or len(set(ids)) != len(ids) or not all(isinstance(item, str) and item for item in ids):
+        raise RuntimeError("OIDC_CLIENTS must register at least one client with a unique ID")
+    if values.get("SIGNUP_OPEN", "false") != "false" or values.get("AUTH_STAGING_RECIPIENT"):
+        raise RuntimeError("Sign-in opens to invited addresses only")
+
+
+def set_rum_token(config, *, dry_run):
+    """The issuer renders the same public Web Analytics beacon as the web Worker."""
+    token = os.environ.get("CF_WEB_ANALYTICS_TOKEN", "") or ("0" * 32 if dry_run else "")
+    if not re.fullmatch(r"[0-9a-fA-F]{32}", token):
+        raise RuntimeError("Set the production CF_WEB_ANALYTICS_TOKEN variable before enabling sign-in")
+    config["vars"]["CF_RUM_TOKEN"] = token
+
+
+def invite_allowlist():
+    """Return the validated invite list from the environment, or None when unset."""
+    raw = os.environ.get("AUTH_INVITE_ALLOWLIST", "").strip()
+    if not raw:
+        return None
+    entries = [entry for entry in re.split(r"[,\s]+", raw) if entry]
+    if not 1 <= len(entries) <= 50 or not all(EMAIL.fullmatch(entry) for entry in entries):
+        raise RuntimeError("AUTH_INVITE_ALLOWLIST must hold 1 to 50 valid email addresses")
+    return ",".join(entries)
+
+
+def signing_key():
+    """A random P-256 private scalar as unpadded base64url, the issuer's OIDC_SIGNING_KEY format."""
+    scalar = secrets.randbelow(P256_ORDER - 1) + 1
+    return base64.urlsafe_b64encode(scalar.to_bytes(32, "big")).rstrip(b"=").decode()
+
+
+def ensure_secrets(name):
+    """Create the signing key once, and refresh the invite allowlist from the environment."""
+    _, existing = cloudflare("GET", f"workers/scripts/{name}/secrets")
+    present = {item.get("name") for item in existing or []}
+    wanted = {}
+    if "OIDC_SIGNING_KEY" not in present:
+        wanted["OIDC_SIGNING_KEY"] = signing_key()
+    if (allowlist := invite_allowlist()) is not None:
+        wanted["AUTH_INVITE_ALLOWLIST"] = allowlist
+    elif "AUTH_INVITE_ALLOWLIST" not in present:
+        note("No invite allowlist is set: nobody can sign in until AUTH_INVITE_ALLOWLIST is provided.")
+    for key, value in wanted.items():
+        cloudflare("PUT", f"workers/scripts/{name}/secrets", {"name": key, "text": value, "type": "secret_text"})
+    note(f"Worker secrets in place for {name}: {', '.join(sorted(present | set(wanted)))}.")
+
+
+def smoke_auth(url):
+    """Prove the issuer loaded its settings: discovery, one signing key and the sign-in page."""
+    for path, check in (
+        ("/.well-known/openid-configuration", lambda body: body.get("issuer") == url),
+        ("/jwks.json", lambda body: len(body.get("keys", [])) == 1),
+    ):
+        with smoke_request(f"{url}{path}") as response:
+            if response.status != 200 or not check(json.load(response)):
+                raise RuntimeError(f"{url}{path} did not return the expected issuer document")
+    with smoke_request(f"{url}/signin") as response:
+        if response.status != 200:
+            raise RuntimeError(f"{url}/signin did not load")
+    note(f"Issuer smoke passed at {url}: discovery, one signing key and the sign-in page.")
 
 
 def note(message):
@@ -216,6 +308,8 @@ def main():
     if not (API / config["main"]).is_file():
         raise RuntimeError("The built API Worker is missing")
     (API / ".wrangler").mkdir(exist_ok=True)
+    if config["vars"]["AUTH_ENABLED"] == "true":
+        set_rum_token(config, dry_run=args.dry_run)
     if args.dry_run:
         deploy(config, config["d1_databases"][0]["database_id"], dry_run=True)
         return
@@ -230,8 +324,12 @@ def main():
     record_rollback_point(config["name"])
     deploy(config, database_id)
     if host := production_host(config):
+        if config["vars"]["AUTH_ENABLED"] == "true":
+            ensure_secrets(config["name"])
         # A new Custom Domain waits for its certificate, so allow five minutes.
         smoke(f"https://{host}", sha, attempts=60)
+        if config["vars"]["AUTH_ENABLED"] == "true":
+            smoke_auth(f"https://{host}")
 
 
 if __name__ == "__main__":

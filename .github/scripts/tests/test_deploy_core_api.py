@@ -42,6 +42,108 @@ class ConfigTest(unittest.TestCase):
         self.assertEqual(config["routes"], [])
 
 
+def live_config(**overrides):
+    config = {
+        "routes": [{"pattern": "account.example.test", "custom_domain": True}],
+        "vars": {
+            "AUTH_ISSUER": "https://account.example.test",
+            "AUTH_TERMS_URL": "https://example.test/legal/terms",
+            "AUTH_EMAIL_FROM": "signin@mail.example.test",
+            "OIDC_CLIENTS": '[{"id":"drive","name":"Drive","redirect_uris":["https://drive.example.test/auth/callback"]}]',
+            "SIGNUP_OPEN": "false",
+        },
+        "send_email": [{"name": "AUTH_EMAIL", "allowed_sender_addresses": ["signin@mail.example.test"]}],
+    }
+    for key, value in overrides.items():
+        if key in config["vars"]:
+            config["vars"][key] = value
+        else:
+            config[key] = value
+    return config
+
+
+class LiveAuthTest(unittest.TestCase):
+    def test_accepts_a_consistent_issuer_profile(self):
+        release.check_live_auth(live_config())
+
+    def test_rejects_each_inconsistent_profile(self):
+        for label, change in {
+            "issuer is not the custom domain": {"AUTH_ISSUER": "https://other.example.test"},
+            "issuer has a path": {"AUTH_ISSUER": "https://account.example.test/x"},
+            "terms on workers.dev": {"AUTH_TERMS_URL": "https://x.example.workers.dev/legal/terms"},
+            "terms on the wrong path": {"AUTH_TERMS_URL": "https://example.test/terms"},
+            "terms over http": {"AUTH_TERMS_URL": "http://example.test/legal/terms"},
+            "bad sender": {"AUTH_EMAIL_FROM": "not-an-address"},
+            "no clients": {"OIDC_CLIENTS": "[]"},
+            "duplicate clients": {"OIDC_CLIENTS": '[{"id":"a"},{"id":"a"}]'},
+            "public sign-up": {"SIGNUP_OPEN": "true"},
+            "no mail binding": {"send_email": []},
+            "binding for another sender": {"send_email": [{"name": "AUTH_EMAIL", "allowed_sender_addresses": ["x@example.test"]}]},
+            "binding pinned to destinations": {"send_email": [{"name": "AUTH_EMAIL", "allowed_sender_addresses": ["signin@mail.example.test"], "allowed_destination_addresses": ["a@example.test"]}]},
+        }.items():
+            with self.subTest(label):
+                with self.assertRaises(RuntimeError):
+                    release.check_live_auth(live_config(**change))
+
+    def test_staging_recipient_is_refused_in_production(self):
+        config = live_config()
+        config["vars"]["AUTH_STAGING_RECIPIENT"] = "a@example.test"
+        with self.assertRaises(RuntimeError):
+            release.check_live_auth(config)
+
+    def test_the_web_beacon_token_must_be_32_hex(self):
+        config = {"vars": {}}
+        with mock.patch.dict(os.environ, {"CF_WEB_ANALYTICS_TOKEN": "not-a-token"}):
+            with self.assertRaises(RuntimeError):
+                release.set_rum_token(config, dry_run=False)
+        with mock.patch.dict(os.environ, {"CF_WEB_ANALYTICS_TOKEN": "ab" * 16}):
+            release.set_rum_token(config, dry_run=False)
+        self.assertEqual(config["vars"]["CF_RUM_TOKEN"], "ab" * 16)
+        with mock.patch.dict(os.environ, {"CF_WEB_ANALYTICS_TOKEN": ""}):
+            release.set_rum_token(config, dry_run=True)
+            with self.assertRaises(RuntimeError):
+                release.set_rum_token(config, dry_run=False)
+
+
+class SecretsTest(unittest.TestCase):
+    def test_signing_key_is_a_valid_p256_scalar_in_issuer_format(self):
+        for _ in range(50):
+            key = release.signing_key()
+            self.assertRegex(key, r"^[A-Za-z0-9_-]{43}$")
+            scalar = int.from_bytes(release.base64.urlsafe_b64decode(key + "="), "big")
+            self.assertTrue(0 < scalar < release.P256_ORDER)
+
+    def test_allowlist_validation(self):
+        with mock.patch.dict(os.environ, {"AUTH_INVITE_ALLOWLIST": " a@example.test, b@example.test\nc@example.test "}):
+            self.assertEqual(release.invite_allowlist(), "a@example.test,b@example.test,c@example.test")
+        with mock.patch.dict(os.environ, {"AUTH_INVITE_ALLOWLIST": ""}):
+            self.assertIsNone(release.invite_allowlist())
+        for bad in ("nobody", "a@example.test, nope", ",".join(f"u{n}@example.test" for n in range(51))):
+            with self.subTest(bad=bad), mock.patch.dict(os.environ, {"AUTH_INVITE_ALLOWLIST": bad}):
+                with self.assertRaises(RuntimeError):
+                    release.invite_allowlist()
+
+    def run_secrets(self, present, allowlist):
+        calls = []
+
+        def fake(method, path, body=None, *, statuses=(200,)):
+            calls.append((method, path, body))
+            return 200, [{"name": name} for name in present] if method == "GET" else {}
+
+        env = {"AUTH_INVITE_ALLOWLIST": allowlist, "GITHUB_STEP_SUMMARY": os.devnull}
+        with mock.patch.object(release, "cloudflare", fake), mock.patch.dict(os.environ, env):
+            release.ensure_secrets("worker")
+        return [(path, body["name"]) for method, path, body in calls if method == "PUT"]
+
+    def test_creates_the_signing_key_once_and_keeps_it_afterwards(self):
+        first = self.run_secrets([], "a@example.test")
+        self.assertEqual({name for _, name in first}, {"OIDC_SIGNING_KEY", "AUTH_INVITE_ALLOWLIST"})
+        later = self.run_secrets(["OIDC_SIGNING_KEY", "AUTH_INVITE_ALLOWLIST"], "a@example.test")
+        self.assertEqual({name for _, name in later}, {"AUTH_INVITE_ALLOWLIST"})
+        untouched = self.run_secrets(["OIDC_SIGNING_KEY", "AUTH_INVITE_ALLOWLIST"], "")
+        self.assertEqual(untouched, [])
+
+
 class ProductionDatabaseTest(unittest.TestCase):
     def run_with(self, replies, env_overrides=None):
         calls = []

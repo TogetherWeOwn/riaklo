@@ -200,6 +200,12 @@ impl Auth<'_> {
     }
 
     fn terms_version(&self, url: &Url) -> String {
+        // The web build serves the draft documents (synthetic configuration) in
+        // closed beta, so the issuer must hash the same source while LEGAL_DRAFT is on.
+        let draft = self
+            .env
+            .var("LEGAL_DRAFT")
+            .is_ok_and(|value| value.to_string() == "true");
         let config = match url.host_str() {
             Some("localhost" | "127.0.0.1" | "[::1]") => {
                 include_str!("../../../../src/lib/server/legal/preview.json")
@@ -207,6 +213,7 @@ impl Auth<'_> {
             Some(host) if host.ends_with(".workers.dev") => {
                 include_str!("../../../../src/lib/server/legal/preview.json")
             }
+            _ if draft => include_str!("../../../../src/lib/server/legal/preview.json"),
             _ => include_str!("../../../../src/lib/server/legal/config.json"),
         };
         let terms = include_str!("../../../../src/lib/server/legal/terms.md");

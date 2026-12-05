@@ -37,6 +37,8 @@ routes = [{ pattern = "account.riaklo.com", custom_domain = true }]
 # Closed beta: only addresses in the AUTH_INVITE_ALLOWLIST Worker secret can
 # sign in. Opening sign-up belongs to the public launch gate.
 SIGNUP_OPEN = "false"
+# Matches the web profile: the Terms version hashes the draft documents.
+LEGAL_DRAFT = "true"
 AUTH_ENABLED = "false"
 MAIL_OIDC_ENABLED = "false"
 ACCOUNT_CLOSURE_REQUESTS_ENABLED = "false"
