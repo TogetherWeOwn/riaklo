@@ -44,7 +44,7 @@ jobs:
   changes:
     name: Changed areas
     if: github.event_name == 'pull_request'
-    runs-on: ubuntu-latest
+    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && vars.CI_HEAVY_RUNNER == 'boat' && 'boat' || 'ubuntu-latest' }}
     outputs:
       rust: ${{ steps.areas.outputs.rust }}
       web: ${{ steps.areas.outputs.web }}
@@ -70,7 +70,7 @@ jobs:
     if: >-
       !cancelled() && (github.event_name == 'push' || github.event_name == 'merge_group' ||
       (needs.changes.result == 'success' && needs.changes.outputs.rust == 'true'))
-    runs-on: ubuntu-latest
+    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && vars.CI_HEAVY_RUNNER == 'boat' && 'boat' || 'ubuntu-latest' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -101,7 +101,7 @@ jobs:
     if: >-
       !cancelled() && (github.event_name == 'push' || github.event_name == 'merge_group' ||
       (needs.changes.result == 'success' && needs.changes.outputs.web == 'true'))
-    runs-on: ubuntu-latest
+    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && vars.CI_HEAVY_RUNNER == 'boat' && 'boat' || 'ubuntu-latest' }}
     env:
       WRANGLER_SEND_METRICS: 'false'
     steps:
@@ -376,7 +376,7 @@ jobs:
     if: >-
       !cancelled() && (github.event_name == 'push' || github.event_name == 'merge_group' ||
       (needs.changes.result == 'success' && needs.changes.outputs.workers == 'true'))
-    runs-on: ubuntu-latest
+    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && vars.CI_HEAVY_RUNNER == 'boat' && 'boat' || 'ubuntu-latest' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -458,7 +458,7 @@ jobs:
     name: Rust checks
     needs: [changes, rust, web, auth]
     if: always() && (github.event_name == 'pull_request' || github.event_name == 'merge_group')
-    runs-on: ubuntu-latest
+    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && vars.CI_HEAVY_RUNNER == 'boat' && 'boat' || 'ubuntu-latest' }}
     steps:
       - name: Verify the selected checks
         env:
