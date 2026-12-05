@@ -82,9 +82,11 @@ jobs:
           if ! command -v worker-build >/dev/null || [[ "$(worker-build --version)" != 0.9.0 ]]; then
             cargo +stable install worker-build --version 0.9.0 --locked
           fi
-      - name: Install Wrangler
-        working-directory: after/workers/api
-        run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Install Worker dependencies and Wrangler
+        run: |
+          for side in before after; do
+            npm ci --prefix "$side/workers/api" --ignore-scripts --no-audit --no-fund
+          done
       - name: Build both API Workers
         run: |
           for side in before after; do
