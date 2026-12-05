@@ -21,7 +21,7 @@ const report = {
 async function fixture(t, enabled) {
   const { privateKey, publicKey } = await generateKeyPair('RS256');
   const key = { ...await exportJWK(publicKey), kid: 'local', alg: 'RS256' };
-  const modulesRoot = resolve('.svelte-kit/support-fixture');
+  const modulesRoot = resolve('.svelte-kit/test-site/test-worker');
   const errorPage = (await readdir(modulesRoot)).find((name) => name.endsWith('-error.html'));
   const worker = new Miniflare(convertV4MiniflareOptions({
     unsafeTriggerHandlers: true,

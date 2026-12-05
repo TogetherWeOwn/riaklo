@@ -42,5 +42,6 @@ The Riaklo shared core: Kofra S3 client, accounts and auth, billing (bundles, à
 
 ## Engineering discipline
 - Follow `/home/ubuntu/t3-handoff/T3-WORKING-MODEL.md` for task execution, reviews and the release gate.
-- Before pushing, run `bash .github/scripts/potato.sh --rust PACKAGE` for the affected Rust packages, `--worker` for Rust Worker changes, or `--web` for web changes. The web lane uses the locked dependencies from `npm ci` and checks Svelte, shell lint, Wrangler binding types and the local bundle. Use Node 24, ShellCheck and stable Rust with `rustfmt`, `clippy` and `wasm32-unknown-unknown`.
+- Before pushing, run `bash .github/scripts/potato.sh --rust PACKAGE` for the affected Rust packages and `--worker` for Rust Worker changes. Use stable Rust with `rustfmt`, `clippy` and `wasm32-unknown-unknown`.
+- For web or web CI changes, install the locked dependencies with `npm ci` on Node 24 and run `bash .github/scripts/potato.sh --web`. It checks Svelte, shell lint and Wrangler binding types, then builds and dry-runs the same test-site Worker and static asset bundle that CI uses. Run `bash scripts/pre-push.sh` for the standalone build and bundle check. Both commands work without Cloudflare credentials.
 - `t3-prereview-check` calls the script's `--prereview` lane for the committed diff against `origin/main`. Workspace-wide tests, browser sign-in and Worker integration run in GitHub Actions. The required `Rust checks` summary reports the result for each selected job.

@@ -107,10 +107,10 @@ jobs:
         run: PYTHONPATH=.github/scripts python3 -B -m unittest discover -s .github/scripts/tests -p 'test_test_site_sweep.py'
       - run: npm run check
       - run: npm run build
+      - name: Bundle the PR test-site Worker
+        run: bash scripts/bundle-test-site.sh
       - name: Prove synthetic support intake, access, retention and telemetry settings
-        run: |
-          npm run worker:deploy -- --dry-run --env test --outdir .svelte-kit/support-fixture
-          node --test scripts/support.test.mjs
+        run: node --test scripts/support.test.mjs
       - name: Smoke-test the Worker locally
         env:
           APP_NAME: Shell test
@@ -157,11 +157,6 @@ jobs:
           path: web-worker.tar.gz
           if-no-files-found: error
           retention-days: 14
-      - name: Bundle the PR test-site Worker
-        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
-        run: |
-          npm run worker:deploy -- --dry-run --env test --outdir .svelte-kit/test-site/test-worker
-          cp -a .svelte-kit/cloudflare/client .svelte-kit/test-site/cloudflare
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
         with:
