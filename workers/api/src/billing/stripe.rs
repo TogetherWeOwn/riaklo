@@ -149,6 +149,17 @@ mod portal_tests {
     use super::*;
 
     #[test]
+    fn closing_ends_every_subscription_that_could_still_charge() {
+        assert_eq!(renewal_action("canceled"), RenewalAction::Skip);
+        assert_eq!(renewal_action("incomplete_expired"), RenewalAction::Skip);
+        assert_eq!(renewal_action("active"), RenewalAction::EndAtPeriodEnd);
+        assert_eq!(renewal_action("trialing"), RenewalAction::EndAtPeriodEnd);
+        for status in ["past_due", "unpaid", "incomplete", "paused", "other"] {
+            assert_eq!(renewal_action(status), RenewalAction::CancelNow, "{status}");
+        }
+    }
+
+    #[test]
     fn portal_redirect_requires_the_expected_test_customer_and_stripe_origin() {
         let session = |url: &str, customer: &str, livemode| PortalSession {
             url: url.into(),
@@ -281,6 +292,30 @@ impl Stripe {
         portal.redirect(&customer).ok_or_else(unavailable)
     }
 
+    /// Stops a subscription from charging again. A paid subscription keeps its
+    /// access until the period ends. One that is behind on payment or not yet
+    /// active is cancelled now, because Stripe could still collect on retry.
+    /// Finished subscriptions are left alone, and repeating the call is harmless.
+    pub async fn end_renewal(&self, id: &str) -> Result<()> {
+        let subscription = self.subscription(id).await?;
+        let path = format!("/subscriptions/{id}");
+        match renewal_action(&subscription.status) {
+            RenewalAction::Skip => Ok(()),
+            RenewalAction::EndAtPeriodEnd => {
+                let form = Serializer::new(String::new())
+                    .append_pair("cancel_at_period_end", "true")
+                    .finish();
+                let key = crate::auth::random_token()?;
+                let _: serde_json::Value = self.request(&path, Some((&form, &key))).await?;
+                Ok(())
+            }
+            RenewalAction::CancelNow => {
+                let _: serde_json::Value = self.request_method(Method::Delete, &path, None).await?;
+                Ok(())
+            }
+        }
+    }
+
     pub async fn checkout_price(&self, id: &str) -> Result<String> {
         if !stripe_id(id, "cs_test_") {
             return Err(unavailable());
@@ -301,6 +336,15 @@ impl Stripe {
         path: &str,
         form: Option<(&str, &str)>,
     ) -> Result<T> {
+        self.request_method(Method::Get, path, form).await
+    }
+
+    async fn request_method<T: serde::de::DeserializeOwned>(
+        &self,
+        method: Method,
+        path: &str,
+        form: Option<(&str, &str)>,
+    ) -> Result<T> {
         let mut init = RequestInit::new();
         // The Worker compatibility date supports manual redirects. The status
         // check below rejects redirect responses without forwarding credentials.
@@ -308,6 +352,7 @@ impl Stripe {
         let headers = Headers::new();
         headers.set("Authorization", &format!("Bearer {}", self.0))?;
         headers.set("Stripe-Version", VERSION)?;
+        init.with_method(method);
         if let Some((form, idempotency_key)) = form {
             headers.set("Content-Type", "application/x-www-form-urlencoded")?;
             headers.set("Idempotency-Key", idempotency_key)?;
@@ -321,6 +366,23 @@ impl Stripe {
             return Err(unavailable());
         }
         response.json().await
+    }
+}
+
+#[derive(Debug, PartialEq)]
+enum RenewalAction {
+    Skip,
+    EndAtPeriodEnd,
+    CancelNow,
+}
+
+fn renewal_action(status: &str) -> RenewalAction {
+    match status {
+        "canceled" | "incomplete_expired" => RenewalAction::Skip,
+        "active" | "trialing" => RenewalAction::EndAtPeriodEnd,
+        // Past due, unpaid, incomplete and paused subscriptions can still be
+        // collected on retry, so they end now.
+        _ => RenewalAction::CancelNow,
     }
 }
 

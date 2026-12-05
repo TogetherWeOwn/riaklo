@@ -19,6 +19,14 @@ class ProductionFlagsTest(unittest.TestCase):
             self.assertEqual(bindings.get("REVISION_COMPACTION_ENABLED", "false"), "false")
         check_production_flags(ROOT, SHA, "", {})
 
+    def test_public_sign_up_and_indexing_stay_closed_in_production(self):
+        with (ROOT / "workers/api/wrangler.toml").open("rb") as file:
+            api = tomllib.load(file)["env"]["production"]["vars"]
+        with (ROOT / "wrangler.toml").open("rb") as file:
+            web = tomllib.load(file)["env"]["production"]["vars"]
+        self.assertEqual(api["SIGNUP_OPEN"], "false")
+        self.assertEqual(web["NOINDEX"], "true")
+
     def test_each_flag_needs_its_own_current_release_approval(self):
         for path in CONFIGS:
             for flag in FLAGS:

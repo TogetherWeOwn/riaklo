@@ -156,6 +156,8 @@ export default {
       result.headers.set('referrer-policy', 'same-origin');
       result.headers.set('x-robots-tag', 'noindex, nofollow');
     }
+    // Production stays out of search results until the public launch gate opens.
+    if (env.NOINDEX === 'true') result.headers.set('x-robots-tag', 'noindex, nofollow');
     if (failed) {
       result.headers.set('cache-control', 'no-store');
       // The loopback invocation has no inbound request URL in its metadata.

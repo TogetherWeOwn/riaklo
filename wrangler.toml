@@ -39,6 +39,7 @@ preview_urls = false
 routes = []
 
 [env.production.vars]
+NOINDEX = "true"
 PRICING_PAGE_ENABLED = "true"
 PAID_BILLING_ENABLED = "false"
 SUPPORT_INTAKE_ENABLED = "false"

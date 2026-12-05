@@ -168,12 +168,19 @@ export async function assertSessions(request, issuer, fixture, page) {
   assert.equal(openAccount.delete_after, null);
   const confirmPage = await get(memberClosurePage, current);
   status(confirmPage, 200);
-  const closeCsrf = (await confirmPage.text()).match(/name="csrf_token" value="([^"]+)"/)[1];
+  const confirmHtml = await confirmPage.text();
+  assert.match(confirmHtml, /For 30 days you can still sign in to open, download and export your files/);
+  const closeCsrf = confirmHtml.match(/name="csrf_token" value="([^"]+)"/)[1];
   const refused = await memberClose({ confirm: "close", csrf_token });
   status(refused, 403);
   assert.ok((await refused.text()).includes(refused.headers()["x-request-id"]));
   status(await memberClose({ confirm: "close", csrf_token: closeCsrf }), 303);
   status(await memberClose({ confirm: "close", csrf_token: closeCsrf }), 303);
+  const closingPage = await get(memberClosurePage, current);
+  status(closingPage, 200);
+  const closingHtml = await closingPage.text();
+  const shownDeadline = Date.parse(closingHtml.match(/<time datetime="([\d-]+)">/)[1]);
+  assert.ok(Math.abs(shownDeadline - (Date.now() + 30 * 86_400_000)) <= 86_400_000);
   const [delivery] = await deliveries();
   assert.equal(delivery.phase, "window");
   assert.equal(delivery.account_id, openAccount.account_id);
@@ -191,6 +198,7 @@ export async function assertSessions(request, issuer, fixture, page) {
     await error(await refresh(tok.refresh_token), 400, "invalid_grant");
     await error(await userinfo(tok.access_token), 401, "invalid_token");
   }
+  await error(await appSession(), 401, "invalid_token");
   assert.equal((await list(stranger)).sessions.length, 1);
 
   if (fixture.expireClosure) {

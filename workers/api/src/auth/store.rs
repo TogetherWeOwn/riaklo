@@ -10,7 +10,7 @@ pub(super) const SESSION_TTL: u64 = 7 * 24 * 60 * 60;
 const MAGIC_TTL: u64 = 10 * 60;
 const CHALLENGE_TTL: u64 = 5 * 60;
 const EMAIL_WINDOW: u64 = 10 * 60;
-const SEEN_INTERVAL: u64 = 60;
+const SEEN_INTERVAL: u64 = 5 * 60;
 
 #[derive(Deserialize)]
 pub(super) struct Session {
@@ -327,6 +327,15 @@ impl Store {
         .run()
         .await?;
         Ok(Some(token))
+    }
+
+    pub async fn magic_email(&self, flow: &str, token: &str) -> Result<Option<String>> {
+        self.scalar::<String>(
+            "SELECT email FROM magic_links WHERE token_hash = ? AND flow_hash = ? AND expires_at > ?",
+            &[digest(token).into(), flow.into(), epoch(now())],
+            "email",
+        )
+        .await
     }
 
     pub async fn redeem_magic(
@@ -764,6 +773,45 @@ impl Store {
             .into_iter()
             .next()
             .map(|row| row.sub))
+    }
+
+    /// Resolve an app's bearer token and any account closure deadline in one D1 round trip.
+    /// The deadline may still lie in the future; the caller decides whether it has passed.
+    pub async fn account_session(&self, token: &str) -> Result<Option<(String, Option<u64>)>> {
+        let time = now();
+        let hash = digest(token);
+        let results = self.0.batch(vec![
+            self.statement(
+                "INSERT INTO session_details (session_hash, id, last_seen_at)
+                 SELECT s.token_hash, lower(hex(randomblob(16))), ?
+                 FROM access_tokens t JOIN auth_sessions s ON t.session_hash = s.token_hash
+                 WHERE t.token_hash = ? AND t.expires_at > ? AND s.expires_at > ?
+                   AND NOT EXISTS (SELECT 1 FROM mail_access_tokens m WHERE m.token_hash = t.token_hash)
+                 ON CONFLICT(session_hash) DO UPDATE SET last_seen_at = excluded.last_seen_at
+                 WHERE session_details.last_seen_at <= ?",
+                &[epoch(time), hash.as_str().into(), epoch(time), epoch(time), epoch(time.saturating_sub(SEEN_INTERVAL))],
+            )?,
+            self.statement(
+                "SELECT s.sub, (
+                     SELECT delete_after FROM account_closure_windows WHERE sub = s.sub
+                     UNION ALL SELECT closed_at FROM account_closures WHERE sub = s.sub LIMIT 1
+                   ) AS delete_after
+                 FROM access_tokens t JOIN auth_sessions s ON t.session_hash = s.token_hash
+                 WHERE t.token_hash = ?1 AND t.expires_at > ?2 AND s.expires_at > ?2
+                   AND NOT EXISTS (SELECT 1 FROM mail_access_tokens m WHERE m.token_hash = t.token_hash)",
+                &[hash.into(), epoch(time)],
+            )?,
+        ]).await?;
+        #[derive(Deserialize)]
+        struct Account {
+            sub: String,
+            delete_after: Option<u64>,
+        }
+        Ok(results[1]
+            .results::<Account>()?
+            .into_iter()
+            .next()
+            .map(|row| (row.sub, row.delete_after)))
     }
 
     pub async fn prune(&self) -> Result<()> {
