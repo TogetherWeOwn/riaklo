@@ -102,6 +102,8 @@ test('every shell route and error renderer serves RUM and stays within its bundl
       CF_WEB_ANALYTICS_TOKEN: token
     }
   };
+  const canary = 'private-name@example.test';
+  const requestErrors = [];
   const runtime = new Miniflare(convertV4MiniflareOptions({ workers: [
     { ...app, name: 'shell' },
     { ...app, name: 'unavailable-pricing', bindings: { ...app.bindings, BILLING_CATALOG: '{' } },
@@ -109,10 +111,17 @@ test('every shell route and error renderer serves RUM and stays within its bundl
       name: 'account-fixture',
       compatibilityDate: app.compatibilityDate,
       modules: true,
-      script: 'export default { fetch(request, env) { return env.SHELL.fetch(request); } };',
-      serviceBindings: { SHELL: { name: 'shell', entrypoint: 'SessionPage' } }
+      script: `export default { async fetch(request, env) {
+        if (new URL(request.url).pathname !== '/test-log') return env.SHELL.fetch(request);
+        await env.LOG.write('private-name@example.test', 404);
+        return new Response(null, { status: 204 });
+      } };`,
+      serviceBindings: {
+        SHELL: { name: 'shell', entrypoint: 'SessionPage' },
+        LOG: { name: 'shell', entrypoint: 'RequestLog' }
+      }
     }
-  ] }));
+  ], handleStructuredLogs({ message }) { requestErrors.push(message); } }));
   t.after(() => runtime.dispose());
   const web = await runtime.getWorker('shell');
   const accept = { accept: 'text/html' };
@@ -142,6 +151,25 @@ test('every shell route and error renderer serves RUM and stays within its bundl
   }
 
   measured['@not-found'] = await measure(await htmlPage(await get('/missing-observability-page'), 404, 'Page not found'));
+  const rejected = await get(`/missing/${encodeURIComponent(canary)}?token=${encodeURIComponent(canary)}`, {
+    ...accept, 'x-request-id': canary
+  });
+  const generated = requestId(rejected);
+  assert.ok(!(await htmlPage(rejected, 404, 'Page not found')).includes(canary));
+  assert.equal((await account.fetch(origin + '/test-log')).status, 204);
+  await new Promise((resolve, reject) => {
+    const timer = setInterval(() => {
+      if (!requestErrors.some((line) => line.includes('Web request returned an error') && line.includes(generated))) return;
+      clearInterval(timer);
+      clearTimeout(timeout);
+      resolve();
+    }, 10);
+    const timeout = setTimeout(() => {
+      clearInterval(timer);
+      reject(new Error('Missing structured log for the visible request ID'));
+    }, 5000);
+  });
+  assert.ok(requestErrors.every((line) => !line.includes(canary) && !line.includes(encodeURIComponent(canary))));
   measured['@fallback'] = await measure(await htmlPage(await get('/missing-observability-page', {
     ...accept, 'x-sveltekit-error': 'true'
   }), 404, 'Request failed'));
