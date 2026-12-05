@@ -1,5 +1,20 @@
 export const supportReportPath = '/support/report';
 
+/** @param {string} pathname */
+function isSupportPath(pathname) {
+  for (;;) {
+    if (/^\/support(?:\/|$)/i.test(pathname)) return true;
+
+    // Decode for matching only. Malformed escapes elsewhere in the path
+    // must not prevent recognizing an encoded support segment.
+    const decoded = pathname.replace(/%(?:25)*([0-9a-f]{2})/gi, (_, hex) =>
+      String.fromCharCode(Number.parseInt(hex, 16))
+    );
+    if (decoded === pathname) return false;
+    pathname = decoded;
+  }
+}
+
 /**
  * Legacy support links sometimes contain a diagnostic ID. Redact the query
  * at the Worker ingress (Wrangler), then redirect before emitting HTML/RUM.
@@ -8,14 +23,19 @@ export const supportReportPath = '/support/report';
  */
 export function cleanSupportUrl(request, requestId) {
   const url = new URL(request.url);
-  if (!url.pathname.startsWith('/support/') || !url.search) return null;
+  const original = url.href;
+  url.search = '';
+  url.hash = '';
+  if (url.href === original || !isSupportPath(url.pathname)) return null;
   const headers = {
     'cache-control': 'no-store',
     'referrer-policy': 'no-referrer',
     'x-request-id': requestId
   };
   if (request.method === 'GET' || request.method === 'HEAD') {
-    return new Response(null, { status: 303, headers: { ...headers, location: url.pathname } });
+    // An explicit empty fragment prevents the browser from inheriting the
+    // original fragment, which is not sent to the Worker.
+    return new Response(null, { status: 303, headers: { ...headers, location: `${url.pathname}#` } });
   }
   return new Response(`Use the support page URL.\nRequest ID ${requestId}`, { status: 400, headers });
 }

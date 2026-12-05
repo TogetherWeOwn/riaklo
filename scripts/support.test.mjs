@@ -5,6 +5,7 @@ import { test } from 'node:test';
 import { exportJWK, generateKeyPair, SignJWT } from 'jose';
 import { convertV4MiniflareOptions, Miniflare, Response } from 'miniflare';
 import wrangler from 'wrangler';
+import { cleanSupportUrl } from '../src/lib/support-navigation.js';
 
 const origin = 'https://support.example.test';
 const issuer = 'https://support-test.cloudflareaccess.com';
@@ -17,6 +18,41 @@ const report = {
   incidentTime: '2026-12-05T03:25',
   description: 'Synthetic editor reported an error.'
 };
+
+test('support URLs discard the entire query and fragment before rendering', async () => {
+  const crafted = `?%72equestId=${report.requestId}&requestId=duplicate&title=%ZZ&next=%2F%2Fexample.test`;
+  const fragment = `#requestId=${report.requestId}`;
+  for (const [pathname, suffix, method] of [
+    ['/support', crafted, 'GET'],
+    ['/support/', '?unexpected', 'HEAD'],
+    [reportPath, crafted + fragment, 'GET'],
+    ['/SuPpOrT/Report', crafted, 'GET'],
+    ['/%73upport', crafted, 'GET'],
+    ['/support%2F', crafted, 'GET'],
+    ['/%2573upport%252fReport', crafted, 'GET'],
+    ['/%25%37%33upport%2f%ZZ', crafted, 'GET'],
+    ['/support', fragment, 'GET'],
+    ['/support', '?', 'GET']
+  ]) {
+    const response = cleanSupportUrl(new Request(origin + pathname + suffix, { method }), 'fresh-id');
+    assert.equal(response?.status, 303, pathname);
+    assert.equal(response.headers.get('location'), pathname + '#');
+    assert.equal(response.headers.get('referrer-policy'), 'no-referrer');
+    assert.equal(response.headers.get('cache-control'), 'no-store');
+    assert.equal(response.headers.get('x-request-id'), 'fresh-id');
+    assert.equal(await response.text(), '');
+  }
+
+  for (const path of ['/support', reportPath, '/supporter' + crafted, '/%73upporting' + crafted, '/other' + crafted]) {
+    assert.equal(cleanSupportUrl(new Request(origin + path), 'fresh-id'), null, path);
+  }
+
+  const post = new Request(origin + '/support%2Freport' + crafted, { method: 'POST' });
+  const rejected = cleanSupportUrl(post, 'fresh-id');
+  assert.equal(rejected?.status, 400);
+  assert.equal(rejected.headers.get('location'), null);
+  assert.equal(await rejected.text(), 'Use the support page URL.\nRequest ID fresh-id');
+});
 
 async function fixture(t, enabled) {
   const { privateKey, publicKey } = await generateKeyPair('RS256');
@@ -94,7 +130,7 @@ test('flag-off report page has RUM on its canonical URL and rejects submissions'
   const { db, fetch, postReport } = await fixture(t, false);
   const legacy = await fetch(`${reportPath}?requestId=${report.requestId}&title=Synthetic%20title`);
   assert.equal(legacy.status, 303);
-  assert.equal(legacy.headers.get('location'), reportPath);
+  assert.equal(legacy.headers.get('location'), reportPath + '#');
   assert.equal(legacy.headers.get('referrer-policy'), 'no-referrer');
   assert.equal(await legacy.text(), '');
   const page = await fetch(reportPath);
