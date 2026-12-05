@@ -169,6 +169,7 @@ pub(crate) async fn account_page(
     request_id: &str,
     sub: &str,
     csrf_token: &str,
+    close_account: bool,
     change: Option<StorageChange>,
 ) -> Result<AccountPage> {
     let billing = Billing::new(env, issuer, request_id)?;
@@ -201,6 +202,7 @@ pub(crate) async fn account_page(
         "plans": plans,
         "csrf_token": csrf_token,
         "storage_quote": storage_quote,
+        "close_account": close_account,
     })))
 }
 
@@ -227,6 +229,26 @@ pub(crate) async fn manage_plan(
         .portal(subscription, &configuration, &return_url)
         .await
         .map(Some)
+}
+
+/// Stops every active subscription from renewing before an account closes,
+/// so a closed account is never billed again. Does nothing while paid billing
+/// is off. A failure leaves the account open for the member to retry.
+pub(crate) async fn end_renewals(env: &Env, request_id: &str, sub: &str) -> Result<()> {
+    if !super::paid_billing_enabled(env) {
+        return Ok(());
+    }
+    let issuer = auth::account_issuer(env)?.ok_or_else(super::unavailable)?;
+    let billing = Billing::new(env, &issuer, request_id)?;
+    let rows = billing.db.entitlements(&billing.issuer, sub).await?;
+    for (_, subscription) in manageable_plans(&rows) {
+        billing.stripe.end_renewal(subscription).await?;
+    }
+    Ok(())
+}
+
+pub(crate) fn renewals_apply(env: &Env) -> bool {
+    super::paid_billing_enabled(env)
 }
 
 #[cfg(test)]

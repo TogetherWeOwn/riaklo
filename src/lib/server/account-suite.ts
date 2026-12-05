@@ -6,6 +6,7 @@ export interface AccountSuitePage {
   suite: SuiteV1;
   plans: { checkout: string; plan: SuitePlan }[];
   csrf_token: string;
+  close_account: boolean;
   storage_quote: {
     quote_id: string;
     period_end: number;

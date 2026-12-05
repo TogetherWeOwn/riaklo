@@ -93,6 +93,7 @@ impl Auth<'_> {
             self.request_id,
             &session.sub,
             &csrf_token,
+            self.closure_requests_enabled(),
             change,
         )
         .await?

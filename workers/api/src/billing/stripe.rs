@@ -281,6 +281,25 @@ impl Stripe {
         portal.redirect(&customer).ok_or_else(unavailable)
     }
 
+    /// Stops a subscription from renewing while keeping it active until the
+    /// end of the paid period. Repeating the call is harmless.
+    pub async fn end_renewal(&self, subscription: &str) -> Result<()> {
+        if !stripe_id(subscription, "sub_") {
+            return Err(unavailable());
+        }
+        let form = Serializer::new(String::new())
+            .append_pair("cancel_at_period_end", "true")
+            .finish();
+        let key = crate::auth::random_token()?;
+        let _: serde_json::Value = self
+            .request(
+                &format!("/subscriptions/{subscription}"),
+                Some((&form, &key)),
+            )
+            .await?;
+        Ok(())
+    }
+
     pub async fn checkout_price(&self, id: &str) -> Result<String> {
         if !stripe_id(id, "cs_test_") {
             return Err(unavailable());

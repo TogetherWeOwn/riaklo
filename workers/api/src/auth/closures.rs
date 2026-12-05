@@ -179,7 +179,8 @@ impl Auth<'_> {
             return self.redirect("/signin");
         };
         let csrf = digest(&format!("account-closure:{hash}"));
-        let closing = self.closure_deadline(&session.sub).await?.is_some();
+        let deadline = self.closure_deadline(&session.sub).await?;
+        let closing = deadline.is_some();
         if !closing && now().saturating_sub(session.auth_time) >= RECENT_SIGNIN {
             if submit {
                 return self.page_error("Sign in again before closing your account.", 403);
@@ -200,19 +201,48 @@ impl Auth<'_> {
             {
                 return self.page_error("Reload the account closure page and confirm again.", 403);
             }
+            if !closing
+                && crate::billing::suite::end_renewals(self.env, self.request_id, &session.sub)
+                    .await
+                    .is_err()
+            {
+                return self.page_error(
+                    "We couldn't stop your plan from renewing, so your account is still open. Try again shortly.",
+                    503,
+                );
+            }
             self.request_closure(&keys, &session.sub, &hash).await?;
             return self.redirect("/account/close");
         }
-        if closing {
+        if let Some(deadline) = deadline {
+            let plan_link = if crate::billing::suite::issuer(self.env)?.is_some() {
+                r#"<p><a href="/account/plan">Your plan and exports</a></p>"#
+            } else {
+                ""
+            };
             return self.page(
                 "Account closing",
-                r#"<h1>Account closing</h1>
-                <p>Open the app where your files are stored to see the deadline and export them.</p>
-                <a href="/">Back to account</a>"#,
+                &format!(r#"<h1>Account closing</h1>
+                <p>Your account is closed to new work. You can still sign in to open, download and export your files until <time datetime="{iso}">{date} UTC</time>. After that your files are deleted.</p>
+                <p>Open the app where your files are stored to export them.</p>
+                {plan_link}<a href="/">Back to account</a>"#,
+                    iso = utc_date_iso(deadline),
+                    date = utc_date_long(deadline),
+                ),
             );
         }
+        let renewal = if crate::billing::suite::renewals_apply(self.env) {
+            "<li>Any paid plan stops renewing at the end of its current billing period, so you are not charged again.</li>"
+        } else {
+            ""
+        };
         self.page("Close your account", &format!(r#"<h1>Close your account</h1>
-            <p>Closing is permanent. You have 30 days to export your files. At the end of that period, account sign-in stops and your files are scheduled for deletion.</p>
+            <p>Closing is permanent. This is what happens:</p>
+            <ul>
+              <li>For 30 days you can still sign in to open, download and export your files. Editing and uploads stop.</li>
+              <li>After 30 days sign-in stops and your files are deleted.</li>
+              {renewal}
+            </ul>
             <form method="post" action="/account/close">
               <input type="hidden" name="csrf_token" value="{csrf}">
               <label><input type="checkbox" name="confirm" value="close" required> I want to close my account.</label>
@@ -379,4 +409,62 @@ fn consumer<'a>(req: &Request, keys: &'a ClosureKeys) -> Result<Option<&'a str>>
         }
     }
     Ok(matched)
+}
+
+fn civil_date(epoch: u64) -> (u64, u64, u64) {
+    // Days since 1970-01-01 to a proleptic Gregorian date (Hinnant).
+    let z = epoch / 86_400 + 719_468;
+    let era = z / 146_097;
+    let day_of_era = z - era * 146_097;
+    let year_of_era =
+        (day_of_era - day_of_era / 1_460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    let shifted_month = (5 * day_of_year + 2) / 153;
+    let day = day_of_year - (153 * shifted_month + 2) / 5 + 1;
+    let month = if shifted_month < 10 {
+        shifted_month + 3
+    } else {
+        shifted_month - 9
+    };
+    let year = year_of_era + era * 400 + u64::from(month <= 2);
+    (year, month, day)
+}
+
+fn utc_date_iso(epoch: u64) -> String {
+    let (year, month, day) = civil_date(epoch);
+    format!("{year:04}-{month:02}-{day:02}")
+}
+
+fn utc_date_long(epoch: u64) -> String {
+    const MONTHS: [&str; 12] = [
+        "January",
+        "February",
+        "March",
+        "April",
+        "May",
+        "June",
+        "July",
+        "August",
+        "September",
+        "October",
+        "November",
+        "December",
+    ];
+    let (year, month, day) = civil_date(epoch);
+    format!("{} {day}, {year}", MONTHS[month as usize - 1])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn deadline_dates_are_utc_calendar_dates() {
+        assert_eq!(utc_date_iso(0), "1970-01-01");
+        assert_eq!(utc_date_iso(951_782_399), "2000-02-28");
+        assert_eq!(utc_date_iso(951_782_400), "2000-02-29");
+        assert_eq!(utc_date_iso(1_798_761_599), "2026-12-31");
+        assert_eq!(utc_date_long(1_798_761_600), "January 1, 2027");
+        assert_eq!(utc_date_long(1_803_000_000), "February 19, 2027");
+    }
 }
