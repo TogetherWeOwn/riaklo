@@ -3,6 +3,7 @@ mod billing;
 mod cost_report;
 #[cfg(target_arch = "wasm32")]
 mod multipart_retention;
+mod weekly;
 
 use suite_core::edge_security::{LOCKED_CSP, RESPONSE_HEADERS};
 use worker::{
@@ -94,7 +95,9 @@ fn error_route(path: &str) -> &str {
         | "/billing/v1/entitlements"
         | "/account/apps"
         | "/account/plan"
-        | "/account/plan/manage" => path,
+        | "/account/plan/manage"
+        | "/weekly/v1/events"
+        | "/weekly/v1/readout" => path,
         _ => "/:other",
     }
 }
@@ -109,6 +112,12 @@ async fn fetch(req: Request, env: Env, ctx: Context) -> Result<Response> {
         Err(_) => request_error("The service is temporarily unavailable.", 503, &request_id)?,
     };
     let status = response.status_code();
+    if let (Some(metric), Some(recorder)) = (
+        weekly::error_metric(status, error_route(&path)),
+        weekly::Recorder::new(&env),
+    ) {
+        recorder.spawn(&ctx, metric, error_route(&path).to_owned());
+    }
     if status >= 400 {
         // The loopback keeps the inbound URL out of the log metadata.
         if let Ok(log) = log_response_error(
@@ -140,6 +149,9 @@ async fn fetch(req: Request, env: Env, ctx: Context) -> Result<Response> {
 async fn serve(req: Request, env: &Env, ctx: &Context, request_id: &str) -> Result<Response> {
     if !cost_report::mode(env).is_empty() && req.path() != "/health" {
         return request_error("Not found.", 404, request_id);
+    }
+    if req.path().starts_with("/weekly/") {
+        return weekly::serve(req, env, request_id).await;
     }
     if req.path().starts_with("/billing/") {
         return billing::serve(req, env, request_id).await;
@@ -196,6 +208,14 @@ async fn scheduled(event: ScheduledEvent, env: Env, _ctx: ScheduleContext) {
             }
         }
     }
+    if weekly::readout_cron(&env, &event.cron()) {
+        let now = (event.schedule() / 1000.0) as i64;
+        if weekly::run_readout(&env, now).await.is_err() {
+            if let Ok(request_id) = request_id() {
+                console_error!("weekly_readout_failed {request_id}");
+            }
+        }
+    }
     if auth::prune(&env).await.is_err() {
         if let Ok(request_id) = request_id() {
             console_error!("{request_id}");
@@ -225,6 +245,9 @@ mod tests {
     #[test]
     fn error_routes_require_an_exact_allowlist_match() {
         assert_eq!(error_route("/account/plan"), "/account/plan");
+        for route in crate::weekly::ROUTES {
+            assert_eq!(error_route(route), route);
+        }
         for path in [
             "/unknown",
             "/account/plan/",

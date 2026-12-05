@@ -2,6 +2,7 @@
 
 pub mod billing;
 pub mod edge_security;
+pub mod weekly;
 
 /// Health payload shared by every Worker of this repo.
 pub fn health_body(app_name: &str, sha: &str) -> String {

@@ -39,7 +39,7 @@ if git diff --no-renames --name-only -z "$1" "$2" -- > "$paths"; then
       workers/api/tests/*|workers/api/scripts/*|workers/api/package*.json)
         workers=true
         ;;
-      workers/api/src/*|workers/api/cost-report/*|workers/api/Cargo.toml)
+      workers/api/src/*|workers/api/cost-report/*|workers/api/weekly-readout/*|workers/api/Cargo.toml)
         rust=true workers=true
         ;;
       src/routes/+page.svelte|src/routes/legal/*|src/routes/support/*|src/lib/server/support.ts)

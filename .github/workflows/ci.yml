@@ -436,6 +436,13 @@ jobs:
         env:
           WRANGLER_SEND_METRICS: 'false'
         run: python3 -B .github/scripts/smoke_cost_report.py local
+      - name: Check the weekly record counters
+        working-directory: workers/api
+        run: node --test tests/weekly-store.test.mjs
+      - name: Exercise the weekly record and readout locally
+        env:
+          WRANGLER_SEND_METRICS: 'false'
+        run: python3 -B .github/scripts/smoke_weekly_readout.py local
       - name: Check both deploy configurations
         env:
           WRANGLER_SEND_METRICS: 'false'

@@ -17,6 +17,7 @@ class ProductionFlagsTest(unittest.TestCase):
                 bindings = tomllib.load(file)["env"]["production"]["vars"]
             self.assertEqual(bindings["PAID_BILLING_ENABLED"], "false")
             self.assertEqual(bindings.get("REVISION_COMPACTION_ENABLED", "false"), "false")
+            self.assertEqual(bindings.get("WEEKLY_RECORD_ENABLED", "false"), "false")
         check_production_flags(ROOT, SHA, "", {})
 
     def test_each_flag_needs_its_own_current_release_approval(self):
