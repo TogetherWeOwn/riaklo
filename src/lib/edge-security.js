@@ -7,7 +7,7 @@ const headerDefaults = {
 };
 
 const lockedPolicy = "default-src 'none'; base-uri 'none'; object-src 'none'; frame-ancestors 'none'; form-action 'none'";
-const scriptSources = ['strict-dynamic', 'report-sample', 'self', 'https://static.cloudflareinsights.com'];
+const scriptSources = ['strict-dynamic', 'self', 'https://static.cloudflareinsights.com'];
 const rumConnections = ['self', 'https://cloudflareinsights.com'];
 /** @param {string} source */
 const sourceExpression = (source) => source.startsWith('https:') ? source : `'${source}'`;

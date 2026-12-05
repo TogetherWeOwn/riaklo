@@ -291,7 +291,7 @@ impl Auth<'_> {
             .collect::<Vec<_>>()
             .join(" ");
         response.headers().set("Content-Security-Policy", &format!(
-            "default-src 'none'; script-src 'nonce-{nonce}' 'strict-dynamic' 'report-sample' 'self' https://static.cloudflareinsights.com; connect-src 'self' https://cloudflareinsights.com; base-uri 'none'; object-src 'none'; frame-ancestors 'none'; form-action 'self' {callbacks}"))?;
+            "default-src 'none'; script-src 'nonce-{nonce}' 'strict-dynamic' 'self' https://static.cloudflareinsights.com; connect-src 'self' https://cloudflareinsights.com; base-uri 'none'; object-src 'none'; frame-ancestors 'none'; form-action 'self' {callbacks}"))?;
         Ok(response)
     }
 }

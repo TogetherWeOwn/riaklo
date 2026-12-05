@@ -7,6 +7,22 @@ const redirect = "https://fixture.example.test/callback";
 const client = "staging-client";
 const otherClient = "other-fixture";
 
+export async function assertPageSecurity(response) {
+  const headers = response.headers();
+  const policy = headers["content-security-policy"];
+  const nonce = policy.match(/script-src 'nonce-([^']+)' 'strict-dynamic'/)[1];
+  assert.match(policy, /frame-ancestors 'none'/);
+  assert.match(policy, /connect-src 'self' https:\/\/cloudflareinsights\.com/);
+  assert.equal(headers["strict-transport-security"], "max-age=31536000");
+  assert.equal(headers["x-frame-options"], "DENY");
+  assert.equal(headers["x-content-type-options"], "nosniff");
+  assert.equal(headers["permissions-policy"], "camera=(), geolocation=(), microphone=()");
+  assert.equal(headers["referrer-policy"], "same-origin");
+  const scripts = [...(await response.text()).matchAll(/<script\b[^>]*>/g)].map(([tag]) => tag);
+  assert.ok(scripts.some((tag) => tag.includes("beacon.min.js")));
+  assert.ok(scripts.every((tag) => tag.includes(`nonce="${nonce}"`)));
+}
+
 export function sessionFixture() {
   const sub = token();
   const otherSub = token();
@@ -236,7 +252,11 @@ export function sessionPageChecks(browser, issuer, ignoreHTTPSErrors = false) {
       await page.route("https://static.cloudflareinsights.com/**", (route) => route.abort());
       const account = await page.goto(issuer);
       assert.equal(account.status(), 200);
-      await page.getByRole("link", { name: "Manage sessions" }).click();
+      const [sessions] = await Promise.all([
+        page.waitForResponse(issuer + "/account/sessions"),
+        page.getByRole("link", { name: "Manage sessions" }).click(),
+      ]);
+      await assertPageSecurity(sessions);
       await page.getByRole("heading", { name: "Active sessions" }).waitFor();
       assert.equal(page.url(), issuer + "/account/sessions");
       assert.equal(await page.locator("[data-cf-beacon]").count(), 1);

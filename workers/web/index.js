@@ -6,7 +6,7 @@ import { secureResponse } from '../../src/lib/edge-security.js';
 import { maintainSupport } from './support/lifecycle.js';
 
 function isHtml(value) {
-  return value?.startsWith('text/html');
+  return value?.toLowerCase().startsWith('text/html');
 }
 
 function fallback(status) {
