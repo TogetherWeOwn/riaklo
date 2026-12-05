@@ -394,6 +394,9 @@ jobs:
       - name: Exercise the Mail issuer and a bound client
         working-directory: workers/api
         run: node --test tests/mail-issuer.test.mjs
+      - name: Check suite export isolation and ZIP streams
+        working-directory: workers/api
+        run: node --test tests/suite-export.test.mjs
       - name: Exercise the synthetic cost report cron locally
         env:
           WRANGLER_SEND_METRICS: 'false'

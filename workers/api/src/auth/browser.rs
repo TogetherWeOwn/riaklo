@@ -60,6 +60,9 @@ impl Auth<'_> {
         if self.closure_requests_enabled() {
             content.push_str(r#"<p><a href="/account/close">Close your account</a></p>"#);
         }
+        if self.export_allowed(&session.sub) {
+            content.push_str(r#"<p><a href="/account/export">Export everything</a></p>"#);
+        }
         content.push_str(r#"<a href="/logout">Sign out</a>"#);
         self.page("Your account", &content)
     }

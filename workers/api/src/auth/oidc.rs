@@ -11,6 +11,15 @@ use super::{cookie_hash, form, now, redirect_to, set_cookie, Auth, FLOW_COOKIE, 
 
 impl Auth<'_> {
     pub(super) async fn authorize(&self, req: &Request) -> Result<Response> {
+        let session = cookie_hash(req, SESSION_COOKIE)?;
+        self.authorize_for_session(req, session.as_deref()).await
+    }
+
+    pub(super) async fn authorize_for_session(
+        &self,
+        req: &Request,
+        session_hash: Option<&str>,
+    ) -> Result<Response> {
         let url = req.url()?;
         let Some(params) = parameters(url.query().unwrap_or_default()) else {
             return self.page_error("Invalid sign-in request.", 400);
@@ -84,12 +93,10 @@ impl Auth<'_> {
             challenge: challenge.clone(),
         };
         if prompt != Some("login") && max_age != Some(0) {
-            if let Some(session_hash) = cookie_hash(req, SESSION_COOKIE)? {
-                if let Some(session) = self.db.session(&session_hash).await? {
+            if let Some(session_hash) = session_hash {
+                if let Some(session) = self.db.session(session_hash).await? {
                     if max_age.is_none_or(|age| now().saturating_sub(session.auth_time) <= age) {
-                        return self
-                            .issue_authorization(&session_hash, &authorization)
-                            .await;
+                        return self.issue_authorization(session_hash, &authorization).await;
                     }
                 }
             }

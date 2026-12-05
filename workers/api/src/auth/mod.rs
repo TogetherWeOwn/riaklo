@@ -1,5 +1,6 @@
 mod browser;
 mod closures;
+mod export;
 mod mail;
 mod oidc;
 mod passkeys;
@@ -155,6 +156,14 @@ impl Auth<'_> {
             return plain_error("Page not found.", 404, self.request_id);
         }
         let method = req.method();
+        if matches!((&method, path), (Method::Get | Method::Post, export::PATH)) {
+            return self.account_export(&mut req).await.or_else(|_| {
+                self.page_error(
+                    "The export is temporarily unavailable. Try again shortly.",
+                    503,
+                )
+            });
+        }
         if matches!(
             (&method, path),
             (Method::Get, suite::APPS | suite::PLAN) | (Method::Post, suite::MANAGE)
