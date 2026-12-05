@@ -79,7 +79,9 @@ We use encryption in transit (TLS) and at rest, with a separate key for each sto
 ## 11. Your rights
 Wherever you live, you can ask us to **access, correct, export or delete** your personal data, and to stop product emails. In the EU, EEA, UK and Switzerland you can also **object** to uses based on legitimate interests, **restrict** use, **withdraw consent** at any time, and **complain** to your data protection authority. US state residents (for example California, Colorado, Virginia) have the rights their state gives, including the rights to know, delete and correct, and to opt out of sale, sharing or targeted advertising. We do none of those, and we honour Global Privacy Control signals. We will not treat you differently for using your rights.
 
-Most of this you can do yourself in your account: download all your files and a list of your folders, download your account data, delete files, sign out of sessions and close your account. Otherwise email {PRIVACY_EMAIL}. We answer within one month (45 days for US state requests) and may need to confirm it's you. Someone acting for you needs your written permission.
+You can download files through the app that stores them, delete files, sign out of sessions and close your account. The suite content download, when available, includes current app content and a manifest of anything skipped. It excludes account, billing and support records, old versions, and formulas unless Sheets includes them in its export. We stream the ZIP to you and delete its cooldown record after 24 hours.
+
+To request missing content, records or a copy of your personal data, email {PRIVACY_EMAIL}. We answer within one month (45 days for US state requests) and may need to confirm it's you. Someone acting for you needs your written permission.
 
 ## 12. Age
 {APP_NAME} is for people aged 18 or over. We do not knowingly collect data from anyone under 18. If we learn that we have, we close the account and delete the data.
