@@ -384,3 +384,60 @@ fn rejects_unsafe_paths_and_invalid_multipart_inputs_before_fetch() {
         ));
     });
 }
+
+#[test]
+fn lists_incomplete_uploads_and_passes_both_markers() {
+    let client = client([
+        exchange(
+            Method::GET,
+            "/member-files?uploads=&prefix=lane%2F&max-uploads=1",
+            200,
+            "<ListMultipartUploadsResult><IsTruncated>true</IsTruncated>             <NextKeyMarker>lane/my +file</NextKeyMarker><NextUploadIdMarker>x+/=</NextUploadIdMarker>             <Upload><Key>lane/my +file</Key><UploadId>x+/=</UploadId>             <Initiated>2026-12-03T08:30:45.123Z</Initiated></Upload></ListMultipartUploadsResult>",
+        ),
+        exchange(
+            Method::GET,
+            "/member-files?uploads=&prefix=lane%2F&max-uploads=1&key-marker=lane%2Fmy%20%2Bfile&upload-id-marker=x%2B%2F%3D",
+            200,
+            "<ListMultipartUploadsResult><IsTruncated>false</IsTruncated></ListMultipartUploadsResult>",
+        ),
+    ]);
+    block_on(async {
+        let page = client
+            .list_multipart(BUCKET, "lane/", None, 1)
+            .await
+            .unwrap();
+        assert_eq!(
+            page.uploads,
+            [ListedUpload {
+                key: "lane/my +file".into(),
+                upload_id: "x+/=".into(),
+                initiated: "2026-12-03T08:30:45.123Z".into(),
+            }]
+        );
+        let last = client
+            .list_multipart(BUCKET, "lane/", page.next.as_ref(), 1)
+            .await
+            .unwrap();
+        assert!(last.uploads.is_empty());
+        assert!(last.next.is_none());
+    });
+}
+
+#[test]
+fn refuses_multipart_listings_with_out_of_scope_keys_or_incomplete_pagination() {
+    for output in [
+        "<IsTruncated>false</IsTruncated><Upload><Key>outside/file</Key>         <UploadId>id</UploadId><Initiated>2026-12-03T08:30:45Z</Initiated></Upload>",
+        "<IsTruncated>true</IsTruncated><NextKeyMarker>lane/file</NextKeyMarker>",
+    ] {
+        let client = client([exchange(
+            Method::GET,
+            "/member-files?uploads=&prefix=lane%2F&max-uploads=1",
+            200,
+            &format!("<ListMultipartUploadsResult>{output}</ListMultipartUploadsResult>"),
+        )]);
+        assert!(matches!(
+            block_on(client.list_multipart(BUCKET, "lane/", None, 1)),
+            Err(Error::InvalidResponse(_))
+        ));
+    }
+}

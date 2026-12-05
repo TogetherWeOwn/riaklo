@@ -1,4 +1,6 @@
-use crate::{CompletedPart, Error, ListPage, ListedObject};
+use crate::{
+    CompletedPart, Error, ListPage, ListedObject, ListedUpload, MultipartMarker, MultipartPage,
+};
 use http::Response;
 use percent_encoding::percent_decode_str;
 use serde::{Deserialize, Serialize};
@@ -7,6 +9,7 @@ use serde::{Deserialize, Serialize};
 pub(crate) enum Output {
     Error(ServiceError),
     ListBucketResult(ListOutput),
+    ListMultipartUploadsResult(MultipartOutput),
     InitiateMultipartUploadResult {
         #[serde(rename = "UploadId")]
         upload_id: String,
@@ -114,6 +117,44 @@ impl ListOutput {
             objects,
             common_prefixes,
             next_continuation_token,
+        })
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "PascalCase")]
+pub(crate) struct MultipartOutput {
+    is_truncated: bool,
+    next_key_marker: Option<String>,
+    next_upload_id_marker: Option<String>,
+    #[serde(rename = "Upload", default)]
+    uploads: Vec<ListedUpload>,
+}
+
+impl MultipartOutput {
+    pub(crate) fn into_page(self, prefix: &str) -> Result<MultipartPage, Error> {
+        if self.uploads.iter().any(|upload| {
+            !upload.key.starts_with(prefix) || upload.key == prefix || upload.upload_id.is_empty()
+        }) {
+            return Err(Error::InvalidResponse(
+                "multipart upload outside requested scope or missing ID",
+            ));
+        }
+        let next = if self.is_truncated {
+            match (self.next_key_marker, self.next_upload_id_marker) {
+                (Some(key), Some(upload_id))
+                    if key.starts_with(prefix) && !upload_id.is_empty() =>
+                {
+                    Some(MultipartMarker { key, upload_id })
+                }
+                _ => return Err(Error::InvalidResponse("multipart listing markers")),
+            }
+        } else {
+            None
+        };
+        Ok(MultipartPage {
+            uploads: self.uploads,
+            next,
         })
     }
 }

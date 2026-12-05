@@ -141,6 +141,26 @@ pub struct ListedObject {
     pub last_modified: String,
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub struct MultipartPage {
+    pub uploads: Vec<ListedUpload>,
+    pub next: Option<MultipartMarker>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct MultipartMarker {
+    pub key: String,
+    pub upload_id: String,
+}
+
+#[derive(Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "PascalCase")]
+pub struct ListedUpload {
+    pub key: String,
+    pub upload_id: String,
+    pub initiated: String,
+}
+
 /// An uploaded part's ETag must be preserved verbatim for completion.
 #[derive(Debug, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "PascalCase")]
@@ -244,6 +264,36 @@ impl<T: Transport> Client<T> {
         match xml::parse(&self.send(request).await?)? {
             xml::Output::ListBucketResult(list) => list.into_page(),
             _ => Err(Error::InvalidResponse("list result")),
+        }
+    }
+
+    /// Lists incomplete uploads under a prefix, including uploads whose ID was lost.
+    pub async fn list_multipart(
+        &self,
+        bucket: &str,
+        prefix: &str,
+        marker: Option<&MultipartMarker>,
+        max_uploads: u16,
+    ) -> Result<MultipartPage, Error> {
+        if prefix.is_empty() || !(1..=1000).contains(&max_uploads) {
+            return Err(Error::InvalidInput("multipart listing scope or size"));
+        }
+        let count = max_uploads.to_string();
+        let mut query = vec![
+            ("uploads", ""),
+            ("prefix", prefix),
+            ("max-uploads", count.as_str()),
+        ];
+        if let Some(marker) = marker {
+            query.extend([
+                ("key-marker", marker.key.as_str()),
+                ("upload-id-marker", marker.upload_id.as_str()),
+            ]);
+        }
+        let request = self.request(Method::GET, bucket, None, &query, vec![], None)?;
+        match xml::parse(&self.send(request).await?)? {
+            xml::Output::ListMultipartUploadsResult(page) => page.into_page(prefix),
+            _ => Err(Error::InvalidResponse("multipart list result")),
         }
     }
 

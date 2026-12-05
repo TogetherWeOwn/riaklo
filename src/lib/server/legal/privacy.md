@@ -65,17 +65,21 @@ We are based in Texas, USA, and some providers are in the United States and else
 | Account data, including your email address and passkeys | While your account is open and during the 30-day download window. We delete this data within seven days after the window ends |
 | Account closure | We keep app purge delivery details until the apps confirm deletion, and Mail sign-out delivery details for up to 24 hours. The permanent closure marker holds only the opaque account identifier to prevent reuse of that identity |
 | Drive files, names and folders | Until you delete them. Files in Trash can be restored for 30 days and are then deleted automatically |
+| Incomplete Drive uploads | You can resume an upload for 24 hours after you start it. Scheduled cleanup aborts incomplete uploads in Kofra once they are at least 36 hours old, including uploads whose start could not be confirmed |
 | Docs and Sheets content and metadata | We keep the current save until you delete the item or your account is closed. Superseded versions expire 30 days after replacement. Deleting an item removes its active database record and all its saved versions from live storage, including copies left by interrupted saves |
 | Suite content after you request account closure | You have 30 days to download your content. Docs and Sheets are read-only during that window. When it ends, we start permanent deletion from live storage, including all versions and interrupted-save copies |
 | Kofra backups and encryption keys | After permanent deletion from live storage, backup retention and encryption key deletion will follow our storage provider’s published terms once available |
-| Cloudflare D1 database restore history | Deleted database records may remain in point-in-time restore history for up to 30 days |
-| Share links | Until they expire or you revoke them, or the file is deleted |
+| Cloudflare D1 database restore history | Deleted database records may remain in point-in-time restore history for up to 30 days. Before a restored database serves requests, we reapply completed erasures and purges and check that deleted data stays inaccessible |
+| Drive share links | Access ends at expiry, revocation or file deletion. Scheduled cleanup removes link records once they have been expired or revoked for 1,095 days, or when we purge the account, once any associated content reports and share moderation actions have been deleted |
 | Session records | Deleted when you sign out or revoke the session, during scheduled cleanup after expiry, or at account deletion |
 | Billing records, invoices and the usage records used for billing (when paid plans open) | 7 years after the year of the transaction (tax and accounting law) |
 | Terms acceptance records | While your account is open and during the 30-day download window. Deleted with your account data |
 | Service logs and traces | 7 days |
 | Website measurement | Cloudflare keeps detailed data for 7 days and totals for up to 6 months |
-| Support emails, support form reports and content reports | 3 years after the matter is closed. Copyright notices and counter-notices are kept for the life of the related account + 3 years (repeat-infringer records) |
+| Core support form cases | Scheduled deletion three years after the case is closed. Staff access audit entries are scheduled for deletion three years after they were created |
+| Drive support form messages, content reports and moderation action history | Scheduled deletion once the record is 1,095 days old |
+| Active Drive restrictions | We retain the account ID, target ID and restriction scope while a restriction is enforced. We delete this state when we lift the restriction, delete its file or share, or purge the account |
+| Drive invitations | We delete pending and used invitations linked to your account when Drive purges the account. Scheduled cleanup deletes unused invitations after expiry or revocation |
 | Content download cooldown record | Deleted about 24 hours after your last suite content download starts |
 | Totals not linked to any person (for example total storage per day across all members) | Indefinitely |
 

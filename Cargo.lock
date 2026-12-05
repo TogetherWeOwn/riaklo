@@ -1058,6 +1058,7 @@ dependencies = [
  "hex",
  "hmac 0.12.1",
  "js-sys",
+ "kofra-s3",
  "p256",
  "serde",
  "serde_json",
