@@ -10,13 +10,13 @@ const profile = {
 
 const limits = { LCP: 1800, INP: 150, CLS: 0.05 };
 const rum = 'https://static.cloudflareinsights.com/beacon.min.js';
+const eventTimingFloor = 16;
 const observer = `
   window.mobileVitals = { INP: null, CLS: 0 };
-  for (const [name, observe] of Object.entries({
-    LCP: webVitals.onLCP, INP: webVitals.onINP, CLS: webVitals.onCLS
-  })) {
-    observe(({ value }) => { window.mobileVitals[name] = value; }, { reportAllChanges: true });
-  }
+  const recordVital = ({ name, value }) => { window.mobileVitals[name] = value; };
+  webVitals.onLCP(recordVital, { reportAllChanges: true });
+  webVitals.onCLS(recordVital, { reportAllChanges: true });
+  webVitals.onINP(recordVital, { reportAllChanges: true, durationThreshold: ${eventTimingFloor} });
 `;
 
 export function testOrigin(value) {
@@ -62,7 +62,7 @@ async function sample(page, scenario, revision) {
   await page.evaluate(() => new Promise((resolve) => {
     requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(resolve)));
   }));
-  return page.evaluate(() => {
+  return page.evaluate((durationThreshold) => {
     const navigation = performance.getEntriesByType('navigation')[0];
     const allResources = performance.getEntriesByType('resource');
     const resources = allResources.filter((entry) => new URL(entry.name).origin === location.origin);
@@ -72,7 +72,7 @@ async function sample(page, scenario, revision) {
       ...window.mobileVitals,
       // Use a conservative bound if Event Timing counted a fast interaction
       // whose duration was below the observer's reporting threshold.
-      INP: window.mobileVitals.INP ?? 16,
+      INP: window.mobileVitals.INP ?? durationThreshold,
       ttfb: navigation.responseStart,
       html: navigation.encodedBodySize,
       js: bytes(resources.filter((entry) => new URL(entry.name).pathname.endsWith('.js'))),
@@ -80,7 +80,7 @@ async function sample(page, scenario, revision) {
       fonts: allResources.filter((entry) => /\.(woff2?|ttf|otf)$/.test(new URL(entry.name).pathname)).length,
       blockingCss: styles.filter((entry) => entry.renderBlockingStatus === 'blocking').length
     };
-  });
+  }, eventTimingFloor);
 }
 
 // The hosted run measures the actual beacon. CI uses a dummy token and blocks

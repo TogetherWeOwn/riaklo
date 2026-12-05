@@ -102,7 +102,7 @@ try {
       ].map(([path, heading]) => ({ name: path, url: account + path, heading, interact: skipToContent }))
     ]
   });
-  assert.ok(report.every(({ p75 }) => p75.fonts === 0 && p75.blockingCss === 0),
+  assert.ok(report.every(({ visits }) => visits.every(({ fonts, blockingCss }) => fonts === 0 && blockingCss === 0)),
     'The shell must render without font or stylesheet requests');
   if (MOBILE_REPORT) await writeFile(MOBILE_REPORT, JSON.stringify(report, null, 2) + '\n');
 } finally {
