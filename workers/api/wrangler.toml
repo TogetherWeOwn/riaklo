@@ -37,6 +37,7 @@ routes = []
 AUTH_ENABLED = "false"
 MAIL_OIDC_ENABLED = "false"
 ACCOUNT_CLOSURE_REQUESTS_ENABLED = "false"
+SUITE_EXPORT_ENABLED = "false"
 
 [[env.production.d1_databases]]
 binding = "ACCOUNTS_DB"
@@ -63,6 +64,7 @@ routes = []
 AUTH_ENABLED = "false"
 MAIL_OIDC_ENABLED = "false"
 ACCOUNT_CLOSURE_REQUESTS_ENABLED = "false"
+SUITE_EXPORT_ENABLED = "false"
 
 [[env.test.d1_databases]]
 binding = "ACCOUNTS_DB"

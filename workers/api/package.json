@@ -2,7 +2,8 @@
   "private": true,
   "type": "module",
   "dependencies": {
-    "@simplewebauthn/server": "13.3.3"
+    "@simplewebauthn/server": "13.3.3",
+    "fflate": "0.8.2"
   },
   "devDependencies": {
     "playwright": "1.65.2",
