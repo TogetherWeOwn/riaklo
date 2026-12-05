@@ -46,6 +46,11 @@ impl Plan {
         }
     }
 
+    fn matches_price_key(self, key: &str) -> bool {
+        let plan = key.strip_prefix("suite_catalog_v2_").unwrap_or(key);
+        plan == self.key()
+    }
+
     fn label(self) -> &'static str {
         match self {
             Self::Drive => "Drive",

@@ -39,7 +39,7 @@ export function suiteFixture() {
       ('${fixture.otherSub}', ${month}, 'opening', ${month}, 0, 2000000000);
     INSERT INTO billing_storage_opt_ins VALUES
       ('${fixture.sub}', ${month}, 'bundle-quote', ${month}, ${month + 300},
-       '[["${ids.bundle}","bundle"]]', 1, 250000000000, 20, 25000, 25, ${month});`;
+       '[["${ids.bundle}","bundle"]]', 1, 250000000000, 20, 50000, 50, ${month});`;
   fixture.setBundlePlan = (plan) => plan
     ? `UPDATE billing_checkouts SET active_plan = 'drive', entitlement_revision = 2 WHERE id = '${ids.bundle}';`
     : `UPDATE billing_checkouts SET active_plan = NULL, state = 'closed', entitlement_revision = 3 WHERE id = '${ids.bundle}';`;
@@ -102,7 +102,7 @@ export async function assertSuite(request, issuer, fixture, execute, rumToken) {
   assert.ok(!launcher.includes(destinations.docs.launch));
 
   const plan = await html(await get("/account/plan", member));
-  for (const text of ["Suite bundle", "260 GB", "250 GB", "$0.25", "Manage Suite bundle", "Export from Docs"]) {
+  for (const text of ["Suite bundle", "260 GB", "250 GB", "$0.50", "Manage Suite bundle", "Export from Docs"]) {
     assert.ok(plan.includes(text), text);
   }
   const otherPlan = await html(await get("/account/plan", stranger));
@@ -133,8 +133,10 @@ export async function assertSuite(request, issuer, fixture, execute, rumToken) {
   assert.notEqual(bundle.entitlements.account_id, drive.entitlements.account_id);
   assert.deepEqual(bundle.launcher.map(({ app }) => app), ["drive", "sheets"]);
   assert.deepEqual(drive.launcher.map(({ app }) => app), ["drive"]);
-  assert.equal(bundle.storage.projected_charge_cents, 25);
+  assert.equal(bundle.storage.storage_limit_bytes, 270_000_000_000);
+  assert.equal(bundle.storage.projected_charge_cents, 50);
   assert.equal(drive.storage.retained_bytes, 2_000_000_000);
+  assert.equal(drive.storage.storage_limit_bytes, 100_000_000_000);
   assert.equal(drive.storage.projected_charge_cents, null);
 
   await execute(fixture.setBundlePlan("drive"));
@@ -142,6 +144,7 @@ export async function assertSuite(request, issuer, fixture, execute, rumToken) {
   assert.deepEqual(changed.entitlements.active_plans, ["drive"]);
   assert.deepEqual(changed.launcher.map(({ app }) => app), ["drive"]);
   assert.equal(changed.storage.suspended, true);
+  assert.equal(changed.storage.storage_limit_bytes, 100_000_000_000);
   assert.ok((await html(await get("/account/plan", member))).includes("Export from Sheets"));
 
   await execute(fixture.setBundlePlan(null));

@@ -40,7 +40,7 @@ fn invoice(period: &Period) -> Value {
         "lines": {"has_more": false, "data": [{
             "livemode": false, "currency": "usd", "type": "subscription", "proration": false,
             "amount": period.plan_cents, "quantity": 1, "period": window,
-            "price": {"id": "price_bundle", "lookup_key": "bundle", "livemode": false}, "metadata": {}
+            "price": {"id": "price_bundle", "lookup_key": "suite_catalog_v2_bundle", "livemode": false}, "metadata": {}
         }, {
             "livemode": false, "currency": "usd", "type": "invoiceitem", "proration": false,
             "amount": storage_cents, "quantity": 1, "period": window,
@@ -67,7 +67,7 @@ fn compare(period: &Period, data: Vec<Value>) -> Check {
 #[test]
 fn a_paid_invoice_and_receipt_match_pinned_entitlements_and_metered_storage() {
     let period = period();
-    assert!(period.metered_cents.unwrap() > 0);
+    assert_eq!(period.metered_cents, Some(50));
     let check = compare(&period, vec![invoice(&period)]);
     assert!(check.findings.is_empty());
 }

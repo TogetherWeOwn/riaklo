@@ -14,7 +14,7 @@ test('publishes the billing fixture with prices, allowances, and app availabilit
     price: '$12.00',
     storage: '250 GB',
     launchedApps: ['Drive'],
-    upcomingApps: ['Docs', 'Sheets', 'Mail']
+    upcomingApps: ['Docs', 'Sheets']
   });
   assert.deepEqual(pricing.drive, {
     name: 'Drive', price: '$6.00', storage: '100 GB', launched: true
@@ -22,7 +22,7 @@ test('publishes the billing fixture with prices, allowances, and app availabilit
   assert.deepEqual(pricing.otherApps.map(({ name, launched }) => [name, launched]), [
     ['Docs', false], ['Sheets', false], ['Mail', false]
   ]);
-  assert.equal(pricing.storageRate, '$0.025');
+  assert.equal(pricing.storageRate, '$0.05');
 });
 
 test('uses catalog edits for all displayed terms and keeps sub-cent storage rates', () => {
@@ -44,7 +44,7 @@ test('uses catalog edits for all displayed terms and keeps sub-cent storage rate
 });
 
 test('fails closed when the catalog is malformed or has invalid display data', () => {
-  for (const value of ['{', '{}', fixture.replace('25000', '-1'), fixture.replace('"drive"', '"unknown"')]) {
+  for (const value of ['{', '{}', fixture.replace('50000', '-1'), fixture.replace('"drive"', '"unknown"')]) {
     assert.throws(() => pricingCatalog(value));
   }
 });

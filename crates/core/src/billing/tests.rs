@@ -66,23 +66,24 @@ fn configured_offers_and_launch_access() {
 #[test]
 fn standalone_allowances_add_and_bundle_supersedes_overlapping_offers() {
     let mut catalog = catalog();
-    catalog.launched_apps.extend([App::Docs, App::Mail]);
-    catalog.bundle.apps.remove(&App::Mail);
+    catalog
+        .launched_apps
+        .extend([App::Docs, App::Sheets, App::Mail]);
     let mut subscriptions = Subscriptions {
         drive_evaluation: true,
-        standalone: [App::Drive, App::Docs, App::Mail].into(),
+        standalone: [App::Drive, App::Docs, App::Sheets, App::Mail].into(),
         bundle: false,
     };
 
     let standalone = catalog.resolve(&subscriptions).unwrap();
-    assert_eq!(standalone.apps, [App::Drive, App::Docs, App::Mail].into());
-    assert_eq!(standalone.included_storage_bytes, 135 * GB);
-    assert_eq!(standalone.monthly_cents, 1_700);
+    let all_apps = [App::Drive, App::Docs, App::Sheets, App::Mail].into();
+    assert_eq!(standalone.apps, all_apps);
+    assert_eq!(standalone.included_storage_bytes, 145 * GB);
+    assert_eq!(standalone.monthly_cents, 2_200);
 
     subscriptions.bundle = true;
-    subscriptions.standalone.remove(&App::Docs);
     let bundle = catalog.resolve(&subscriptions).unwrap();
-    assert_eq!(bundle.apps, [App::Drive, App::Docs, App::Mail].into());
+    assert_eq!(bundle.apps, all_apps);
     assert_eq!(bundle.included_storage_bytes, 275 * GB);
     assert_eq!(bundle.monthly_cents, 1_800);
 }
@@ -104,33 +105,42 @@ fn meter_integrates_out_of_order_balances_and_applies_one_shared_allowance() {
 
     let usage = meter.quote(terms).unwrap();
     assert_eq!(usage.stored_byte_seconds, 180 * u128::from(GB * DAY));
-    assert_eq!(usage.overage_byte_seconds, month.gb_month_byte_seconds());
-    assert_eq!(usage.charge_cents, 3); // USD 0.025 rounds half up.
+    assert_eq!(
+        usage.overage_byte_seconds,
+        2 * month.gb_month_byte_seconds()
+    );
+    assert_eq!(usage.charge_cents, 10);
 }
 
 #[test]
-fn opt_in_cap_and_configured_rate_apply_for_a_short_month() {
-    let mut catalog = catalog();
-    catalog.payg_microusd_per_gb_month = 32_000;
-    let entitlements = Entitlements {
-        included_storage_bytes: 5 * GB,
-        ..Entitlements::default()
-    };
+fn accepted_cap_bounds_the_write_limit_and_the_charge_for_each_interval() {
+    let catalog = catalog();
+    let entitlements = catalog
+        .resolve(&Subscriptions {
+            bundle: true,
+            ..Subscriptions::default()
+        })
+        .unwrap();
     let month = period(28);
-    let meter = StorageMeter::new(AccountId::new("synthetic"), month, 9 * GB);
+    let mut meter = StorageMeter::new(AccountId::new("synthetic"), month, 254 * GB);
+    meter.record(event("delete", 15 * DAY, 0, 250)).unwrap();
 
     let disabled = catalog.storage_terms(&entitlements, None).unwrap();
-    assert_eq!(disabled.storage_limit_bytes(), 5 * GB);
+    assert_eq!(disabled.storage_limit_bytes(), 250 * GB);
+    assert!(disabled.allows_write(250 * GB));
+    assert!(!disabled.allows_write(250 * GB + 1));
     let usage = meter.quote(disabled).unwrap();
     assert_eq!(
         usage.overage_byte_seconds,
-        4 * month.gb_month_byte_seconds()
+        2 * month.gb_month_byte_seconds()
     );
     assert_eq!(usage.charge_cents, 0);
 
     let capped = catalog.storage_terms(&entitlements, Some(2)).unwrap();
-    assert_eq!(capped.storage_limit_bytes(), 7 * GB);
-    assert_eq!(meter.quote(capped).unwrap().charge_cents, 6);
+    assert_eq!(capped.storage_limit_bytes(), 252 * GB);
+    assert!(capped.allows_write(252 * GB));
+    assert!(!capped.allows_write(252 * GB + 1));
+    assert_eq!(meter.quote(capped).unwrap().charge_cents, 5);
 }
 
 #[test]
@@ -141,12 +151,12 @@ fn meter_rounds_once_after_aggregating_and_zeroes_usage_below_allowance() {
         ..Entitlements::default()
     };
     let terms = catalog.storage_terms(&entitlements, Some(5)).unwrap();
-    let month = period(30);
+    let month = period(28);
     let mut meter = StorageMeter::new(AccountId::new("synthetic"), month, 0);
     assert_eq!(meter.quote(terms).unwrap().overage_byte_seconds, 0);
 
-    meter.record(event("open", month.start(), 0, 2)).unwrap();
-    meter.record(event("same-balance", 16 * DAY, 0, 2)).unwrap();
+    meter.record(event("open", 15 * DAY, 0, 2)).unwrap();
+    meter.record(event("same-balance", 22 * DAY, 0, 2)).unwrap();
     assert_eq!(meter.quote(terms).unwrap().charge_cents, 3);
 }
 
@@ -234,8 +244,7 @@ fn invalid_period_and_unrepresentable_amounts_are_rejected() {
 
 #[test]
 fn metering_after_consent_prorates_the_month_and_ignores_prior_overage() {
-    let catalog =
-        Catalog::from_json(include_str!("../../tests/fixtures/billing-test-mode.json")).unwrap();
+    let catalog = catalog();
     let start = 1_767_225_600;
     let duration = 30 * 86_400;
     let period = BillingPeriod::new(start, start + duration).unwrap();
@@ -260,7 +269,7 @@ fn metering_after_consent_prorates_the_month_and_ignores_prior_overage() {
         usage.overage_byte_seconds,
         4 * period.gb_month_byte_seconds()
     );
-    assert_eq!(usage.charge_cents, 5);
+    assert_eq!(usage.charge_cents, 10);
     assert_eq!(
         meter.quote_from(terms, period.end()),
         Err(BillingError::EventOutsidePeriod)
