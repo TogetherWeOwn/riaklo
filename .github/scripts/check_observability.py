@@ -22,8 +22,11 @@ def main():
         ["git", "ls-files", "-z", "--", "*wrangler*.toml"], text=True
     ).strip("\0").split("\0")
     for path in paths:
-        if path == "workers/api/cost-report/wrangler.test.toml":
-            # The cost report smoke checks the rendered config after copying API settings.
+        if path in (
+            "workers/api/cost-report/wrangler.test.toml",
+            "workers/api/weekly-readout/wrangler.test.toml",
+        ):
+            # The smokes check the rendered config after copying API settings.
             continue
         config = tomllib.loads(Path(path).read_text())
         default = config.get("observability", {})

@@ -11,9 +11,10 @@ use serde_json::json;
 use suite_core::billing::{AccountId, App, Catalog, Entitlements, Subscriptions};
 use worker::{Env, Error, Method, Request, Response, Result};
 
-use crate::auth;
+use crate::{auth, weekly};
 use store::{Checkout, Store};
 use stripe::{Event, Session, Stripe};
+use suite_core::weekly::Metric;
 
 const CHECKOUT_TTL: u64 = 3600;
 const ENTITLEMENTS_V1: &str = "/billing/v1/entitlements";
@@ -352,6 +353,7 @@ impl<'a> Billing<'a> {
         if !self.db.attach(&checkout.id, &session.id, now()).await? {
             return self.error("checkout_pending", 409);
         }
+        self.count_once(Metric::UpgradeStarted, &checkout.id).await;
         Response::from_json(&json!({ "url": url.as_str() }))
     }
 
@@ -460,6 +462,8 @@ impl<'a> Billing<'a> {
                             {
                                 return self.error("checkout_conflict", 409);
                             }
+                            self.count_once(Metric::UpgradeCompleted, &checkout.id)
+                                .await;
                             self.audit_delivery(&event, subscription, &session.id)
                                 .await?;
                             self.reconcile(subscription, Some(&event.id), &self.catalog()?)
@@ -481,6 +485,13 @@ impl<'a> Billing<'a> {
 
     fn error(&self, code: &str, status: u16) -> Result<Response> {
         api_error(code, status, self.request_id)
+    }
+
+    /// The weekly record never changes a billing outcome.
+    async fn count_once(&self, metric: Metric, checkout: &str) {
+        if let Some(recorder) = weekly::Recorder::new(self.env) {
+            let _ = recorder.add_once(metric, "", checkout).await;
+        }
     }
 }
 

@@ -1,0 +1,19 @@
+name = "ts-riaklo-weeklyreadout-api"
+main = "../build/index.js"
+workers_dev = true
+preview_urls = false
+routes = []
+
+[triggers]
+crons = ["* * * * *"]
+
+[vars]
+AUTH_ENABLED = "false"
+WEEKLY_RECORD_ENABLED = "true"
+WEEKLY_READOUT_CRON = "* * * * *"
+
+[[d1_databases]]
+binding = "ACCOUNTS_DB"
+database_name = "ts-riaklo-weeklyreadout-db"
+database_id = "00000000-0000-0000-0000-000000000000"
+migrations_dir = "../migrations"

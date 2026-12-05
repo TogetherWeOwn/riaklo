@@ -16,8 +16,10 @@ use suite_core::edge_security::rate_limit_key;
 use url::Url;
 use worker::{Context, Env, Error, Method, Request, Response, Result};
 
+use crate::weekly;
 use protocol::{digest, token_shape, Client, Params, Signing};
 use store::{Store, SESSION_TTL};
+use suite_core::weekly::Metric;
 
 const FLOW_COOKIE: &str = "__Host-signin";
 const SESSION_COOKIE: &str = "__Host-session";
@@ -287,7 +289,11 @@ impl Auth<'_> {
             (Method::Get, "/signin") => self.signin(&req).await,
             (Method::Post, "/signin/email") => self.send_magic_link(&mut req).await,
             (Method::Get, "/signin/confirm") => self.confirm_page(),
-            (Method::Post, "/signin/confirm") => self.redeem_magic_link(&mut req).await,
+            (Method::Post, "/signin/confirm") => {
+                let result = self.redeem_magic_link(&mut req).await;
+                self.count_signin(&result);
+                result
+            }
             (Method::Post, "/signin/continue") => self.continue_signin(&req).await,
             (Method::Get, "/logout") => self.logout_page(&req).await,
             (Method::Post, "/logout") => self.logout(&mut req).await,
@@ -310,8 +316,24 @@ impl Auth<'_> {
             (Method::Post, "/passkeys/authenticate/options") => {
                 self.authentication_options(&req).await
             }
-            (Method::Post, "/passkeys/authenticate/verify") => self.authenticate(&mut req).await,
+            (Method::Post, "/passkeys/authenticate/verify") => {
+                let result = self.authenticate(&mut req).await;
+                self.count_signin(&result);
+                result
+            }
             _ => self.page_error("Page not found.", 404),
+        }
+    }
+
+    /// Count the outcome of a sign-in attempt that reached verification.
+    /// Rate-limited requests never get this far.
+    fn count_signin(&self, result: &Result<Response>) {
+        let metric = match result {
+            Ok(response) if response.status_code() == 200 => Metric::SigninSucceeded,
+            _ => Metric::SigninFailed,
+        };
+        if let Some(recorder) = weekly::Recorder::new(self.env) {
+            recorder.spawn(self.ctx, metric, String::new());
         }
     }
 
