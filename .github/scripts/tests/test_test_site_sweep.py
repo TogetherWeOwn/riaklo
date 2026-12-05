@@ -202,7 +202,7 @@ class WebAnalytics(unittest.TestCase):
         hosts = [
             ("ts-sonari-pr42-web.testacct.workers.dev", iso(1), {}),
             ("ts-sonari-orphan-web.testacct.workers.dev", iso(25), {}),
-            ("ts-sonari-active-web.testacct.workers.dev", iso(30), {}),
+            ("ts-sonari-active-web.testacct.workers.dev", iso(100), {}),
             ("ts-sonari-new-web.testacct.workers.dev", iso(1), {}),
             ("testacct.workers.dev", iso(100), {}),
             ("sonari-production.testacct.workers.dev", iso(100), {}),

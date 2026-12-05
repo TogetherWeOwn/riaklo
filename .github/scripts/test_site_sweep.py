@@ -168,8 +168,10 @@ def decide(groups, now, idle_h, max_h, pr_lookup, only=None):
     for key, items in groups.items():
         if only and key != only and not any(i["name"] == only for i in items):
             continue
-        times_c = [i["created"] for i in items if i["created"]]
-        times_m = [i["modified"] or i["created"] for i in items if (i["modified"] or i["created"])]
+        # A legacy registration can survive a complete reprovision of its lane.
+        timed_items = [i for i in items if i["kind"] != "rum"] or items
+        times_c = [i["created"] for i in timed_items if i["created"]]
+        times_m = [i["modified"] or i["created"] for i in timed_items if (i["modified"] or i["created"])]
         m = re.search(r"-pr(\d+)$", key)  # key has no hyphen after the prefix
         state = pr_lookup(int(m.group(1))) if m else None
         if state in ("merged", "closed"):
