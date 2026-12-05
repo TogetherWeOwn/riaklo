@@ -6,6 +6,7 @@ import re
 import subprocess
 import sys
 import time
+from decimal import Decimal
 from email import message_from_bytes
 from html import unescape
 from html.parser import HTMLParser
@@ -73,6 +74,23 @@ def check_after_deploy(url, status, **options):
 
 base = sys.argv[1].rstrip('/')
 app = os.environ['APP_NAME']
+if sys.argv[2:] == ['--pricing']:
+    catalog = json.loads(os.environ['BILLING_CATALOG'])
+    home = check_after_deploy(base + '/', 200, title=app)
+    assert 'href="/pricing"' in home, 'Home omitted the enabled pricing link'
+    html = unescape(check_after_deploy(base + '/pricing', 200, title=f'Pricing · {app}'))
+    assert 'All prices are placeholders in USD.' in html, 'Pricing preview omitted its placeholder label'
+    assert f'href="{os.environ["ACCOUNT_SIGNUP_URL"]}"' in html, 'Pricing omitted the account sign-up link'
+    offers = [catalog['bundle']['offer'], *catalog['standalone'].values()]
+    for offer in offers:
+        assert f'${Decimal(offer["monthly_cents"]) / 100:,.2f}' in html, 'Missing monthly catalog price'
+        assert f'{offer["storage_gb"]:,} GB' in html, 'Missing catalog storage allowance'
+    rate = Decimal(catalog['payg_microusd_per_gb_month']) / 1_000_000
+    dollars, fraction = f'{rate:,.6f}'.split('.')
+    assert f'${dollars}.{fraction.rstrip("0").ljust(2, "0")}' in html, 'Missing catalog storage rate'
+    assert 'Can I export my files after I cancel?' in html, 'Pricing omitted cancellation and export'
+    sys.exit(0)
+
 check_after_deploy(base + '/', 200, title=app)
 check_after_deploy(base + '/legal/privacy', 200, title=f'{app} Privacy Policy')
 check_after_deploy(base + '/legal/terms', 200, title=f'{app} Terms of Service')
@@ -85,5 +103,6 @@ if 'Synthetic sign-up preview' in html:
     check_page(signup, 400, fields={'termsVersion': version[1]})
     accepted = check_page(signup, 200, title=signup_title, fields={'termsVersion': version[1], 'acceptTerms': 'yes'})
     assert re.search(r'<time datetime="\d{4}-\d{2}-\d{2}T[\d:.]+Z">', accepted), 'Sign-up omitted the UTC acceptance timestamp'
+check_after_deploy(base + '/pricing', 404)
 check_after_deploy(base + '/shell-smoke-missing', 404)
 check_after_deploy(base + '/shell-smoke-missing', 404, fallback=True)

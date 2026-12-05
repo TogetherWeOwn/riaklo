@@ -32,3 +32,10 @@ name = "ts-riaklo"
 workers_dev = true
 preview_urls = false
 routes = []
+
+[env.production.vars]
+PRICING_PAGE_ENABLED = "false"
+ACCOUNT_SIGNUP_URL = "https://account.riaklo.com/signin"
+
+[env.test.vars]
+ACCOUNT_SIGNUP_URL = "https://account.riaklo.com/signin"
