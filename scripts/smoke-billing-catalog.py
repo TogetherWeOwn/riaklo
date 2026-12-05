@@ -1,0 +1,134 @@
+"""Verify the repriced catalog on an isolated workers.dev site with Stripe test Checkout."""
+
+import argparse
+from contextlib import ExitStack
+import json
+from pathlib import Path
+import re
+from tempfile import TemporaryDirectory
+
+from paid_smoke import API, ROOT, Core, Site, Stripe, check, http, revision, run_build
+
+
+GB = 1_000_000_000
+APPS = ["drive", "docs", "sheets"]
+OFFERS = {
+    "drive": (600, 100, ["drive"]),
+    "docs": (500, 10, ["docs"]),
+    "sheets": (500, 10, ["sheets"]),
+    "bundle": (1200, 250, APPS),
+}
+JSON_HEADERS = {"Content-Type": "application/json"}
+STORAGE = "/billing/v1/storage"
+
+
+def verify_offers(core):
+    catalog, request_id = core.billing("/billing/v1/offers")
+    offers = {
+        row["plan"]: (row["monthly_cents"], row["included_storage_bytes"], row["apps"])
+        for row in catalog["offers"]
+    }
+    expected = {plan: (cents, gb * GB, apps) for plan, (cents, gb, apps) in OFFERS.items()}
+    check(catalog["currency"] == "usd" and offers == expected, "Unexpected launched USD offers", request_id)
+    print(f"Core catalog verified for Drive, Docs, Sheets and the bundle ({request_id})", flush=True)
+
+
+def buy(core, stripe, plan):
+    checkout, request_id = core.billing(
+        "/billing/checkout", method="POST", headers=JSON_HEADERS, body=json.dumps({"plan": plan}).encode(),
+    )
+    stripe.pay(checkout["url"], core.origin, core.email, request_id)
+    return stripe.receipt(OFFERS[plan][0], core.email)
+
+
+def verify_metering(core):
+    status, request_id = core.billing(STORAGE)
+    included = 120 * GB
+    retained = 125 * GB
+    cap = 3
+    limit = included + cap * GB
+    start, end = status["period_start"], status["period_end"]
+    check(status["storage_limit_bytes"] == included and status["accepted_at"] is None,
+          "Extra capacity was available without consent", request_id)
+    # This synthetic opening balance includes already-retained data above the proposed cap.
+    raw, request_id = http(
+        "Core opening storage snapshot", core.origin + STORAGE + "/snapshots", method="POST",
+        token=core.writer, headers=JSON_HEADERS, body=json.dumps({
+            "subject": core.subject, "id": "opening", "at": start, "sequence": 0, "total_bytes": retained,
+        }).encode(),
+    )
+    check(json.loads(raw).get("recorded") is True, "Core did not record the opening balance", request_id)
+
+    def estimate_cents(at):
+        # 5 cents per GB-month, prorated from consent and rounded half up.
+        seconds = end - start
+        numerator = 5 * cap * (end - at)
+        return (2 * numerator + seconds) // (2 * seconds)
+
+    quote, request_id = core.billing(
+        STORAGE + "/quote", method="POST", headers=JSON_HEADERS, body=json.dumps({"extra_storage_gb": cap}).encode(),
+    )
+    projected_at = quote["projection_starts_at"]
+    check(quote["currency"] == "usd" and quote["rate_microusd_per_gb_month"] == 50_000
+          and quote["included_storage_bytes"] == included and quote["retained_bytes"] == retained
+          and quote["storage_limit_bytes"] == limit and quote["extra_storage_gb"] == cap
+          and int(quote["gb_month_byte_seconds"]) == GB * (end - start)
+          and int(quote["projected_overage_byte_seconds"]) == (retained - included) * (end - projected_at)
+          and quote["projected_charge_cents"] == estimate_cents(projected_at),
+          "Storage quote did not match the pooled allowance, retained usage and capped estimate", request_id)
+    print(f"Core quoted usage and the time-weighted $0.05/GB-month rate ({request_id})", flush=True)
+
+    activation, request_id = core.billing(
+        STORAGE + "/activate", method="POST", headers=JSON_HEADERS,
+        body=json.dumps({"quote_id": quote["quote_id"]}).encode(),
+    )
+    accepted_at = activation["accepted_at"]
+    check(projected_at <= accepted_at < end, "Storage quote acceptance was outside the billing window", request_id)
+    status, request_id = core.billing(STORAGE)
+    check(status["accepted_at"] == accepted_at and status["extra_storage_gb"] == cap and not status["suspended"]
+          and status["storage_limit_bytes"] == limit and status["retained_bytes"] == retained
+          and status["projected_charge_cents"] == estimate_cents(accepted_at),
+          "Active storage status did not match the accepted cap, usage and estimate", request_id)
+    print(f"Core returned the accepted 123 GB write limit and current estimate ({request_id})", flush=True)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("lane", help="Fresh test-site key, such as pr123 or catalogv2rehearsal")
+    args = parser.parse_args()
+    if not re.fullmatch(r"(?:pr[1-9][0-9]{0,9}|catalogv2[a-z0-9]{1,18})", args.lane):
+        parser.error("Use a PR key or a lowercase row slug beginning with catalogv2")
+
+    sha = revision(ROOT)
+    run_build(API, "worker-build", "--release", ".", "--locked")
+    with TemporaryDirectory(prefix="billing-catalog-smoke-") as temp, ExitStack() as cleanup:
+        site = Site(Path(temp), args.lane, cleanup)
+        stripe = Stripe(cleanup)
+        core = Core(site, stripe, sha, launched_apps=APPS, metering=True)
+        core.verify_bad_webhook()
+        verify_offers(core)
+        core.expect_entitlement("unpaid")
+        subscriptions = []
+        pool = 0
+        for index, app in enumerate(APPS, start=1):
+            subscriptions.append(buy(core, stripe, app))
+            pool += OFFERS[app][1] * GB
+            active = APPS[:index]
+            core.expect_plans(active, active, pool, active, f"{app} added to the shared pool")
+        verify_metering(core)
+        for subscription in subscriptions:
+            stripe.cancel(subscription)
+        core.expect_plans([], [], 0, APPS, "standalones canceled with export access")
+        status, request_id = core.billing(STORAGE)
+        check(status["suspended"] and status["storage_limit_bytes"] == 0,
+              "Canceled plans left the old storage cap active", request_id)
+
+        bundle = buy(core, stripe, "bundle")
+        core.expect_plans(["bundle"], APPS, 250 * GB, APPS, "bundle with one 250 GB pool")
+        stripe.cancel(bundle)
+        core.expect_plans([], [], 0, APPS, "bundle canceled with export access")
+    print("Billing catalog smoke passed and the isolated site was deleted.", flush=True)
+
+
+if __name__ == "__main__":
+    main()
