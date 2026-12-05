@@ -9,7 +9,6 @@ crate-type = ["cdylib"]
 
 [dependencies]
 suite-core = { path = "../../crates/core" }
-kofra-s3 = { path = "../../crates/kofra-s3", features = ["workers"] }
 base64 = "0.22"
 chrono = { version = "0.4", default-features = false, features = ["serde"] }
 futures-util = "0.3"
@@ -25,3 +24,6 @@ url = "2"
 wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4"
 worker = { version = "0.9", features = ["d1"] }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+kofra-s3 = { path = "../../crates/kofra-s3", features = ["workers"] }

@@ -76,8 +76,10 @@ We are based in Texas, USA, and some providers are in the United States and else
 | Terms acceptance records | While your account is open and during the 30-day download window. Deleted with your account data |
 | Service logs and traces | 7 days |
 | Website measurement | Cloudflare keeps detailed data for 7 days and totals for up to 6 months |
+| Support email correspondence | Three years after the matter is closed |
 | Core support form cases | Scheduled deletion three years after the case is closed. Staff access audit entries are scheduled for deletion three years after they were created |
 | Drive support form messages, content reports and moderation action history | Scheduled deletion once the record is 1,095 days old |
+| Copyright notices, counter-notices and repeat-infringer records | For the life of the related account and three years after it closes |
 | Active Drive restrictions | We retain the account ID, target ID and restriction scope while a restriction is enforced. We delete this state when we lift the restriction, delete its file or share, or purge the account |
 | Drive invitations | We delete pending and used invitations linked to your account when Drive purges the account. Scheduled cleanup deletes unused invitations after expiry or revocation |
 | Content download cooldown record | Deleted about 24 hours after your last suite content download starts |

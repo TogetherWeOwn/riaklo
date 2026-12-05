@@ -14,7 +14,8 @@ from urllib.request import Request, urlopen
 from uuid import UUID
 
 
-TOKEN = re.compile(r"[A-Za-z0-9_-]{43}\Z")
+# The last base64url character of a 32-byte value must have zero padding bits.
+TOKEN = re.compile(r"[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]\Z")
 CLIENT = re.compile(r"[A-Za-z0-9_-]{1,64}\Z")
 IDENTIFIER = re.compile(r"[a-z][a-z0-9_]{0,62}\Z")
 PAGE = 100
@@ -136,9 +137,15 @@ def replay(db, closures, clients, core_restored, now):
         db.query("INSERT INTO account_tombstones (sub) VALUES (?) ON CONFLICT(sub) DO NOTHING", sub)
 
 
-def check(db, closures, now):
+def check(db, closures, now, core_restored=False):
     failures = 0
     pending = 0
+    if core_restored:
+        credentials, = db.query("""
+          SELECT EXISTS (SELECT 1 FROM auth_sessions) AS sessions,
+                 EXISTS (SELECT 1 FROM signin_flows) AS signins
+        """)
+        failures = credentials["sessions"] + credentials["signins"]
     for row in closures:
         sub = row["sub"]
         if needs_purge(row, now):
@@ -231,7 +238,7 @@ def main():
         return True
     if json.loads(args.replay_receipt.read_text()) != receipt:
         raise ValueError("Replay receipt does not match the evidence, database and selected consumers")
-    return check(db, manifest["closures"], now)
+    return check(db, manifest["closures"], now, args.core_restored)
 
 
 if __name__ == "__main__":

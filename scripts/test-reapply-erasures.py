@@ -13,7 +13,7 @@ spec.loader.exec_module(recovery)
 
 SUB = "s" * 43
 WINDOW = "w" * 43
-ID = "i" * 43
+ID = "i" * 42 + "A"
 
 
 class Database:
@@ -60,6 +60,15 @@ class ReapplyErasures(unittest.TestCase):
             self.assertTrue(recovery.check(restored, manifest["closures"], 400))
             self.assertFalse(recovery.check(restored, manifest["closures"], 500))
             self.assertEqual(restored.query("SELECT sub FROM account_tombstones"), [{"sub": SUB}])
+
+    def test_core_restore_check_rejects_resurrected_credentials_without_closures(self):
+        db = Database()
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertFalse(recovery.check(db, [], 400, True))
+            db.query("DELETE FROM auth_sessions")
+            self.assertFalse(recovery.check(db, [], 400, True))
+            recovery.replay(db, [], set(), True, 400)
+            self.assertTrue(recovery.check(db, [], 400, True))
 
     def test_deleted_row_check_fails_if_data_returns_or_key_is_wrong(self):
         db = Database()

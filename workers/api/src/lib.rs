@@ -127,6 +127,11 @@ async fn scheduled(event: ScheduledEvent, env: Env, _ctx: ScheduleContext) {
             }
         }
     }
+    if auth::prune(&env).await.is_err() {
+        if let Ok(request_id) = request_id() {
+            console_error!("{request_id}");
+        }
+    }
     #[cfg(target_arch = "wasm32")]
     let multipart = if env
         .var("MULTIPART_RETENTION_ENABLED")
@@ -136,11 +141,6 @@ async fn scheduled(event: ScheduledEvent, env: Env, _ctx: ScheduleContext) {
     } else {
         Ok(())
     };
-    if auth::prune(env).await.is_err() {
-        if let Ok(request_id) = request_id() {
-            console_error!("{request_id}");
-        }
-    }
     #[cfg(target_arch = "wasm32")]
     if let Err(stage) = multipart {
         let id = request_id().unwrap_or_else(|_| wasm_bindgen::throw_str("Request ID unavailable"));

@@ -5,6 +5,7 @@ use worker::{console_error, console_log, Env};
 const MAX_AGE_SECONDS: i64 = 36 * 60 * 60;
 const PAGE_SIZE: u16 = 100;
 const MAX_PAGES: usize = 100;
+const MAX_ABORTS_PER_TICK: usize = 200;
 
 pub async fn run(env: &Env, scheduled_at: i64) -> Result<(), &'static str> {
     let get = |name| env.var(name).map(|v| v.to_string()).map_err(|_| "config");
@@ -42,7 +43,9 @@ pub async fn run(env: &Env, scheduled_at: i64) -> Result<(), &'static str> {
     let mut marker = None;
     let mut aborted = 0;
     let mut failures = 0;
-    for _ in 0..MAX_PAGES {
+    let mut remaining_aborts = MAX_ABORTS_PER_TICK;
+    let mut completed = false;
+    'pages: for _ in 0..MAX_PAGES {
         let page = client
             .list_multipart(&bucket, &prefix, marker.as_ref(), PAGE_SIZE)
             .await
@@ -61,6 +64,10 @@ pub async fn run(env: &Env, scheduled_at: i64) -> Result<(), &'static str> {
             {
                 continue;
             }
+            if remaining_aborts == 0 {
+                break 'pages;
+            }
+            remaining_aborts -= 1;
             match client
                 .abort_multipart(&bucket, &upload.key, &upload.upload_id)
                 .await
@@ -76,13 +83,20 @@ pub async fn run(env: &Env, scheduled_at: i64) -> Result<(), &'static str> {
         }
         marker = page.next;
         if marker.is_none() {
-            if failures != 0 {
-                console_error!("multipart_retention | aborted={aborted} failures={failures}");
-                return Err("abort or initiation time");
-            }
-            console_log!("multipart_retention | aborted={aborted}");
-            return Ok(());
+            completed = true;
+            break;
         }
     }
-    Err("page limit")
+    if failures != 0 {
+        console_error!("multipart_retention | aborted={aborted} failures={failures}");
+        return Err("abort or initiation time");
+    }
+    if !completed && remaining_aborts != 0 {
+        return Err("page limit");
+    }
+    console_log!(
+        "multipart_retention | aborted={aborted} deferred={}",
+        !completed
+    );
+    Ok(())
 }

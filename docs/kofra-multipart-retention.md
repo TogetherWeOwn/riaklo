@@ -17,8 +17,9 @@ slash). Set `MULTIPART_RETENTION_ACCESS_KEY_ID` and
 `MULTIPART_RETENTION_SECRET_ACCESS_KEY` as Worker secrets. Use a Riaklo customer
 key authorized to list multipart uploads and abort them in that prefix. Set
 `MULTIPART_RETENTION_ENABLED=true` and keep the five-minute Core API trigger.
-The scheduled event reports counts and a request ID on failure. Investigate
-failed runs before any upload approaches 48 hours.
+Account cleanup runs before Kofra requests. Each tick attempts up to 200
+aborts and logs when it leaves work for another tick. Investigate backlog or
+failures before an upload approaches 48 hours. Failures include a request ID.
 
 ## Verify the test site
 

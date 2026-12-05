@@ -108,6 +108,11 @@ database uses the Time Travel storage backend.
    Pass the same consumers and `--core-restored` option to verification that
    you used for replay. Check object absence via the customer storage credentials and verify there
    are no restored file references, readable shares or unprocessed purges.
+   For a Core restore, verification also checks that no sessions or pending
+   sign-in flows remain. Every outstanding delivery needs confirmation. If a
+   consumer is paused, enable just its recovery processing while reads stay
+   isolated. For a retired consumer, complete and document deletion in its
+   former stores before acknowledging the delivery.
    Verify schema, foreign keys, surviving records and affected app reads at
    their normal access levels. Reconcile other changes since the bookmark
    such as external billing events separately. Record the restore bookmark,
