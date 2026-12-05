@@ -12,7 +12,7 @@ Your {APP_NAME} account (account.riaklo.com) is also how you sign in to Kofra Ma
 
 ## 3. Two kinds of data
 - **Your account data**: who you are as our member, how you pay and how you use the service. We decide how it is used, and this policy explains how.
-- **Your content** includes your Drive files and their names and folders, your Docs documents and your Sheets spreadsheets, including formulas and saved versions. We process it to provide the service to you, including saving, opening, calculating and exporting your content. We do not scan or sell your content, and we never use Drive, Docs or Sheets content to train AI models. Section 6 explains when limited access is allowed. If your content contains other people's personal data, you are responsible for having it.
+- **Your content** includes your Drive files and their names and folders, your Docs documents and your Sheets spreadsheets, including formulas and saved versions. We use your content only to provide the service to you or for the limited purposes in Section 6. Providing the service includes saving, opening, calculating and exporting your content. We do not look at or analyse your content outside those purposes. We do not scan or sell your content, and we never use Drive, Docs or Sheets content to train AI models. If your content contains other people's personal data, you are responsible for having it.
 
 ## 4. What we collect
 - **Account:** your email address and the passkeys you set up. For a passkey we store only its public key; the private key never leaves your device. We store no passwords. We also keep the date you accepted our Terms and which version you accepted.
@@ -76,13 +76,13 @@ We are based in Texas, USA, and some providers are in the United States and else
 | Service logs and traces | 7 days |
 | Website measurement | Cloudflare keeps detailed data for 7 days and totals for up to 6 months |
 | Support emails and content reports | 3 years after the matter is closed. Copyright notices and counter-notices are kept for the life of the related account + 3 years (repeat-infringer records) |
-| Content download cooldown record | Cleared starting 24 hours after your last admitted suite download |
+| Content download cooldown record | Deleted about 24 hours after your last suite content download starts |
 | Totals not linked to any person (for example total storage per day across all members) | Indefinitely |
 
 We keep data longer only where the law requires it or to deal with a legal claim, and only for that purpose.
 
 ## 10. Security
-We use encryption in transit (TLS) and at rest, with a separate key for each stored file. Sign-in uses passkeys and single-use sign-in links that expire after a few minutes. You can see your active sessions and sign out of all of them. Staff access is limited to what each task needs, we keep security logs, and our backups are tested. No system is perfectly secure. If a breach puts you at risk, we will tell you and the authorities as the law requires.
+We use encryption in transit (TLS) and at rest, with a separate key for each stored Drive file, Docs version and Sheets version. Sign-in uses passkeys and single-use sign-in links that expire after a few minutes. You can see your active sessions and sign out of all of them. Staff access is limited to what each task needs, we keep security logs, and our backups are tested. No system is perfectly secure. If a breach puts you at risk, we will tell you and the authorities as the law requires.
 
 ## 11. Your rights
 Wherever you live, you can ask us to **access, correct, export or delete** your personal data, and to stop product emails. In the EU, EEA, UK and Switzerland you can also **object** to uses based on legitimate interests, **restrict** use, **withdraw consent** at any time, and **complain** to your data protection authority. US state residents (for example California, Colorado, Virginia) have the rights their state gives, including the rights to know, delete and correct, and to opt out of sale, sharing or targeted advertising. We do none of those, and we honour Global Privacy Control signals. We will not treat you differently for using your rights.
@@ -97,7 +97,7 @@ The ZIP excludes earlier versions, stored Sheets formulas, and account, billing 
 
 ### Support
 
-For help with Drive, Docs, Sheets or a download, email {SUPPORT_EMAIL}. Include your reply address, the request ID shown on the page, the time of the problem and a short description. Leave out passwords, sign-in links and private content. Only staff assigned to your case can access those details, and we log their access. To request a copy or deletion of your support data, email {PRIVACY_EMAIL}.
+For help with Drive, Docs, Sheets or a download, email {SUPPORT_EMAIL}. Include your reply address, the request ID shown on the page, the time of the problem and a short description. Leave out passwords, sign-in links and private content. Only staff assigned to your case can access your support request, and we log their access. To request a copy or deletion of your support data, email {PRIVACY_EMAIL}.
 
 ## 12. Age
 {APP_NAME} is for people aged 18 or over. We do not knowingly collect data from anyone under 18. If we learn that we have, we close the account and delete the data.
