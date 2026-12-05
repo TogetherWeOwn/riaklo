@@ -3,7 +3,7 @@
   "artifacts": {
     "core-api": {
       "path": "workers/api/build/index_bg.wasm",
-      "gzip_bytes": 562161
+      "gzip_bytes": 563888
     }
   }
 }
