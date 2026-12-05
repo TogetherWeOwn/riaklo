@@ -62,6 +62,10 @@ jobs:
         run: PYTHONPATH=.github/scripts python3 -B -m unittest discover -s .github/scripts/tests -p 'test_retry_cancelled_ci.py'
       - name: Test the footprint report
         run: PYTHONPATH=.github/scripts python3 -B -m unittest discover -s .github/scripts/tests -p 'test_footprint.py'
+      - name: Test the load ceiling harness
+        run: |
+          PYTHONPATH=.github/scripts python3 -B -m unittest discover -s .github/scripts/tests -p 'test_load_ceiling.py'
+          node --test workers/api/tests/load-journey.test.mjs
       - name: Test the test-site sweeper
         if: steps.areas.outputs.sweeper == 'true'
         run: PYTHONPATH=.github/scripts python3 -B -m unittest discover -s .github/scripts/tests -p 'test_test_site_sweep.py'
