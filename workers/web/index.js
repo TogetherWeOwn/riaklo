@@ -1,6 +1,8 @@
 import { WorkerEntrypoint, withEnv } from 'cloudflare:workers';
 import app from '../../.svelte-kit/cloudflare/worker/index.js';
 import errorPage from '../../src/error.html';
+import { cleanSupportUrl } from '../../src/lib/support-navigation.js';
+import { maintainSupport } from './support/lifecycle.js';
 
 function isHtml(value) {
   return value?.startsWith('text/html');
@@ -63,11 +65,15 @@ export class SessionPage extends WorkerEntrypoint {
 export default {
   async fetch(request, env) {
     const requestId = crypto.randomUUID();
+    const cleanup = cleanSupportUrl(request, requestId);
+    if (cleanup) return cleanup;
+    const url = new URL(request.url);
+    const headers = new Headers(request.headers);
+    headers.set('x-request-id', requestId);
     let response;
     try {
-      response = await app.fetch(request, env);
-    } catch (error) {
-      console.error('Web Worker request failed', { requestId, error });
+      response = await app.fetch(new Request(request, { headers }), env);
+    } catch {
       response = fallback(500);
     }
 
@@ -84,11 +90,24 @@ export default {
     const result = new Response(response.body, response);
     result.headers.set('x-request-id', requestId);
     if (env.GIT_SHA) result.headers.set('x-app-revision', env.GIT_SHA);
+    if (url.pathname.startsWith('/support/')) {
+      result.headers.set('cache-control', 'no-store');
+      result.headers.set('referrer-policy', 'same-origin');
+      result.headers.set('x-robots-tag', 'noindex, nofollow');
+    }
     if (failed) {
       result.headers.set('cache-control', 'no-store');
       console.warn('Web request returned an error', { requestId, status: result.status });
     }
 
     return decorateHtml(result, env.CF_WEB_ANALYTICS_TOKEN, requestId);
+  },
+
+  async scheduled(_event, env) {
+    try {
+      await maintainSupport(env);
+    } catch {
+      throw new Error('Support maintenance failed.');
+    }
   }
 };

@@ -1,0 +1,137 @@
+import { createRemoteJWKSet, jwtVerify } from 'jose';
+
+export interface SupportEnv {
+  SUPPORT_INTAKE_ENABLED?: string;
+  SUPPORT_RATE_LIMIT?: RateLimit;
+  SUPPORT_DB?: D1Database;
+  SUPPORT_EMAIL_ROUTE?: SendEmail;
+  SUPPORT_EMAIL_FROM?: string;
+  SUPPORT_EMAIL?: string;
+  SUPPORT_ACCESS_ISSUER?: string;
+  SUPPORT_ACCESS_AUD?: string;
+}
+
+const requestIdPattern = /^(?:[a-f0-9]{32}|[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})$/i;
+const caseIdPattern = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
+const emailPattern = /^[a-z0-9.!#$%&'*+/=?^_`{|}~-]+@(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/i;
+
+function isEmail(value: string) {
+  return value.length <= 254 && emailPattern.test(value);
+}
+
+export function intakeReady(env: SupportEnv) {
+  return env.SUPPORT_INTAKE_ENABLED === 'true'
+    && Boolean(env.SUPPORT_DB && env.SUPPORT_EMAIL_ROUTE && env.SUPPORT_RATE_LIMIT)
+    && isEmail(env.SUPPORT_EMAIL_FROM ?? '')
+    && isEmail(env.SUPPORT_EMAIL ?? '');
+}
+
+export async function boundedBody(request: Request) {
+  const reader = request.body?.getReader();
+  if (!reader) return null;
+  const bytes = new Uint8Array(8192);
+  let length = 0;
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) return new TextDecoder().decode(bytes.subarray(0, length));
+    if (value.length > bytes.length - length) {
+      await reader.cancel();
+      return null;
+    }
+    bytes.set(value, length);
+    length += value.length;
+  }
+}
+
+export function parseReport(form: URLSearchParams) {
+  const keys = ['replyAddress', 'requestId', 'incidentTime', 'description'];
+  if (form.size !== keys.length || keys.some((key) => form.getAll(key).length !== 1)) return null;
+
+  const replyAddress = form.get('replyAddress')!.trim();
+  const requestId = form.get('requestId')!.trim().toLowerCase();
+  const time = form.get('incidentTime')!.trim();
+  const description = form.get('description')!.replaceAll('\r\n', '\n').trim();
+  if (!isEmail(replyAddress) || !requestIdPattern.test(requestId)) return null;
+  if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(time)) return null;
+  const date = new Date(`${time}:00Z`);
+  if (!Number.isFinite(date.valueOf()) || date.toISOString().slice(0, 16) !== time) return null;
+  if (!description || description.length > 500 || /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(description)) return null;
+  return { replyAddress, requestId, incidentTime: date.toISOString(), description };
+}
+
+let accessKeys: { issuer: string; jwks: ReturnType<typeof createRemoteJWKSet> } | undefined;
+
+export async function staffActor(request: Request, env: SupportEnv) {
+  const issuer = env.SUPPORT_ACCESS_ISSUER;
+  const audience = env.SUPPORT_ACCESS_AUD;
+  const token = request.headers.get('cf-access-jwt-assertion');
+  if (!issuer || !/^https:\/\/[a-z\d-]+\.cloudflareaccess\.com$/.test(issuer) || !audience || !token) {
+    return null;
+  }
+  try {
+    if (accessKeys?.issuer !== issuer) {
+      accessKeys = { issuer, jwks: createRemoteJWKSet(new URL('/cdn-cgi/access/certs', issuer)) };
+    }
+    const { payload } = await jwtVerify(token, accessKeys.jwks, {
+      issuer, audience, algorithms: ['RS256'], requiredClaims: ['sub', 'exp', 'iat']
+    });
+    return typeof payload.email === 'string' && isEmail(payload.email) && payload.sub ? payload.sub : null;
+  } catch {
+    return null;
+  }
+}
+
+const visible = "(purge_at IS NULL OR purge_at > datetime('now'))";
+const fields = 'id, reply_address, request_id, incident_time, description, closed_at';
+
+export async function supportOperation(db: D1Database, actor: string, value: unknown) {
+  if (!value || typeof value !== 'object' || !('operation' in value)) return null;
+  const operation = value.operation;
+  if (operation === 'find') {
+    if ('query' in value && typeof value.query !== 'string') return null;
+    if ('after' in value && typeof value.after !== 'string') return null;
+    const query = 'query' in value ? (value.query as string).toLowerCase() : '';
+    const after = 'after' in value ? (value.after as string).toLowerCase() : '';
+    if (after && !caseIdPattern.test(after)) return null;
+    const match = query === '' ? 'closed_at IS NULL'
+      : isEmail(query) ? 'reply_address = ?'
+      : caseIdPattern.test(query) ? '(id = ? OR request_id = ?)'
+      : requestIdPattern.test(query) ? 'request_id = ?' : null;
+    if (!match) return null;
+    const where = `${match} AND id > ? AND ${visible} ORDER BY id LIMIT 100`;
+    const args = caseIdPattern.test(query) ? [query, query, after] : query ? [query, after] : [after];
+    const [page] = await db.batch([
+      db.prepare(`SELECT ${fields} FROM support_cases WHERE ${where}`).bind(...args),
+      db.prepare(`WITH matched AS (SELECT id FROM support_cases WHERE ${where})
+        INSERT INTO support_access_log (actor, operation, case_id, result_count)
+        SELECT ?, 'find', matched.id, matched.id IS NOT NULL FROM (SELECT 1)
+        LEFT JOIN matched ON 1`).bind(...args, actor)
+    ]);
+    return { reports: page.results };
+  }
+  if (operation !== 'export' && operation !== 'close' && operation !== 'delete') return null;
+  if (!('id' in value) || typeof value.id !== 'string') return null;
+  const id = value.id.toLowerCase();
+  if (!caseIdPattern.test(id)) return null;
+
+  if (operation === 'export') {
+    const [selected] = await db.batch([
+      db.prepare(`SELECT ${fields} FROM support_cases WHERE id = ? AND ${visible}`).bind(id),
+      db.prepare(`INSERT INTO support_access_log (actor, operation, case_id, result_count)
+        SELECT ?, 'export', ?, count(*) FROM support_cases WHERE id = ? AND ${visible}`)
+        .bind(actor, id, id)
+    ]);
+    return { report: selected.results[0] ?? null };
+  }
+
+  const statement = operation === 'close'
+    ? `UPDATE support_cases SET closed_at = datetime('now'), purge_at = datetime('now', '+3 years', 'floor')
+        WHERE id = ? AND closed_at IS NULL`
+    : 'DELETE FROM support_cases WHERE id = ?';
+  const [changed] = await db.batch([
+    db.prepare(statement).bind(id),
+    db.prepare(`INSERT INTO support_access_log (actor, operation, case_id, result_count)
+      VALUES (?, ?, ?, changes())`).bind(actor, operation, id)
+  ]);
+  return { changed: changed.meta.changes === 1 };
+}

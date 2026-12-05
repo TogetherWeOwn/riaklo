@@ -115,3 +115,4 @@ if 'Synthetic sign-up preview' in html:
 check_after_deploy(base + '/shell-smoke-missing', 404)
 check_after_deploy(base + '/shell-smoke-missing', 404, fallback=True)
 check_after_deploy(base + '/account/sessions', 404)
+check_after_deploy(base + '/support/report', 200, title='Report a problem')
