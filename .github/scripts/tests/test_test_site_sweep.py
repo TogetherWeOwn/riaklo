@@ -22,10 +22,11 @@ class FakeCF:
             return False, 409, {}
         return True, 200, {}
 
-def run(cf, *args, prs=None):
+def run(cf, *args, prs=None, rum_cf=None):
     out = io.StringIO()
     with contextlib.redirect_stdout(out):
-        rc = S.main(["--project", "sonari", *args], cf=cf, now=NOW, pr_lookup=lambda n: (prs or {}).get(n, "open"))
+        rc = S.main(["--project", "sonari", *args], cf=cf, now=NOW,
+                    pr_lookup=lambda n: (prs or {}).get(n, "open"), rum_cf=rum_cf)
     return rc, out.getvalue()
 
 class T(unittest.TestCase):
@@ -191,3 +192,38 @@ class Stateless(unittest.TestCase):
                 with self.assertRaises(SystemExit):
                     run(cf, "--workers-only", "--apply", "--delete-site", "--only", key)
         self.assertEqual(cf.deleted, [])
+
+
+class WebAnalytics(unittest.TestCase):
+    def test_sweep_only_deletes_due_manual_registrations_for_this_account(self):
+        cf = FakeCF(scripts=[{"id": "ts-sonari-active-web", "created_on": iso(30), "modified_on": iso(1)}])
+        cf.http = lambda *a: (200, {"result": {"subdomain": "testacct"}})
+        rum = FakeCF()
+        hosts = [
+            ("ts-sonari-pr42-web.testacct.workers.dev", iso(1), {}),
+            ("ts-sonari-orphan-web.testacct.workers.dev", iso(25), {}),
+            ("ts-sonari-active-web.testacct.workers.dev", iso(30), {}),
+            ("ts-sonari-new-web.testacct.workers.dev", iso(1), {}),
+            ("testacct.workers.dev", iso(100), {}),
+            ("sonari-production.testacct.workers.dev", iso(100), {}),
+            ("ts-sonari-prod-web.example.com", iso(100), {}),
+            ("ts-sonari-other-web.otheracct.workers.dev", iso(100), {}),
+            ("ts-sonari-zoned-web.testacct.workers.dev", iso(100), {"ruleset": {"zone_tag": "z"}}),
+        ]
+        rum.data["rum/site_info/list"] = [
+            {"host": host, "site_tag": f"{index:032x}", "auto_install": False, "created": created, **extra}
+            for index, (host, created, extra) in enumerate(hosts)
+        ]
+        rc, _ = run(cf, "--workers-only", "--with-web-analytics", "--apply", prs={42: "merged"}, rum_cf=rum)
+        self.assertEqual(rc, 0)
+        self.assertEqual(cf.deleted, [])
+        self.assertEqual(rum.deleted, [f"rum/site_info/{index:032x}" for index in (0, 1)])
+
+    def test_list_permission_error_still_sweeps_workers_and_fails_the_job(self):
+        cf = FakeCF(scripts=[{"id": "ts-sonari-orphan-web", "created_on": iso(30)}])
+        cf.http = lambda *a: (200, {"result": {"subdomain": "testacct"}})
+        rum = S.Cloudflare("rum-token", "acct", http=lambda *a: (403, {"errors": [{"code": 10000}]}))
+        rc, output = run(cf, "--workers-only", "--with-web-analytics", "--apply", rum_cf=rum)
+        self.assertEqual(rc, 1)
+        self.assertIn("GET rum/site_info/list: HTTP 403", output)
+        self.assertEqual(cf.deleted, ["workers/scripts/ts-sonari-orphan-web?force=true"])

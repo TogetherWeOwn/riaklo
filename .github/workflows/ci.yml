@@ -20,9 +20,6 @@ on:
       test_run:
         description: Successful CI run ID for an open same-repository PR or the exact main commit
         type: string
-      test_beacon:
-        description: Public Web Analytics site token registered for this workers.dev test host
-        type: string
       test_pricing:
         description: Enable synthetic catalog pricing on this test site
         type: boolean
@@ -226,11 +223,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           LANE: ${{ inputs.lane }}
           TEST_RUN: ${{ inputs.test_run }}
-          TEST_BEACON: ${{ inputs.test_beacon }}
           STAGING_RUN: ${{ inputs.staging_run }}
           RELEASE_RECORD: ${{ inputs.release_record }}
         run: |
-          [[ "$LANE" =~ ^[a-z0-9]{1,32}$ && "$TEST_RUN" =~ ^[0-9]+$ && "$TEST_BEACON" =~ ^[0-9a-fA-F]{32}$ ]]
+          [[ "$LANE" =~ ^[a-z0-9]{1,32}$ && "$TEST_RUN" =~ ^[0-9]+$ ]]
           [[ -z "$STAGING_RUN" && -z "$RELEASE_RECORD" ]]
           run="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$TEST_RUN")"
           revision="$(jq -er --arg repo "$GITHUB_REPOSITORY" '
@@ -283,7 +279,7 @@ jobs:
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
-          CF_WEB_ANALYTICS_TOKEN: ${{ inputs.test_beacon }}
+          CF_WEB_ANALYTICS_TOKEN: ${{ vars.CF_WEB_ANALYTICS_TOKEN }}
           GIT_SHA: ${{ steps.candidate.outputs.revision }}
           LANE: ${{ inputs.lane }}
           TEST_PRICING: ${{ inputs.test_pricing }}
@@ -308,9 +304,8 @@ jobs:
           STAGING_RUN: ${{ inputs.staging_run }}
           RELEASE_RECORD: ${{ inputs.release_record }}
           TEST_RUN: ${{ inputs.test_run }}
-          TEST_BEACON: ${{ inputs.test_beacon }}
         run: |
-          [[ -z "$TEST_RUN" && -z "$TEST_BEACON" ]]
+          [[ -z "$TEST_RUN" ]]
           [[ "$STAGING_RUN" =~ ^[0-9]+$ ]]
           [[ "$RELEASE_RECORD" =~ ^(mcp:[0-9a-f-]{36}|https://[^[:space:]]+)$ ]]
           gh api "repos/$GITHUB_REPOSITORY/actions/runs/$STAGING_RUN" |

@@ -8,7 +8,7 @@ Import `Shell` from `suite-web-shell/Shell.svelte` and wrap the root layout's ch
 
 - Run `npm ci`, `npm run check`, and `npm run build` from the core root. Use `npm run worker:dev -- --var APP_NAME:<name>` to serve the compiled Worker locally.
 - Main CI deploys and smoke-tests the exact main web build on workers.dev. The check verifies the revision, the return status, the configured Web Analytics beacon, and a matching visible and response-header request ID on error pages.
-- The deployment reads the shared `APP_NAME` from the API Worker configuration. GitHub's `staging` and `production` environments allow only `main`. Each uses the `CLOUDFLARE_API_TOKEN` environment secret and the `CLOUDFLARE_ACCOUNT_ID`, `CF_WEB_ANALYTICS_TOKEN`, and `WEB_URL` environment variables. Register a Cloudflare Web Analytics site for each hostname in manual installation mode.
+- The deployment reads the shared `APP_NAME` from the API Worker configuration. GitHub's `staging` and `production` environments allow only `main`. Each uses the `CLOUDFLARE_API_TOKEN` environment secret and the `CLOUDFLARE_ACCOUNT_ID`, `CF_WEB_ANALYTICS_TOKEN`, and `WEB_URL` environment variables. Production uses a dedicated manual Web Analytics site for its hostname.
 - For production, record the §2 step 8 evidence and release reviewer approval in the releasing T3 thread before dispatching CI on `main`. Supply that thread link and the successful main staging run ID. The workflow verifies the run and SHA, downloads the staged web build, and deploys to the configured custom domain. Record the previous Worker version for rollback before deploying, then watch errors and health for at least 30 minutes as required by the release gate.
 
 ## Legal documents
@@ -27,6 +27,8 @@ The `/signup` preview exercises the Terms form and server-issued acceptance reco
 
 ## Isolated test sites
 
-Run CI from `main` with `lane` set to `pr<N>` or a lowercase, hyphen-free row slug. Supply the successful PR CI `test_run` ID that published `web-test-site` and the public `test_beacon` token for the exact `ts-riaklo-<lane>-web.<account>.workers.dev` hostname. The deployment uses the PR's prebuilt Worker and assets on that hostname. Credentials and deployment config come from main. The web shell is stateless, so its test site needs only the Worker.
+Run CI from `main` with `lane` set to `pr<N>` or a lowercase, hyphen-free row slug. Supply a successful `test_run` ID that published the Worker artifact. The deployment uses its prebuilt Worker and assets on `ts-riaklo-<lane>-web.<account>.workers.dev`. Credentials and deployment config come from main.
 
-The job records the smoke result and deletes its Worker. Remove the test hostname's Web Analytics registration after recording the proof. The hourly `test-site-sweep` workflow catches Workers left by failed or interrupted runs. Enable the corresponding resource inventory and permissions in the sweep when the web shell starts binding per-site storage.
+Register one manual Web Analytics site for `<account>.workers.dev`. Cloudflare matches hostnames by suffix, so the tag serves main staging and isolated lanes across the suite. Set its public beacon token as the core GitHub `staging` environment variable `CF_WEB_ANALYTICS_TOKEN` and the Docs, Drive, and Sheets `staging` environment secret of the same name. Use the same token for direct account test deployments that take `CF_RUM_TOKEN`.
+
+The job records the smoke result and deletes its Worker. The hourly `test-site-sweep` workflow also removes leftover lane Workers and legacy per-lane Web Analytics registrations. Configure its dedicated `CLOUDFLARE_RUM_SWEEP_TOKEN` staging secret with **Account Settings Read** to list sites and **Account Settings Write** to delete expired registrations, scoped to the staging Cloudflare account. The sweep matches manually registered lane hosts on the verified workers.dev suffix.

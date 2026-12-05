@@ -75,7 +75,7 @@ def main():
         if not os.environ.get(name):
             parser.error(f"set {name} for the isolated staging account")
     if not re.fullmatch(r"[0-9a-fA-F]{32}", os.environ["CF_RUM_TOKEN"]):
-        parser.error("CF_RUM_TOKEN must be the test site's Web Analytics token")
+        parser.error("CF_RUM_TOKEN must be the suite's shared staging Web Analytics token")
     if run("git", "status", "--porcelain", capture_output=True).strip():
         parser.error("run from a clean checkout of the candidate commit")
     sha = run("git", "rev-parse", "HEAD", capture_output=True).strip()
