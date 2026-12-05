@@ -138,7 +138,9 @@ test('flag-off report page has RUM on its canonical URL and rejects submissions'
   const html = await page.text();
   const csp = page.headers.get('content-security-policy');
   const nonce = csp.match(/script-src 'nonce-([^']+)' 'strict-dynamic'/)[1];
-  assert.ok(html.includes(`<script nonce="${nonce}" defer src="https://static.cloudflareinsights.com/beacon.min.js"`));
+  const beacon = html.match(/<script\b[^>]*\ssrc="https:\/\/static\.cloudflareinsights\.com\/beacon\.min\.js"[^>]*>/)?.[0] ?? '';
+  assert.match(beacon, /\sdefer(?:\s|>)/);
+  assert.equal(beacon.match(/\snonce="([^"]+)"/)?.[1], nonce);
   assert.ok(csp.includes("connect-src 'self' https://cloudflareinsights.com"));
   assert.equal(page.headers.get('x-frame-options'), 'DENY');
   assert.match(html, /Reports are currently closed/);
