@@ -108,8 +108,10 @@ impl Billing<'_> {
         rows: &[EntitlementRow],
         view: &'a View<'a>,
     ) -> Result<serde_json::Value> {
-        let destinations = self.env.var("SUITE_APP_LINKS")?.to_string();
-        let destinations: BTreeMap<App, Destinations> = serde_json::from_str(&destinations)?;
+        let destinations = match self.env.var("SUITE_APP_LINKS") {
+            Ok(config) => serde_json::from_str(&config.to_string())?,
+            Err(_) => BTreeMap::new(),
+        };
         let (launcher, exports) = links(&destinations, catalog, view);
         let storage = if self.metering_enabled() {
             Some(self.storage_status(sub, catalog, rows, view).await?)

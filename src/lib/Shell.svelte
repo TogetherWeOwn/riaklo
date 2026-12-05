@@ -40,7 +40,6 @@
     bundle: 'Suite bundle'
   };
 
-  export { suiteLauncherV1 };
 </script>
 
 <script lang="ts">
@@ -52,12 +51,14 @@
     home = '/',
     navigation,
     footer,
+    launcherV1,
     children
   }: {
     appName: string;
     home?: string;
     navigation?: Snippet;
     footer?: Snippet;
+    launcherV1?: SuiteV1['launcher'];
     children: Snippet;
   } = $props();
 </script>
@@ -89,6 +90,9 @@
 
   <main class="container" id="main-content" tabindex="-1">
     {@render children()}
+    {#if launcherV1}
+      {@render suiteLauncherV1(launcherV1)}
+    {/if}
   </main>
   {#if footer}
     <footer>
