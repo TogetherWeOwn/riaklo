@@ -43,11 +43,11 @@ Workers Logs receive a summary with a request ID, counts, and USD totals. A mism
 
 ## Drive paid smoke
 
-The paired smoke uses freshly seeded synthetic accounts and a Stripe sandbox. It opens hosted Checkout through Drive, checks the Core entitlement and Stripe receipt, uploads a small file through Drive, and cancels the subscription in Stripe. The same signed-in workspace must then reject writes and export the original bytes. The smoke exercises cancellation via the sandbox API. It uses Drive's isolated storage fixture and records request IDs without writing checkout URLs, receipts, or credentials to the run output.
+The paired smoke uses freshly seeded synthetic accounts and a Stripe sandbox. It opens hosted Checkout through Drive and pays the exact session with the Stripe CLI test fixture flow. It checks the Core entitlement and Stripe receipt, uploads a small file through Drive, and cancels the subscription in Stripe. The same signed-in workspace must then reject writes and export the original bytes. The smoke exercises cancellation via the sandbox API. It uses Drive's isolated storage fixture and records request IDs without writing checkout URLs, receipts, or credentials to the run output. [Stripe CLI Checkout fixture](https://github.com/stripe/stripe-cli/blob/master/pkg/fixtures/triggers/checkout.session.completed.json)
 
-Use clean candidate checkouts of both repositories. Install the locked dependencies with `npm ci` in Core, `npm ci --prefix workers/api` in Core, and `npm ci --prefix web` in Drive. Build both Rust API Workers with `worker-build --release . --locked` from their `workers/api/` directories, then run `npm run build --prefix web` in Drive. Install Playwright Chromium with `npx --no-install playwright install chromium` in Core.
+Use clean candidate checkouts of both repositories. Install the locked dependencies with `npm ci` in Core, `npm ci --prefix workers/api` in Core, and `npm ci --prefix web` in Drive. Use Node 24 and install `worker-build` and the `wasm32-unknown-unknown` Rust target. The runner builds both Rust Workers and the Drive web Worker from the checked-out commits before provisioning the lane.
 
-Supply the staging credentials `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_API_TOKEN`, the shared staging `CF_WEB_ANALYTICS_TOKEN`, and a sandbox `STRIPE_TEST_SECRET_KEY` with Checkout, invoice, charge, customer, subscription and webhook endpoint access. From Drive, run this command with the absolute path to the Core checkout and a fresh lane slug.
+Supply the staging credentials `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_API_TOKEN`, the shared staging `CF_WEB_ANALYTICS_TOKEN`, and a sandbox `STRIPE_TEST_SECRET_KEY` with Checkout, payment method, invoice, charge, customer, subscription and webhook endpoint access. From Drive, run this command with the absolute path to the Core checkout and a fresh lane slug.
 
 ```sh
 python3 -B web/tests/paid_smoke.py /path/to/core drivepaidsmoke123

@@ -51,6 +51,19 @@ def check(condition, label, request_id):
         raise RuntimeError(f"{label}, request ID {request_id}")
 
 
+def read_json(raw, label, request_id):
+    try:
+        return json.loads(raw)
+    except ValueError:
+        raise RuntimeError(f"{label}: invalid JSON, request ID {request_id}") from None
+
+
+def run_build(directory, *args):
+    env = {key: value for key, value in os.environ.items() if key not in
+           {"STRIPE_TEST_SECRET_KEY", "CLOUDFLARE_API_TOKEN"}}
+    subprocess.run(args, cwd=directory, env=env, check=True)
+
+
 def revision(root):
     git = ("git", "-C", str(root))
     if subprocess.check_output((*git, "status", "--porcelain"), text=True).strip():
@@ -80,9 +93,12 @@ class Site:
                                headers={"Content-Type": "application/json"}, expected=expected)
         if expected == (404,) or not raw:
             return None
-        result = json.loads(raw)
-        check(result["success"], f"Cloudflare {method} failed", request_id)
-        return result["result"]
+        result = read_json(raw, "Cloudflare", request_id)
+        check(result.get("success") is True, f"Cloudflare {method} failed", request_id)
+        data = result["result"]
+        if path.endswith("/query"):
+            check(data and data[0].get("success") is True, "Cloudflare D1 statement failed", request_id)
+        return data
 
     def name(self, role):
         return f"{self.prefix}-{role}"
@@ -131,7 +147,7 @@ class Site:
         for attempt in range(20):
             try:
                 raw, request_id = http(f"{role} health", f"{origin}/health")
-                result = json.loads(raw)
+                result = read_json(raw, f"{role} health", request_id)
                 ready = (result.get("sha") == sha and result.get("ok") is True) if rust_api else (
                     result.get("revision") == sha and result.get("status") == "ok")
                 check(ready, f"{role} did not serve the expected revision", request_id)
@@ -156,14 +172,15 @@ class Stripe:
                                method=method, token=self.key, body=urlencode(fields).encode() if fields else None,
                                headers={"Stripe-Version": STRIPE_VERSION,
                                         "Content-Type": "application/x-www-form-urlencoded"})
-        result = json.loads(raw)
+        result = read_json(raw, "Stripe", request_id)
         check(result.get("livemode") is not True, "Stripe returned a live object", request_id)
         return result, request_id
 
     def webhook(self, issuer):
         events = ("checkout.session.completed", "customer.subscription.created", "customer.subscription.updated",
                   "customer.subscription.deleted", "customer.subscription.paused", "customer.subscription.resumed")
-        fields = [("url", f"{issuer}/billing/webhook"), ("api_version", STRIPE_VERSION)]
+        fields = [("url", f"{issuer}/billing/webhook"), ("api_version", STRIPE_VERSION),
+                  ("description", f"Paid smoke {urlsplit(issuer).hostname.split('.')[0]}")]
         fields.extend(("enabled_events[]", event) for event in events)
         endpoint, _ = self.call("POST", "/webhook_endpoints", fields)
         self.cleanup.callback(self.remove_webhook, endpoint["id"])
@@ -181,12 +198,24 @@ class Stripe:
               and re.fullmatch(r"cs_test_[a-zA-Z0-9]+", session_id),
               "Drive did not return a Stripe test Checkout", drive_request_id)
         self.session = session_id
-        # The browser needs only the one-time Checkout URL and fixture details.
-        env = {key: value for key, value in os.environ.items() if key not in
-               {"STRIPE_TEST_SECRET_KEY", "CLOUDFLARE_API_TOKEN"}}
-        result = subprocess.run(["node", ROOT / "scripts/paid-checkout.mjs"], env=env, text=True,
-                                input=json.dumps(dict(checkout=checkout, issuer=issuer, email=email)))
-        check(result.returncode == 0, "Stripe Checkout did not complete", drive_request_id)
+        session, request_id = self.call("GET", f"/checkout/sessions/{session_id}")
+        check(session.get("success_url") == issuer + "/?billing=success" and session.get("status") == "open"
+              and session.get("mode") == "subscription" and session.get("livemode") is False,
+              "Checkout is not an open synthetic subscription for this issuer", request_id)
+        # Pay this existing session using the Stripe CLI's checkout.session.completed fixture flow.
+        payment_page = f"/payment_pages/{session_id}"
+        self.call("GET", payment_page)
+        method, _ = self.call("POST", "/payment_methods", {
+            "type": "card", "card[token]": "tok_visa", "billing_details[email]": email,
+            "billing_details[name]": "Synthetic Paid Smoke", "billing_details[address][line1]": "123 Test St",
+            "billing_details[address][postal_code]": "10001", "billing_details[address][city]": "New York",
+            "billing_details[address][state]": "NY", "billing_details[address][country]": "US",
+        })
+        result, request_id = self.call("POST", payment_page + "/confirm", {
+            "payment_method": method["id"], "expected_amount": session["amount_total"],
+        })
+        check(result.get("status") == "complete", "Stripe test Checkout did not complete", request_id)
+        print(f"Stripe test Checkout accepted payment ({request_id})", flush=True)
 
     def receipt(self, cents, email):
         session, request_id = self.call("GET", f"/checkout/sessions/{self.session}")
@@ -230,7 +259,6 @@ class Stripe:
         print(f"Cleaned up the Stripe test Checkout ({request_id})", flush=True)
 
 
-
 def b64digest(secret):
     return base64.urlsafe_b64encode(hashlib.sha256(secret.encode()).digest()).decode().rstrip("=")
 
@@ -264,8 +292,6 @@ class Core:
         def clean_checkouts():
             result = site.cf("POST", query, {"sql": "SELECT stripe_session FROM billing_checkouts "
                                                      "WHERE stripe_session IS NOT NULL"})
-            if not result[0]["success"]:
-                raise RuntimeError("Could not look up the synthetic Core checkout for cleanup")
             for row in result[0]["results"]:
                 stripe.clean_checkout(row["stripe_session"], self.origin)
 
@@ -279,10 +305,8 @@ class Core:
                 ("auth_sessions", [session_hash, sub, now, now + 1800]),
                 ("access_tokens", [b64digest(token), session_hash, now + 1800]),
             ):
-                result = site.cf("POST", query, {"sql": f"INSERT INTO {table} VALUES ({','.join('?' for _ in params)})",
-                                                "params": params})
-                if not result[0]["success"]:
-                    raise RuntimeError(f"Could not seed {table} in the disposable Core database")
+                placeholders = ",".join("?" for _ in params)
+                site.cf("POST", query, {"sql": f"INSERT INTO {table} VALUES ({placeholders})", "params": params})
         offer, request_id = self.billing("/billing/v1/offers")
         drive = next((item for item in offer["offers"] if item["plan"] == "drive"), None)
         check(offer["currency"] == "usd" and drive, "Drive USD offer missing", request_id)
@@ -293,10 +317,7 @@ class Core:
 
     def billing(self, path, **kwargs):
         raw, request_id = http(f"Core {path}", self.origin + path, token=self.tokens[0], **kwargs)
-        try:
-            return json.loads(raw), request_id
-        except ValueError:
-            raise RuntimeError(f"Core {path}: invalid JSON, request ID {request_id}") from None
+        return read_json(raw, f"Core {path}", request_id), request_id
 
     def expect_entitlement(self, state):
         for attempt in range(31):
@@ -318,7 +339,7 @@ class Core:
     def verify_bad_webhook(self):
         raw, request_id = http("Core unsigned webhook", self.origin + "/billing/webhook", method="POST",
                                body=b"{}", headers={"Content-Type": "application/json"}, expected=(400,))
-        result = json.loads(raw)
+        result = read_json(raw, "Core webhook", request_id)
         check(result.get("error") == "invalid_signature" and result.get("request_id") == request_id,
               "Unsigned webhook error did not contain its request ID", request_id)
         print(f"Core rejected an unsigned Stripe webhook ({request_id})", flush=True)
