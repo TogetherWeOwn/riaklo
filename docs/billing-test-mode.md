@@ -56,3 +56,9 @@ python3 -B web/tests/paid_smoke.py /path/to/core drivepaidsmoke123
 ```
 
 The run applies both sets of D1 migrations and uses a separate database for each Worker that needs one. It verifies the deployed Core and Drive web revisions, sets up a temporary Stripe webhook, and removes the customer, webhook, Workers and databases on exit. The run expires any unfinished Checkout. Stripe retains sandbox transaction history and its automatically generated Checkout catalog records. For an interrupted run, remove the lane with Drive's test-site sweep and remove the Stripe test webhook for the printed lane. Use Stripe sandbox records for that webhook and Checkout to identify and remove any remaining synthetic customer. Production stays dormant until CORE-PROD. Live member data requires the Privacy & Legal Officer's check.
+
+## Repriced catalog smoke
+
+Run `python3 -B scripts/smoke-billing-catalog.py pr123` from a clean Core checkout with the same staging credentials and Core build dependencies as the Drive paid smoke. Use your PR's number or a fresh `catalogv2` row slug. The runner enables Drive, Docs and Sheets on its isolated workers.dev site. It verifies the three standalone Stripe test receipts and their shared 120 GB allowance, then publishes a synthetic opening balance and verifies the opt-in quote, capped write limit and projected charge through the storage API. It cancels the standalones before purchasing the $12 bundle and checks its 250 GB allowance and retained export access after cancellation. Overlapping allowances and the write admission boundary are exercised by the core unit tests.
+
+The runner deletes and verifies removal of the Stripe test webhook, synthetic customers, Worker and D1 database. If the run is interrupted, sweep the named Core site with `.github/scripts/test_site_sweep.py` and clean up its Stripe test webhook and customers using the sandbox records.

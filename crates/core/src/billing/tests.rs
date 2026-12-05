@@ -144,6 +144,38 @@ fn accepted_cap_bounds_the_write_limit_and_the_charge_for_each_interval() {
 }
 
 #[test]
+fn repriced_standalones_share_one_cap_and_one_arrears_charge() {
+    let mut catalog = catalog();
+    catalog.launched_apps.extend([App::Docs, App::Sheets]);
+    let mut subscriptions = Subscriptions {
+        standalone: [App::Drive, App::Docs, App::Sheets].into(),
+        ..Subscriptions::default()
+    };
+    let standalone = catalog.resolve(&subscriptions).unwrap();
+    assert_eq!(standalone.included_storage_bytes, 120 * GB);
+    assert_eq!(standalone.monthly_cents, 1_600);
+
+    let included = catalog.storage_terms(&standalone, None).unwrap();
+    assert!(!included.allows_write(120 * GB + 1));
+    let capped = catalog.storage_terms(&standalone, Some(3)).unwrap();
+    assert!(capped.allows_write(123 * GB));
+    assert!(!capped.allows_write(123 * GB + 1));
+
+    let month = period(30);
+    let mut meter = StorageMeter::new(AccountId::new("synthetic"), month, 125 * GB);
+    meter.record(event("delete", 21 * DAY, 0, 121)).unwrap();
+    let at_close = meter.quote_from(capped, 11 * DAY).unwrap();
+    assert_eq!(at_close.overage_byte_seconds, 60 * u128::from(GB * DAY));
+    assert_eq!(at_close.charge_cents, 7);
+
+    subscriptions.bundle = true;
+    let bundle = catalog.resolve(&subscriptions).unwrap();
+    assert_eq!(bundle.apps, standalone.apps);
+    assert_eq!(bundle.included_storage_bytes, 250 * GB);
+    assert_eq!(bundle.monthly_cents, 1_200);
+}
+
+#[test]
 fn meter_rounds_once_after_aggregating_and_zeroes_usage_below_allowance() {
     let catalog = catalog();
     let entitlements = Entitlements {

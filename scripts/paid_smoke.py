@@ -191,12 +191,12 @@ class Stripe:
         check(result.get("deleted") is True, "Stripe did not delete the webhook", request_id)
         print(f"Deleted Stripe test webhook ({request_id})", flush=True)
 
-    def pay(self, checkout, issuer, email, drive_request_id):
+    def pay(self, checkout, issuer, email, checkout_request_id):
         parsed = urlsplit(checkout)
         session_id = parsed.path.rsplit("/", 1)[-1]
         check(parsed.scheme == "https" and parsed.netloc == "checkout.stripe.com"
               and re.fullmatch(r"cs_test_[a-zA-Z0-9]+", session_id),
-              "Drive did not return a Stripe test Checkout", drive_request_id)
+              "Worker did not return a Stripe test Checkout", checkout_request_id)
         self.session = session_id
         session, request_id = self.call("GET", f"/checkout/sessions/{session_id}")
         check(session.get("success_url") == issuer + "/?billing=success" and session.get("status") == "open"
@@ -263,7 +263,7 @@ def b64digest(secret):
 
 
 class Core:
-    def __init__(self, site, stripe, sha):
+    def __init__(self, site, stripe, sha, *, launched_apps=None, metering=False):
         self.origin = site.origin("core")
         self.email = f"smoke-{secrets.token_hex(8)}@example.test"
         self.tokens = [secrets.token_urlsafe(32), secrets.token_urlsafe(32)]
@@ -271,10 +271,13 @@ class Core:
         for field in ("build", "secrets"):
             config.pop(field)
         config["main"] = str(API / config["main"])
+        catalog = json.loads((ROOT / "crates/core/tests/fixtures/billing-test-mode.json").read_text())
+        if launched_apps is not None:
+            catalog["launched_apps"] = launched_apps
         config["vars"].update(
             APP_NAME=tomllib.loads((API / "wrangler.toml").read_text())["vars"]["APP_NAME"],
             AUTH_ISSUER=self.origin, GIT_SHA=sha, CF_RUM_TOKEN=site.beacon,
-            BILLING_CATALOG=(ROOT / "crates/core/tests/fixtures/billing-test-mode.json").read_text(),
+            BILLING_CATALOG=json.dumps(catalog),
         )
         db = config["d1_databases"][0]
         db["migrations_dir"] = str(API / db["migrations_dir"])
@@ -284,9 +287,13 @@ class Core:
             const { privateKey } = generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
             process.stdout.write(privateKey.export({ format: 'jwk' }).d);
         """], text=True)
-        site.deploy("core", config, {"OIDC_SIGNING_KEY": signing_key, "STRIPE_TEST_SECRET_KEY": stripe.key,
-                                     "STRIPE_WEBHOOK_SECRET": stripe.webhook(self.origin)},
-                    migrate="ACCOUNTS_DB", wasm=True)
+        bindings = {"OIDC_SIGNING_KEY": signing_key, "STRIPE_TEST_SECRET_KEY": stripe.key,
+                    "STRIPE_WEBHOOK_SECRET": stripe.webhook(self.origin)}
+        if metering:
+            self.writer = secrets.token_urlsafe(32)
+            config["vars"]["BILLING_METERING_TEST_ENABLED"] = "true"
+            bindings["BILLING_METERING_WRITER_SECRET"] = self.writer
+        site.deploy("core", config, bindings, migrate="ACCOUNTS_DB", wasm=True)
         site.health("core", sha, rust_api=True)
         def clean_checkouts():
             result = site.cf("POST", query, {"sql": "SELECT stripe_session FROM billing_checkouts "
@@ -296,8 +303,10 @@ class Core:
 
         site.cleanup.callback(clean_checkouts)
         now = int(time.time())
+        self.subject = secrets.token_urlsafe(32)
         for index, token in enumerate(self.tokens):
-            sub, session_hash = secrets.token_hex(16), b64digest(secrets.token_urlsafe(32))
+            sub = self.subject if index == 0 else secrets.token_urlsafe(32)
+            session_hash = b64digest(secrets.token_urlsafe(32))
             email = self.email if index == 0 else f"guest-{sub}@example.test"
             for table, params in (
                 ("accounts", [sub, email, now]),
@@ -319,20 +328,26 @@ class Core:
         return read_json(raw, f"Core {path}", request_id), request_id
 
     def expect_entitlement(self, state):
-        for attempt in range(31):
+        paid = state == "paid"
+        plans = apps = ["drive"] if paid else []
+        self.expect_plans(plans, apps, self.bytes if paid else 0,
+                          [] if state == "unpaid" else ["drive"], state, attempts=1 if state == "unpaid" else 31)
+
+    def expect_plans(self, plans, apps, included_bytes, exports, label, *, attempts=31):
+        for attempt in range(attempts):
             view, request_id = self.billing("/billing/v1/entitlements")
             if self.account is None:
                 self.account = view.get("account_id")
             check(self.account and view.get("account_id") == self.account, "Core account changed", request_id)
-            paid = state == "paid"
-            if (view.get("active_plans") == (["drive"] if paid else [])
-                    and view.get("apps") == (["drive"] if paid else [])
-                    and view.get("included_storage_bytes") == (self.bytes if paid else 0)
-                    and view.get("export_apps") == ([] if state == "unpaid" else ["drive"])):
-                print(f"Core {state} entitlement verified ({request_id})", flush=True)
+            if (view.get("active_plans") == plans
+                    and view.get("bundle_active") is ("bundle" in plans)
+                    and view.get("apps") == apps
+                    and view.get("included_storage_bytes") == included_bytes
+                    and view.get("export_apps") == exports):
+                print(f"Core {label} entitlement verified ({request_id})", flush=True)
                 return
-            if state == "unpaid" or attempt == 30:
-                raise RuntimeError(f"Core {state} entitlement missing, request ID {request_id}")
+            if attempt == attempts - 1:
+                raise RuntimeError(f"Core {label} entitlement missing, request ID {request_id}")
             time.sleep(2)
 
     def verify_bad_webhook(self):
