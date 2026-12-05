@@ -6,7 +6,7 @@ for await (const chunk of process.stdin) input += chunk;
 const { checkout, issuer, email } = JSON.parse(input);
 const url = new URL(checkout);
 if (url.origin !== 'https://checkout.stripe.com' || url.username || url.password ||
-    !/^\/c\/pay\/cs_test_[a-z\d]+$/i.test(url.pathname) || !email.endsWith('@example.test')) {
+    !/^cs_test_[a-zA-Z\d]+$/.test(url.pathname.split('/').at(-1)) || !email.endsWith('@example.test')) {
   throw new Error('Expected Stripe test Checkout and a synthetic email');
 }
 

@@ -176,10 +176,11 @@ class Stripe:
 
     def pay(self, checkout, issuer, email, drive_request_id):
         parsed = urlsplit(checkout)
-        match = re.fullmatch(r"/c/pay/(cs_test_[a-zA-Z0-9]+)", parsed.path)
-        check(parsed.scheme == "https" and parsed.netloc == "checkout.stripe.com" and match,
+        session_id = parsed.path.rsplit("/", 1)[-1]
+        check(parsed.scheme == "https" and parsed.netloc == "checkout.stripe.com"
+              and re.fullmatch(r"cs_test_[a-zA-Z0-9]+", session_id),
               "Drive did not return a Stripe test Checkout", drive_request_id)
-        self.session = match[1]
+        self.session = session_id
         # The browser needs only the one-time Checkout URL and fixture details.
         env = {key: value for key, value in os.environ.items() if key not in
                {"STRIPE_TEST_SECRET_KEY", "CLOUDFLARE_API_TOKEN"}}
