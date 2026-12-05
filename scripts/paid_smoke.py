@@ -29,7 +29,7 @@ OPENER = build_opener(NoRedirect())
 
 
 def http(label, url, *, method="GET", token=None, body=None, headers=None, expected=(200,)):
-    request = Request(url, method=method, data=body, headers=headers or {})
+    request = Request(url, method=method, data=body, headers={"User-Agent": "SuitePaidSmoke/1.0", **(headers or {})})
     if token:
         request.add_header("Authorization", f"Bearer {token}")
     try:
