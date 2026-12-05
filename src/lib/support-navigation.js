@@ -1,5 +1,27 @@
 export const supportReportPath = '/support/report';
 
+const supportPath = /^\/support(?:\/|$)/i;
+
+/** @param {string} pathname */
+function isSupportPath(pathname) {
+  if (supportPath.test(pathname)) return true;
+  if (!pathname.includes('%')) return false;
+
+  // Decode for matching only. Reduce each completed escape in place so
+  // nested encodings take linear work and malformed escapes stay literal.
+  const decoded = [];
+  for (const char of pathname) {
+    decoded.push(char);
+    while (decoded.at(-3) === '%') {
+      const hex = decoded.slice(-2).join('');
+      if (!/^[0-9a-f]{2}$/i.test(hex)) break;
+      decoded.length -= 3;
+      decoded.push(String.fromCharCode(Number.parseInt(hex, 16)));
+    }
+  }
+  return supportPath.test(decoded.join(''));
+}
+
 /**
  * Legacy support links sometimes contain a diagnostic ID. Redact the query
  * at the Worker ingress (Wrangler), then redirect before emitting HTML/RUM.
@@ -8,14 +30,19 @@ export const supportReportPath = '/support/report';
  */
 export function cleanSupportUrl(request, requestId) {
   const url = new URL(request.url);
-  if (!url.pathname.startsWith('/support/') || !url.search) return null;
+  url.hash = '';
+  const original = url.href;
+  url.search = '';
+  if (url.href === original || !isSupportPath(url.pathname)) return null;
   const headers = {
     'cache-control': 'no-store',
     'referrer-policy': 'no-referrer',
     'x-request-id': requestId
   };
   if (request.method === 'GET' || request.method === 'HEAD') {
-    return new Response(null, { status: 303, headers: { ...headers, location: url.pathname } });
+    // An explicit empty fragment prevents the browser from inheriting the
+    // original fragment, which is not sent to the Worker.
+    return new Response(null, { status: 303, headers: { ...headers, location: `${url.pathname}#` } });
   }
   return new Response(`Use the support page URL.\nRequest ID ${requestId}`, { status: 400, headers });
 }
