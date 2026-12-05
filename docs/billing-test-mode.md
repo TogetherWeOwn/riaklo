@@ -40,3 +40,17 @@ The job revisits seeded windows closed between two hours and 30 days ago. It che
 After a checkout is linked, the signed webhook records delivery counts and flags an event on its first arrival if a strictly newer event for the same Stripe object has already arrived. Events in the same Stripe second have no reliable time order. Reconciliation follows the current Stripe invoice and charge state, so an older delivery cannot roll that state back. The entitlement handler continues to refresh subscription changes from Stripe and preserve export rights.
 
 Workers Logs receive a summary with a request ID, counts, and USD totals. A mismatch, incomplete scan or spend-limit breach also sends that summary to the alert receiver. The summary contains no account IDs, Stripe IDs or receipt URLs. The job uses read-only Stripe calls. Keep the feature off outside synthetic staging. Live billing requires Privacy & Legal review.
+
+## Drive paid smoke
+
+The paired smoke uses freshly seeded synthetic accounts and a Stripe sandbox. It opens hosted Checkout through Drive, checks the Core entitlement and Stripe receipt, uploads a small file through Drive, and cancels the subscription in Stripe. The same signed-in workspace must then reject writes and export the original bytes. The smoke exercises cancellation via the sandbox API. It uses Drive's isolated storage fixture and records request IDs without writing checkout URLs, receipts, or credentials to the run output.
+
+Use clean candidate checkouts of both repositories. Install the locked dependencies with `npm ci` in Core, `npm ci --prefix workers/api` in Core, and `npm ci --prefix web` in Drive. Build both Rust API Workers with `worker-build --release . --locked` from their `workers/api/` directories, then run `npm run build --prefix web` in Drive. Install Playwright Chromium with `npx --no-install playwright install chromium` in Core.
+
+Supply the staging credentials `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_API_TOKEN`, the shared staging `CF_WEB_ANALYTICS_TOKEN`, and a sandbox `STRIPE_TEST_SECRET_KEY` with Checkout, invoice, charge, customer, subscription and webhook endpoint access. From Drive, run this command with the absolute path to the Core checkout and a fresh lane slug.
+
+```sh
+python3 -B web/tests/paid_smoke.py /path/to/core drivepaidsmoke123
+```
+
+The run applies both sets of D1 migrations and uses a separate database for each Worker that needs one. It verifies the deployed Core and Drive web revisions, sets up a temporary Stripe webhook, and removes the customer, webhook, Workers and databases on exit. A synthetic Stripe payment remains in the sandbox's transaction history. For an interrupted run, remove the lane with Drive's test-site sweep and remove the Stripe test webhook for the printed lane. Use Stripe sandbox records for that webhook and Checkout to identify and remove any remaining synthetic customer. Production stays dormant until CORE-PROD. Live member data requires the Privacy & Legal Officer's check.
