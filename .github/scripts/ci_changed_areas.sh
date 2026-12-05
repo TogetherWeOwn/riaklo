@@ -14,7 +14,7 @@ if git diff --no-renames --name-only -z "$1" "$2" -- > "$paths"; then
     case "$path" in
       docs/*)
         ;;
-      .github/scripts/test_site_sweep.py|.github/scripts/tests/test_test_site_sweep.py|.github/workflows/test-site-sweep.yml)
+      .github/scripts/tests/test_test_site_sweep.py|.github/workflows/test-site-sweep.yml)
         sweeper=true
         ;;
       src/lib/server/legal/*.md)
@@ -54,7 +54,7 @@ if git diff --no-renames --name-only -z "$1" "$2" -- > "$paths"; then
       AGENTS.md)
         ;;
       *)
-        # Unknown build inputs and CI workflow changes must get full coverage.
+        # Include shared release helpers such as test_site_sweep.py in full CI.
         rust=true web=true workers=true sweeper=true
         break
         ;;
