@@ -1,5 +1,6 @@
 use std::collections::BTreeSet;
 
+use sha2::{Digest, Sha256};
 use url::Url;
 use worker::{Request, Response, Result, SendEmailBuilder};
 
@@ -127,33 +128,77 @@ impl Auth<'_> {
     }
 
     pub(super) fn confirm_page(&self) -> Result<Response> {
+        let mut terms_url = self.terms_url()?;
+        let terms_version = self.terms_version(&terms_url);
+        terms_url
+            .query_pairs_mut()
+            .append_pair("version", &terms_version);
         self.page(
             "Confirm sign-in",
-            r#"<h1>Confirm sign-in</h1>
-            <p>Confirm that you want to sign in in this browser.</p>
-            <button type="button" data-action="confirm" hidden>Confirm sign-in</button>
+            &format!(r#"<h1>Confirm sign-in</h1>
+            <form method="post" action="/signin/confirm" data-action="confirm" hidden>
+              <p>Read the <a href="{}" target="_blank" rel="noopener noreferrer">Terms of Service (opens in a new tab)</a>.</p>
+              <div><input id="terms-version" type="checkbox" name="terms_version" value="{terms_version}" required>
+              <label for="terms-version">I agree to the Terms of Service.</label></div>
+              <button type="submit">Confirm sign-in</button>
+            </form>
             <p role="status" id="status"></p>
             <noscript><p>Enable JavaScript to confirm your sign-in link.</p></noscript>
-            <a href="/signin">Back to sign in</a>"#,
+            <a href="/signin">Back to sign in</a>"#, escape(terms_url.as_str())),
         )
     }
 
     pub(super) async fn redeem_magic_link(&self, req: &mut Request) -> Result<Response> {
-        let token = form(req).await?.and_then(|mut form| form.remove("token"));
+        let params = form(req).await?.unwrap_or_default();
         let (Some(flow), Some(token)) = (
             cookie_hash(req, FLOW_COOKIE)?,
-            token.filter(|value| token_shape(value)),
+            params.get("token").filter(|value| token_shape(value)),
         ) else {
             return self.api_error("invalid_link", 400);
         };
-        let Some(address) = self.db.redeem_magic(&flow, &token).await? else {
+        let terms_url = self.terms_url()?;
+        let version = self.terms_version(&terms_url);
+        if params.get("terms_version") != Some(&version) {
+            return self.api_error("terms_acceptance_required", 400);
+        }
+        let Some(sub) = self
+            .db
+            .redeem_magic(&flow, token, &self.settings.recipient, &version)
+            .await?
+        else {
             return self.api_error("invalid_link", 400);
         };
-        if address != self.settings.recipient {
-            return self.api_error("invalid_link", 400);
-        }
-        let sub = self.db.upsert_account(&address).await?;
         self.signed_in(req, &sub, &flow).await
+    }
+
+    fn terms_url(&self) -> Result<Url> {
+        let configured = self.env.var("AUTH_TERMS_URL")?.to_string();
+        Url::parse(&configured)
+            .ok()
+            .filter(|url| {
+                url.scheme() == "https"
+                    && url.username().is_empty()
+                    && url.password().is_none()
+                    && url.path() == "/legal/terms"
+                    && url.query().is_none()
+                    && url.fragment().is_none()
+            })
+            .ok_or_else(super::config_error)
+    }
+
+    fn terms_version(&self, url: &Url) -> String {
+        let config = match url.host_str() {
+            Some("localhost" | "127.0.0.1" | "[::1]") => {
+                include_str!("../../../../src/lib/server/legal/preview.json")
+            }
+            Some(host) if host.ends_with(".workers.dev") => {
+                include_str!("../../../../src/lib/server/legal/preview.json")
+            }
+            _ => include_str!("../../../../src/lib/server/legal/config.json"),
+        };
+        let terms = include_str!("../../../../src/lib/server/legal/terms.md");
+        let content = [terms, config, &self.settings.name].join("\0");
+        format!("{:x}", Sha256::digest(content))
     }
 
     pub(super) async fn logout_page(&self, req: &Request) -> Result<Response> {

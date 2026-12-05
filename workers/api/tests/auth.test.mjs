@@ -142,7 +142,13 @@ entrypoint = "SessionPage"
         return (await response.json()).issuer === issuer ? null : "discovery reported a different issuer";
       },
     });
-    return issuer;
+    return {
+      issuer,
+      readRows: (sql) => JSON.parse(execFileSync(wrangler, [
+        "d1", "execute", "ACCOUNTS_DB", "--local", "--config", workerConfig,
+        "--persist-to", directory, "--command", sql, "--json",
+      ], { env, encoding: "utf8" }))[0].results,
+    };
   } catch (error) {
     assert.fail(`${startError ?? error}\n${output}`);
   } finally {
@@ -157,7 +163,7 @@ test("magic link and passkey issue the same OIDC subject, with one-time grants a
   const clientOrigin = `http://localhost:${relyingParty.address().port}`;
   const redirect = `${clientOrigin}/callback`;
   const signout = `${clientOrigin}/signed-out`;
-  const issuer = await startWorker(t, [{
+  const { issuer, readRows } = await startWorker(t, [{
     id: "staging-client", name: "Staging client",
     redirect_uris: [redirect], post_logout_redirect_uris: [signout],
   }]);
@@ -239,25 +245,48 @@ test("magic link and passkey issue the same OIDC subject, with one-time grants a
   const link = mailDetail.result?.text?.match(/https:\/\/localhost:\d+\/signin\/confirm#[\w-]{43}/)?.[0];
   assert.ok(link, "the email contains a magic link");
   const linkToken = new URL(link).hash.slice(1);
+  await page.goto(link);
+  const consent = page.getByRole("checkbox", { name: "I agree to the Terms of Service." });
+  const version = await consent.getAttribute("value");
+  assert.match(version, /^[a-f0-9]{64}$/);
+  const termsLink = await page.getByRole("link", { name: /Terms of Service/ }).getAttribute("href");
+  assert.equal(new URL(termsLink).searchParams.get("version"), version);
+  await assertAccessible(page);
+  for (const fields of [{}, { terms_version: "old-version" }]) {
+    const refused = await request.post(`${issuer}/signin/confirm`, {
+      headers: { Origin: issuer }, form: { token: linkToken, ...fields },
+    });
+    assert.equal(refused.status(), 400);
+    assert.equal((await refused.json()).error, "terms_acceptance_required");
+    assert.ok(refused.headers()["x-request-id"]);
+  }
+  const acceptances = () => readRows("SELECT terms_version, accepted_at FROM account_terms_acceptances");
+  assert.deepEqual(acceptances(), []);
   const wrongOrigin = await request.post(`${issuer}/signin/confirm`, {
     headers: { Origin: "https://unregistered.example.test" }, form: { token: linkToken },
   });
   assert.equal(wrongOrigin.status(), 403);
   const otherBrowser = await browser.newContext({ ignoreHTTPSErrors: true });
   const unbound = await otherBrowser.request.post(`${issuer}/signin/confirm`, {
-    headers: { Origin: issuer }, form: { token: linkToken },
+    headers: { Origin: issuer }, form: { token: linkToken, terms_version: version },
   });
   assert.equal(unbound.status(), 400);
   await otherBrowser.close();
 
-  await page.goto(link);
+  await consent.check();
+  const before = Math.floor(Date.now() / 1000);
   await page.getByRole("button", { name: "Confirm sign-in" }).click();
   await page.getByRole("heading", { name: "Your account" }).waitFor();
   await assertAccessible(page);
+  const records = acceptances();
+  assert.equal(records.length, 1);
+  assert.equal(records[0].terms_version, version);
+  assert.ok(records[0].accepted_at >= before && records[0].accepted_at <= Math.floor(Date.now() / 1000));
   const replay = await request.post(`${issuer}/signin/confirm`, {
-    headers: { Origin: issuer }, form: { token: linkToken },
+    headers: { Origin: issuer }, form: { token: linkToken, terms_version: version },
   });
   assert.equal(replay.status(), 400);
+  assert.deepEqual(acceptances(), records);
 
   await page.getByRole("button", { name: "Add a passkey" }).click();
   await page.getByText("Passkey added.").waitFor();
@@ -341,17 +370,20 @@ test("magic link and passkey issue the same OIDC subject, with one-time grants a
 
 test("manage sessions, rotate or revoke app grants, and deliver closure events", { timeout: 240_000 }, async (t) => {
   const fixture = sessionFixture();
-  const issuer = await startWorker(t, fixture.clients, fixture);
+  const { issuer, readRows } = await startWorker(t, fixture.clients, fixture);
   const request = await createRequest.newContext({ ignoreHTTPSErrors: true });
   const browser = await chromium.launch();
   t.after(() => request.dispose());
   t.after(() => browser.close());
   await assertSessions(request, issuer, fixture, sessionPageChecks(browser, issuer, true));
+  assert.deepEqual(readRows("SELECT sub FROM account_tombstones"), [{ sub: fixture.sub }]);
+  assert.deepEqual(readRows("SELECT sub FROM accounts ORDER BY sub"), [{ sub: fixture.otherSub }]);
+  assert.deepEqual(readRows(`SELECT sub FROM account_closures WHERE sub = '${fixture.sub}'`), []);
 });
 
 test("the suite shell isolates member plans and preserves exports after plan changes", { timeout: 240_000 }, async (t) => {
   const fixture = suiteFixture();
-  const issuer = await startWorker(t, fixture.clients, fixture);
+  const { issuer } = await startWorker(t, fixture.clients, fixture);
   const request = await createRequest.newContext({ ignoreHTTPSErrors: true });
   t.after(() => request.dispose());
   await assertSuite(request, issuer, fixture, fixture.execute, rumToken);

@@ -1,11 +1,19 @@
 import { error } from '@sveltejs/kit';
-import config from './config.json';
-import previewConfig from './preview.json';
+import configSource from './config.json?raw';
+import previewSource from './preview.json?raw';
 import privacy from './privacy.md?raw';
 import terms from './terms.md?raw';
+import { versionOfTerms } from './acceptance';
 import { isLegalPreview, renderLegal } from './render';
 
+const config = JSON.parse(configSource);
+const previewConfig = JSON.parse(previewSource);
 const documents = { privacy, terms };
+
+export function termsRevision(appName: string, preview: boolean) {
+  // The issuer generates the same digest from these source files and APP_NAME.
+  return versionOfTerms([terms, preview ? previewSource : configSource, appName].join('\0'));
+}
 
 export function legalDocument(
   document: keyof typeof documents,

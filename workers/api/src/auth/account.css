@@ -14,7 +14,7 @@ main {
   overflow-wrap: anywhere;
 }
 
-form {
+form:not([hidden]) {
   display: grid;
   justify-items: start;
   gap: 0.5rem;

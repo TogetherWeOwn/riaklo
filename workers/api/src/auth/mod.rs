@@ -132,13 +132,14 @@ pub(super) async fn serve(
 
 pub(super) async fn prune(env: Env) -> Result<()> {
     let export_cleanup = export::prune_limits(&env).await;
-    if env
+    let enabled = env
         .var("AUTH_ENABLED")
-        .is_ok_and(|var| var.to_string() == "true")
-    {
-        let db = Store(env.d1("ACCOUNTS_DB")?);
+        .is_ok_and(|var| var.to_string() == "true");
+    let database = env.d1("ACCOUNTS_DB");
+    if enabled || database.is_ok() {
+        let db = Store(database?);
         db.prune().await?;
-        if mail::enabled(&env) {
+        if enabled && mail::enabled(&env) {
             let settings = Settings::load(&env)?;
             // Each batch has its own delivery timeout. Stop claiming work after 20 seconds.
             let deadline = now() + 20;

@@ -16,14 +16,13 @@ Your {APP_NAME} account (account.riaklo.com) is also how you sign in to Kofra Ma
 
 ## 4. What we collect
 - **Account:** your email address and the passkeys you set up. For a passkey we store only its public key; the private key never leaves your device. We store no passwords. We also keep the date you accepted our Terms and which version you accepted.
-- **Sessions:** a record of each signed-in session (when it started and was last used, the device's browser and its IP address), so you can see your sessions and sign out of them.
+- **Sessions:** a record of each signed-in session (when it started and was last used, and a browser or device label), so you can see your sessions and sign out of them.
 - **Drive data:** your files, and their names, folders, sizes, types and dates. We also keep Trash contents and the share links you create (when each was made, when it expires and whether it was revoked).
 - **Docs** stores a version of your document text and formatting as Markdown each time you save.
 - **Sheets** stores a version of your grid size, cell contents and formulas each time you save.
 - **Docs and Sheets** also keep a database record linking the saved item to your account, with the current version and save time.
 - **Billing (when paid plans open):** our payment provider, Stripe, collects your card or payment details, and we never see the full card number. We keep your plan, your Stripe customer reference, invoices, payments, refunds, the billing name and address you give, and your consent to automatic renewal.
 - **Usage:** how much you store and transfer, and your usage totals for billing. We use these to bill you, show your storage meter and run the service.
-- **Security records:** sign-ins, failed sign-ins, sign-in link requests, passkey changes, session sign-outs and administrative actions, with the IP address and browser (user agent) involved.
 - **Service logs and traces** can include the request path or operation, response, timings, the Cloudflare data center, browser and device details, error details and a request ID. We use the request ID to find diagnostics when you ask for help. Logs and traces exclude sign-in links, session or share-link codes, passkey data and the names, titles and contents of your Drive files, Docs and Sheets.
 - **Website measurement:** Cloudflare adds a small cookieless script to every page, including signed-in pages and public share pages, to measure speed and errors. It sets no cookies, does not store your IP address and does not track you across other sites.
 - **People who open a share link:** if someone opens a file you shared, we record the visit in our service logs (as above) and in website measurement, but we ask them for nothing and set no tracking cookies.
@@ -62,17 +61,17 @@ We are based in Texas, USA, and some providers are in the United States and else
 ## 9. How long we keep it
 | Data | Kept for |
 |---|---|
-| Account data | While your account is open, then for the 30-day download window after you close it, then deleted |
+| Account data, including your email address and passkeys | While your account is open and during the 30-day download window. We delete this data within seven days after the window ends |
+| Account closure marker | After deletion, we keep only the opaque account identifier to prevent reuse of that identity |
 | Drive files, names and folders | Until you delete them. Files in Trash can be restored for 30 days and are then deleted automatically |
 | Docs and Sheets content and metadata | We keep the current save until you delete the item or your account is closed. Superseded versions expire 30 days after replacement. Deleting an item removes its active database record and all its saved versions from live storage, including copies left by interrupted saves |
 | Suite content after you request account closure | You have 30 days to download your content. Docs and Sheets are read-only during that window. When it ends, we start permanent deletion from live storage, including all versions and interrupted-save copies |
 | Kofra backups and encryption keys | After permanent deletion from live storage, backup retention and encryption key deletion will follow our storage provider’s published terms once available |
 | Cloudflare D1 database restore history | Deleted database records may remain in point-in-time restore history for up to 30 days |
-| Share links | Until they expire or you revoke them, or the file is deleted. The record that a link existed is kept with your security records |
-| Session records | Until the session ends or expires, then kept as security records |
-| Security records | 400 days. The IP address and browser in them are cleared after 12 months |
-| Billing records, invoices and the usage records used for billing | 7 years after the year of the transaction (tax and accounting law) |
-| Terms acceptance and automatic-renewal consent records | Account life + 3 years (proof in a dispute) |
+| Share links | Until they expire or you revoke them, or the file is deleted |
+| Session records | Deleted when you sign out or revoke the session, during scheduled cleanup after expiry, or at account deletion |
+| Billing records, invoices and the usage records used for billing (when paid plans open) | 7 years after the year of the transaction (tax and accounting law) |
+| Terms acceptance records | While your account is open and during the 30-day download window. Deleted with your account data |
 | Service logs and traces | 7 days |
 | Website measurement | Cloudflare keeps detailed data for 7 days and totals for up to 6 months |
 | Support emails, support form reports and content reports | 3 years after the matter is closed. Copyright notices and counter-notices are kept for the life of the related account + 3 years (repeat-infringer records) |
@@ -82,7 +81,7 @@ We are based in Texas, USA, and some providers are in the United States and else
 We keep data longer only where the law requires it or to deal with a legal claim, and only for that purpose.
 
 ## 10. Security
-We use encryption in transit (TLS) and at rest, with a separate key for each stored Drive file, Docs version and Sheets version. Sign-in uses passkeys and single-use sign-in links that expire after a few minutes. You can see your active sessions and sign out of all of them. Staff access is limited to what each task needs, we keep security logs, and our backups are tested. No system is perfectly secure. If a breach puts you at risk, we will tell you and the authorities as the law requires.
+We use encryption in transit (TLS) and at rest, with a separate key for each stored Drive file, Docs version and Sheets version. Sign-in uses passkeys and single-use sign-in links that expire after a few minutes. You can see your active sessions and sign out of all of them. Staff access is limited to what each task needs, and our backups are tested. No system is perfectly secure. If a breach puts you at risk, we will tell you and the authorities as the law requires.
 
 ## 11. Your rights
 Wherever you live, you can ask us to **access, correct, export or delete** your personal data, and to stop product emails. In the EU, EEA, UK and Switzerland you can also **object** to uses based on legitimate interests, **restrict** use, **withdraw consent** at any time, and **complain** to your data protection authority. US state residents (for example California, Colorado, Virginia) have the rights their state gives, including the rights to know, delete and correct, and to opt out of sale, sharing or targeted advertising. We do none of those, and we honour Global Privacy Control signals. We will not treat you differently for using your rights.

@@ -104,8 +104,12 @@ impl Auth<'_> {
             "SELECT id FROM account_closure_windows WHERE sub = ?",
             &[sub.as_str().into()],
         )?);
+        statements.push(self.db.statement(
+            "SELECT sub FROM account_tombstones WHERE sub = ?",
+            &[sub.as_str().into()],
+        )?);
         let results = self.db.0.batch(statements).await?;
-        if let Some(closure) = results[results.len() - 2]
+        if let Some(closure) = results[results.len() - 3]
             .results::<Closure>()?
             .into_iter()
             .next()
@@ -113,11 +117,17 @@ impl Auth<'_> {
             self.schedule_mail_logout();
             return Ok(Response::from_json(&closure)?.with_status(202));
         }
-        if !results[results.len() - 1]
+        if !results[results.len() - 2]
             .results::<serde_json::Value>()?
             .is_empty()
         {
             return self.api_error("download_window_active", 409);
+        }
+        if !results[results.len() - 1]
+            .results::<serde_json::Value>()?
+            .is_empty()
+        {
+            return Ok(Response::empty()?.with_status(204));
         }
         self.api_error("account_not_found", 404)
     }

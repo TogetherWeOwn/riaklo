@@ -200,8 +200,8 @@ impl Store {
         let results = self.0.batch(vec![
             self.statement(
                 "INSERT INTO auth_sessions
-                 SELECT ?, ?, ?, ? FROM signin_flows
-                 WHERE token_hash = ? AND expires_at > ? AND ready_session_hash IS NULL
+                 SELECT ?1, a.sub, ?3, ?4 FROM signin_flows f JOIN accounts a ON a.sub = ?2
+                 WHERE f.token_hash = ?5 AND f.expires_at > ?6 AND f.ready_session_hash IS NULL
                  RETURNING token_hash",
                 &[hash.as_str().into(), sub.into(), epoch(auth_time), epoch(auth_time + SESSION_TTL),
                   flow.into(), epoch(auth_time)],
@@ -307,25 +307,63 @@ impl Store {
         Ok(Some(token))
     }
 
-    pub async fn redeem_magic(&self, flow: &str, token: &str) -> Result<Option<String>> {
-        self.scalar(
-            "DELETE FROM magic_links WHERE token_hash = ? AND flow_hash = ? AND expires_at > ?
-             RETURNING email",
-            &[digest(token).into(), flow.into(), epoch(now())],
-            "email",
-        )
-        .await
-    }
-
-    pub async fn upsert_account(&self, email: &str) -> Result<String> {
-        self.scalar(
-            "INSERT INTO accounts VALUES (?, ?, ?)
-             ON CONFLICT(email) DO UPDATE SET email = excluded.email RETURNING sub",
-            &[random_token()?.into(), email.into(), epoch(now())],
-            "sub",
-        )
-        .await?
-        .ok_or_else(|| worker::Error::RustError("account insert returned no subject".into()))
+    pub async fn redeem_magic(
+        &self,
+        flow: &str,
+        token: &str,
+        email: &str,
+        terms_version: &str,
+    ) -> Result<Option<String>> {
+        let valid_link = "token_hash = ?1 AND flow_hash = ?2 AND email = ?3 AND expires_at > ?4
+                          AND EXISTS (SELECT 1 FROM signin_flows WHERE token_hash = ?2
+                                      AND expires_at > ?4 AND ready_session_hash IS NULL)";
+        let link = [
+            digest(token).into(),
+            flow.into(),
+            email.into(),
+            epoch(now()),
+        ];
+        let mut create = link.to_vec();
+        create.push(random_token()?.into());
+        let mut accept = link.to_vec();
+        accept.push(terms_version.into());
+        // Consume the link in the same transaction that creates the identity and
+        // records assent. An erasure cannot interleave and revive a redeemed link.
+        let results =
+            self.0
+                .batch(vec![
+            self.statement(
+                &format!("INSERT INTO accounts (sub, email, created_at)
+                          SELECT ?5, email, ?4 FROM magic_links WHERE {valid_link}
+                          ON CONFLICT(email) DO NOTHING"),
+                &create,
+            )?,
+            self.statement(
+                &format!("INSERT INTO account_terms_acceptances (sub, terms_version, accepted_at)
+                          SELECT a.sub, ?5, ?4 FROM accounts a WHERE a.email = ?3
+                          AND EXISTS (SELECT 1 FROM magic_links WHERE {valid_link})
+                          AND NOT EXISTS (SELECT 1 FROM account_closures WHERE sub = a.sub)
+                          AND NOT EXISTS (SELECT 1 FROM account_closure_windows w
+                                          WHERE w.sub = a.sub AND w.delete_after <= ?4)
+                          ON CONFLICT(sub, terms_version) DO NOTHING"),
+                &accept,
+            )?,
+            self.statement(
+                &format!("DELETE FROM magic_links WHERE {valid_link}
+                          RETURNING (SELECT sub FROM accounts WHERE email = ?3) AS sub"),
+                &link,
+            )?,
+        ])
+                .await?;
+        #[derive(Deserialize)]
+        struct Subject {
+            sub: String,
+        }
+        Ok(results[2]
+            .results::<Subject>()?
+            .into_iter()
+            .next()
+            .map(|row| row.sub))
     }
 
     pub async fn credential_ids(&self, sub: &str) -> Result<Vec<String>> {
@@ -708,6 +746,13 @@ impl Store {
                 self.statement(
                     "DELETE FROM account_closure_windows WHERE id IN (SELECT id FROM account_closures)",
                     &[],
+                )?,
+                self.statement(
+                    "DELETE FROM accounts WHERE sub IN (
+                       SELECT c.sub FROM account_closures c JOIN accounts a USING (sub)
+                       WHERE c.closed_at <= ? ORDER BY c.closed_at, c.id LIMIT 50
+                     )",
+                    &[epoch(time)],
                 )?,
                 self.statement(
                     "DELETE FROM signin_flows WHERE expires_at <= ?",

@@ -128,7 +128,10 @@ test("K7-shaped client signs in, observes a verified email update and is invalid
   const flow = setCookie(begin, "signin");
   const magic = token();
   await sql(`INSERT INTO magic_links VALUES ('${digest(magic)}', '${digest(flow)}', '${initialEmail}', ${start + 600});`);
-  const signedIn = await post("/signin/confirm", { token: magic }, cookie("signin", flow));
+  const confirm = await core("/signin/confirm");
+  assert.equal(confirm.status, 200);
+  const version = (await confirm.text()).match(/name="terms_version" value="([a-f0-9]{64})"/)[1];
+  const signedIn = await post("/signin/confirm", { token: magic, terms_version: version }, cookie("signin", flow));
   assert.equal(signedIn.status, 200);
   const session = setCookie(signedIn, "session");
   const signInCookie = { Cookie: `__Host-signin=${flow}; __Host-session=${session}` };
