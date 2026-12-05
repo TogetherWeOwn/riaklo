@@ -93,6 +93,8 @@ struct Auth<'a> {
     settings: Settings,
     db: Store,
     request_id: &'a str,
+    /// The sign-in step this request belongs to, shown on every failure page.
+    step: &'static str,
 }
 
 pub(super) async fn serve(
@@ -109,6 +111,8 @@ pub(super) async fn serve(
         return plain_error("Page not found.", 404, request_id);
     }
 
+    let step = step_for(&path);
+    let json = json_endpoint(&req.method(), &path);
     let result = async {
         let auth = Auth {
             env,
@@ -116,18 +120,39 @@ pub(super) async fn serve(
             settings: Settings::load(env)?,
             db: Store(env.d1("ACCOUNTS_DB")?),
             request_id,
+            step,
         };
         auth.route(req, &path).await
     }
     .await;
     match result {
         Ok(response) => Ok(response),
-        Err(_) => plain_error(
-            "The account service is temporarily unavailable.",
-            503,
-            request_id,
-        ),
+        Err(_) if json => Ok(Response::from_json(&json!({
+            "error": "service_unavailable", "request_id": request_id
+        }))?
+        .with_status(503)),
+        Err(_) => browser::unavailable_page(env, step, request_id),
     }
+}
+
+/// Names the sign-in step a path belongs to, so a failure says where it happened.
+fn step_for(path: &str) -> &'static str {
+    match path {
+        "/signin" | "/authorize" => "Start sign-in",
+        "/signin/email" => "Email a sign-in link",
+        "/signin/confirm" => "Confirm sign-in link",
+        "/signin/continue" => "Continue to the app",
+        "/logout" => "Sign out",
+        _ if path.starts_with("/passkeys/register/") => "Add a passkey",
+        _ if path.starts_with("/passkeys/") => "Sign in with a passkey",
+        _ => "Your account",
+    }
+}
+
+/// The endpoints the account page script calls with `fetch` and reads as JSON.
+fn json_endpoint(method: &Method, path: &str) -> bool {
+    *method == Method::Post
+        && (path == "/signin/confirm" || path == "/token" || path.starts_with("/passkeys/"))
 }
 
 pub(super) async fn prune(env: &Env) -> Result<()> {
@@ -196,14 +221,10 @@ impl Auth<'_> {
                 .await?
                 .success
             {
-                let mut response = if scope == "token" {
+                let mut response = if json_endpoint(&method, path) {
                     self.api_error("rate_limited", 429)?
                 } else {
-                    plain_error(
-                        "Too many requests. Try again shortly.",
-                        429,
-                        self.request_id,
-                    )?
+                    self.page_error("Too many requests. Try again in a minute.", 429)?
                 };
                 response.headers_mut().set("Retry-After", "60")?;
                 return Ok(response);
@@ -460,6 +481,28 @@ fn config_error() -> Error {
 #[cfg(test)]
 mod edge_tests {
     use super::*;
+
+    #[test]
+    fn every_sign_in_path_names_its_step_and_fetch_endpoints_answer_in_json() {
+        assert_eq!(step_for("/signin/confirm"), "Confirm sign-in link");
+        assert_eq!(
+            step_for("/passkeys/authenticate/verify"),
+            "Sign in with a passkey"
+        );
+        assert_eq!(step_for("/passkeys/register/options"), "Add a passkey");
+        assert_eq!(step_for("/authorize"), "Start sign-in");
+        assert_eq!(step_for("/elsewhere"), "Your account");
+        for (method, path, json) in [
+            (Method::Post, "/signin/confirm", true),
+            (Method::Post, "/passkeys/authenticate/options", true),
+            (Method::Post, "/token", true),
+            (Method::Post, "/signin/email", false),
+            (Method::Get, "/signin/confirm", false),
+            (Method::Get, "/signin", false),
+        ] {
+            assert_eq!(json_endpoint(&method, path), json, "{method:?} {path}");
+        }
+    }
 
     #[test]
     fn rate_limit_covers_signin_and_magic_link_operations() {

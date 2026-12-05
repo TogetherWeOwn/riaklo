@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 
 use sha2::{Digest, Sha256};
 use url::Url;
-use worker::{Request, Response, Result, SendEmailBuilder};
+use worker::{Env, Request, Response, Result, SendEmailBuilder};
 
 use super::protocol::{bounded, callback, parameters, token_shape, Params};
 use super::store::FLOW_TTL;
@@ -150,10 +150,8 @@ impl Auth<'_> {
 
     pub(super) async fn redeem_magic_link(&self, req: &mut Request) -> Result<Response> {
         let params = form(req).await?.unwrap_or_default();
-        let (Some(flow), Some(token)) = (
-            cookie_hash(req, FLOW_COOKIE)?,
-            params.get("token").filter(|value| token_shape(value)),
-        ) else {
+        let flow = cookie_hash(req, FLOW_COOKIE)?;
+        let Some(token) = params.get("token").filter(|value| token_shape(value)) else {
             return self.api_error("invalid_link", 400);
         };
         let terms_url = self.terms_url()?;
@@ -161,14 +159,20 @@ impl Auth<'_> {
         if params.get("terms_version") != Some(&version) {
             return self.api_error("terms_acceptance_required", 400);
         }
-        let Some(sub) = self
-            .db
-            .redeem_magic(&flow, token, &self.settings.recipient, &version)
-            .await?
-        else {
-            return self.api_error("invalid_link", 400);
+        let sub = match &flow {
+            Some(flow) => {
+                self.db
+                    .redeem_magic(flow, token, &self.settings.recipient, &version)
+                    .await?
+            }
+            None => None,
         };
-        self.signed_in(req, &sub, &flow).await
+        let Some(sub) = sub else {
+            let failure = self.db.link_failure(flow.as_deref(), token).await?;
+            return self.api_error(failure.code(), 400);
+        };
+        self.signed_in(req, &sub, flow.as_deref().unwrap_or_default())
+            .await
     }
 
     fn terms_url(&self) -> Result<Url> {
@@ -291,33 +295,12 @@ impl Auth<'_> {
         Ok(self
             .page(
                 "Something went wrong",
-                &format!(
-                    r#"<h1>{}</h1><p>Request ID {}</p><a href="/signin">Back to sign in</a>"#,
-                    escape(message),
-                    self.request_id,
-                ),
+                &failure_content(message, self.step, self.request_id),
             )?
             .with_status(status))
     }
 
     pub(super) fn page(&self, title: &str, content: &str) -> Result<Response> {
-        let nonce = crate::request_id()?;
-        let response = Response::from_html(format!(
-            r#"<!doctype html>
-<html lang="en"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="request-id" content="{request_id}">
-<title>{title} · {name}</title>
-<link rel="stylesheet" href="/account.css">
-<script nonce="{nonce}" defer src="/account.js"></script>
-<script nonce="{nonce}" defer src="https://static.cloudflareinsights.com/beacon.min.js"
-  data-cf-beacon='{{"token":"{rum}","spa":false}}'></script>
-</head><body><main>{content}</main></body></html>"#,
-            title = escape(title),
-            name = escape(&self.settings.name),
-            request_id = self.request_id,
-            rum = self.settings.rum,
-        ))?;
         // The form submission stays on the issuer. Chromium also applies form-action
         // to the subsequent redirect, so include the registered client origins.
         let callbacks = self
@@ -336,10 +319,88 @@ impl Auth<'_> {
             .into_iter()
             .collect::<Vec<_>>()
             .join(" ");
-        response.headers().set("Content-Security-Policy", &format!(
-            "default-src 'none'; style-src 'self'; script-src 'nonce-{nonce}' 'strict-dynamic' 'self' https://static.cloudflareinsights.com; connect-src 'self' https://cloudflareinsights.com; base-uri 'none'; object-src 'none'; frame-ancestors 'none'; form-action 'self' {callbacks}"))?;
-        Ok(response)
+        document(
+            title,
+            &self.settings.name,
+            Some(&self.settings.rum),
+            self.request_id,
+            content,
+            &callbacks,
+        )
     }
+}
+
+/// The failure body every sign-in step shares: what failed, where, the request
+/// ID to quote, and a way to start again.
+fn failure_content(message: &str, step: &str, request_id: &str) -> String {
+    format!(
+        r#"<h1>{}</h1><p>Step: <strong data-failure-step>{}</strong></p><p>Request ID {request_id}</p><a href="/signin" data-retry>Start sign-in again</a>"#,
+        escape(message),
+        escape(step),
+    )
+}
+
+/// A failure page for requests that could not load the account settings or the
+/// database, so even those show their step, a retry and the request ID.
+pub(super) fn unavailable_page(env: &Env, step: &str, request_id: &str) -> Result<Response> {
+    let name = env
+        .var("APP_NAME")
+        .map(|value| value.to_string())
+        .ok()
+        .filter(|value| bounded(value))
+        .unwrap_or_else(|| "Account".into());
+    let rum = env
+        .var("CF_RUM_TOKEN")
+        .map(|value| value.to_string())
+        .ok()
+        .filter(|value| value.len() == 32 && value.bytes().all(|b| b.is_ascii_hexdigit()));
+    let content = failure_content(
+        "The account service is temporarily unavailable. Try again shortly.",
+        step,
+        request_id,
+    );
+    Ok(document(
+        "Something went wrong",
+        &name,
+        rum.as_deref(),
+        request_id,
+        &content,
+        "",
+    )?
+    .with_status(503))
+}
+
+fn document(
+    title: &str,
+    name: &str,
+    rum: Option<&str>,
+    request_id: &str,
+    content: &str,
+    form_action: &str,
+) -> Result<Response> {
+    let nonce = crate::request_id()?;
+    let beacon = rum.map_or_else(String::new, |token| {
+        format!(
+            r#"
+<script nonce="{nonce}" defer src="https://static.cloudflareinsights.com/beacon.min.js"
+  data-cf-beacon='{{"token":"{token}","spa":false}}'></script>"#
+        )
+    });
+    let response = Response::from_html(format!(
+        r#"<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="request-id" content="{request_id}">
+<title>{title} · {name}</title>
+<link rel="stylesheet" href="/account.css">
+<script nonce="{nonce}" defer src="/account.js"></script>{beacon}
+</head><body><main>{content}</main></body></html>"#,
+        title = escape(title),
+        name = escape(name),
+    ))?;
+    response.headers().set("Content-Security-Policy", &format!(
+        "default-src 'none'; style-src 'self'; script-src 'nonce-{nonce}' 'strict-dynamic' 'self' https://static.cloudflareinsights.com; connect-src 'self' https://cloudflareinsights.com; base-uri 'none'; object-src 'none'; frame-ancestors 'none'; form-action 'self' {form_action}"))?;
+    Ok(response)
 }
 
 pub(super) fn escape(text: &str) -> String {
