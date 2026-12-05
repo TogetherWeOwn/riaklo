@@ -61,7 +61,7 @@ impl Auth<'_> {
             content.push_str(r#"<p><a href="/account/close">Close your account</a></p>"#);
         }
         if self.export_allowed(&session.sub) {
-            content.push_str(r#"<p><a href="/account/export">Export everything</a></p>"#);
+            content.push_str(r#"<p><a href="/account/export">Content download</a></p>"#);
         }
         content.push_str(r#"<a href="/logout">Sign out</a>"#);
         self.page("Your account", &content)
@@ -295,7 +295,7 @@ impl Auth<'_> {
     }
 }
 
-fn escape(text: &str) -> String {
+pub(super) fn escape(text: &str) -> String {
     text.replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;")

@@ -130,6 +130,7 @@ pub(super) async fn serve(
 }
 
 pub(super) async fn prune(env: Env) -> Result<()> {
+    let export_cleanup = export::prune_limits(&env).await;
     if env
         .var("AUTH_ENABLED")
         .is_ok_and(|var| var.to_string() == "true")
@@ -147,7 +148,7 @@ pub(super) async fn prune(env: Env) -> Result<()> {
             }
         }
     }
-    Ok(())
+    export_cleanup
 }
 
 impl Auth<'_> {

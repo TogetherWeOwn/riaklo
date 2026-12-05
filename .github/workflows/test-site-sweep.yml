@@ -61,4 +61,6 @@ jobs:
           site="$(python3 -c 'import tomllib; print(tomllib.load(open("workers/api/cost-report/wrangler.test.toml", "rb"))["name"].rsplit("-", 1)[0])')"
           python3 .github/scripts/test_site_sweep.py --project riaklo --workers-and-d1 --only "$site" --apply
 
-          python3 .github/scripts/test_site_sweep.py --project riaklo --workers-and-d1 --only ts-riaklo-suiteexport --apply
+          for site in ts-riaklo-suiteexport ts-riaklo-suiteexportfix; do
+            python3 .github/scripts/test_site_sweep.py --project riaklo --workers-and-d1 --only "$site" --apply
+          done

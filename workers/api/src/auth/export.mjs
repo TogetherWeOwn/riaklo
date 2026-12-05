@@ -9,10 +9,55 @@ const MAX_DRIVE_BYTES = 256 * 1024 * 1024;
 const DRIVE_PAGE_SIZE = 50;
 const EXPORT_MS = 5 * 60 * 1000;
 const encoder = new TextEncoder();
+const empty = new Uint8Array();
 const driveId = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
+const editors = [
+  ['docs', 'docs/document.md', '/export?format=md', 'text/markdown', 'Save a document before exporting.'],
+  ['sheets', 'sheets/sheet.csv', '/export', 'text/csv', 'Save a sheet before exporting.']
+];
+const limitMessages = {
+  entry_limit: 'The 2,000-entry limit was reached.',
+  byte_limit: 'The 2 GiB limit was reached.',
+  time_limit: 'The five-minute limit was reached.',
+  file_limit: 'An item exceeded the size supported by this download.',
+  unavailable: 'The app could not complete its download.'
+};
+
+class ExportLimit extends Error {
+  constructor(reason) {
+    super(limitMessages[reason]);
+    this.reason = reason;
+  }
+}
 
 function invalid() {
   return new Error('Invalid app export response');
+}
+
+async function untilAborted(signal, operation, discard = () => {}) {
+  signal.throwIfAborted();
+  let abort;
+  try {
+    return await Promise.race([
+      new Promise((_, reject) => {
+        abort = () => reject(signal.reason);
+        signal.addEventListener('abort', abort, { once: true });
+      }),
+      operation().then((value) => {
+        if (signal.aborted) {
+          discard(value);
+          signal.throwIfAborted();
+        }
+        return value;
+      })
+    ]);
+  } finally {
+    signal.removeEventListener('abort', abort);
+  }
+}
+
+function discardBody(response) {
+  response.body?.cancel().catch(() => {});
 }
 
 function appClient([binding, root, cookie], signal) {
@@ -28,13 +73,16 @@ function appClient([binding, root, cookie], signal) {
         headers.origin = url.origin;
         headers['content-type'] = 'application/x-www-form-urlencoded';
       }
-      return binding.fetch(new Request(url, { method, headers, redirect: 'manual', signal: requestSignal }));
+      const request = new Request(url, { method, headers, redirect: 'manual', signal: requestSignal });
+      return untilAborted(requestSignal, () => binding.fetch(request), discardBody);
     }
   };
 }
 
-export function exportSignInRequest(binding, url, method, cookie) {
-  const signal = AbortSignal.timeout(10_000);
+export function exportSignInRequest(binding, url, method, cookie, deadline) {
+  const remaining = deadline - Date.now();
+  if (remaining <= 0) return Promise.reject(new ExportLimit('time_limit'));
+  const signal = AbortSignal.timeout(Math.min(remaining, 10_000));
   return appClient([binding, url, cookie], signal).request(url, { method, authenticated: !!cookie });
 }
 
@@ -45,7 +93,7 @@ async function* chunks(body, signal) {
   try {
     while (true) {
       signal.throwIfAborted();
-      const { value, done } = await reader.read();
+      const { value, done } = await untilAborted(signal, () => reader.read());
       if (done) {
         complete = true;
         return;
@@ -56,14 +104,14 @@ async function* chunks(body, signal) {
       }
     }
   } finally {
-    if (!complete) await reader.cancel().catch(() => {});
+    if (!complete) reader.cancel().catch(() => {});
     reader.releaseLock();
   }
 }
 
 async function json(response, limit, signal) {
   if (response.headers.get('content-type')?.split(';')[0] !== 'application/json') {
-    await response.body?.cancel();
+    discardBody(response);
     throw invalid();
   }
   const decoder = new TextDecoder('utf-8', { fatal: true });
@@ -79,6 +127,10 @@ async function json(response, limit, signal) {
 
 async function editorExport(app, endpoint, contentType, emptyMessage, signal) {
   const response = await app.request(endpoint);
+  if (response.status === 204) {
+    discardBody(response);
+    return null;
+  }
   if (response.status === 404) {
     const error = await json(response, 4096, signal);
     if (error?.message === emptyMessage) return null;
@@ -86,7 +138,7 @@ async function editorExport(app, endpoint, contentType, emptyMessage, signal) {
   }
   const type = response.headers.get('content-type')?.split(';')[0];
   if (response.status !== 200 || type !== contentType) {
-    await response.body?.cancel();
+    discardBody(response);
     throw invalid();
   }
   return response;
@@ -106,7 +158,7 @@ function downloadPath(value, id, accountId) {
 async function drivePage(app, after, signal) {
   const response = await app.request(after ? '/api/export?after=' + after : '/api/export');
   if (response.status !== 200) {
-    await response.body?.cancel();
+    discardBody(response);
     throw invalid();
   }
   const page = await json(response, MAX_MANIFEST_PAGE, signal);
@@ -130,82 +182,176 @@ function driveEntry(entry, after) {
   }
 }
 
-async function* archive(drive, first, editors, accountId, requestId, signal) {
+// Local bytes already sent cannot be retracted. Drop the interrupted item's
+// record from the ZIP directory so ZIP readers cannot extract it as a file.
+function omitZipRecord(chunk, index) {
+  const view = new DataView(chunk.buffer, chunk.byteOffset, chunk.byteLength);
+  const end = chunk.length - 22;
+  let offset = 0;
+  for (let i = 0; i <= index; i++) {
+    if (view.getUint32(offset, true) !== 0x02014b50) throw invalid();
+    const length = 46 + view.getUint16(offset + 28, true) +
+      view.getUint16(offset + 30, true) + view.getUint16(offset + 32, true);
+    if (i === index) {
+      if (offset + length > end || view.getUint32(end, true) !== 0x06054b50) throw invalid();
+      view.setUint16(end + 8, view.getUint16(end + 8, true) - 1, true);
+      view.setUint16(end + 10, view.getUint16(end + 10, true) - 1, true);
+      view.setUint32(end + 12, end - length, true);
+      chunk.copyWithin(offset, offset + length);
+      return chunk.subarray(0, chunk.length - length);
+    }
+    offset += length;
+  }
+}
+
+async function editorBytes(app, endpoint, contentType, emptyMessage, signal, remaining) {
+  const response = await editorExport(app, endpoint, contentType, emptyMessage, signal);
+  if (!response) return [];
+  const parts = [];
+  let bytes = 0;
+  for await (const part of chunks(response.body, signal)) {
+    bytes += part.length;
+    if (bytes > remaining) throw new ExportLimit('byte_limit');
+    if (bytes > MAX_EDITOR_BYTES) throw new ExportLimit('file_limit');
+    parts.push(part);
+  }
+  return parts;
+}
+
+async function* archive(apps, accountId, requestId, ctx, options) {
+  const { signal, timeout, report, maxBytes, downloads, privacyEmail } = options;
+  const mtime = new Date();
+  const entries = [];
+  const statuses = {};
+  const omissions = [];
   let total = 0;
-  let output;
-  const zip = new Zip((error, chunk) => {
+  let fileIndex = 0;
+  let interrupted;
+  let output = [];
+  const zip = new Zip((error, chunk, final) => {
     if (error) throw error;
-    output.push(chunk);
+    output.push(final && interrupted !== undefined ? omitZipRecord(chunk, interrupted) : chunk);
   });
   const flush = function* () {
     yield* output;
     output = [];
   };
-  output = [];
-  const entries = [];
-  const mtime = new Date();
-  const write = async function* (path, body, limit, expected = null) {
+  const add = (path) => {
     const file = new ZipPassThrough(path);
     file.mtime = mtime;
     zip.add(file);
-    let bytes = 0;
-    for await (const chunk of chunks(body, signal)) {
-      bytes += chunk.length;
-      total += chunk.length;
-      if (bytes > limit || total > MAX_BYTES || (expected !== null && bytes > expected)) throw invalid();
-      file.push(chunk);
-      yield* flush();
-    }
-    if (expected !== null && bytes !== expected) throw invalid();
-    file.push(new Uint8Array(), true);
-    yield* flush();
-    return bytes;
+    fileIndex++;
+    return file;
   };
+  const omit = (app, error, content, status, firstOmitted) => {
+    const reason = error instanceof ExportLimit ? error.reason : timeout.aborted ? 'time_limit' : 'unavailable';
+    statuses[app] = status;
+    omissions.push({ app, reason, content, ...(firstOmitted && { firstOmitted }),
+      message: limitMessages[reason] });
+    if (reason === 'unavailable') ctx.waitUntil(report());
+  };
+  const drive = apps[2];
   try {
-    for (const [app, path, source] of editors) {
-      if (!source) continue;
-      const bytes = yield* write(path, source.body, MAX_EDITOR_BYTES);
-      entries.push({ app, path, bytes });
-    }
-    let after = '';
-    let page = first;
-    while (true) {
-      for (const entry of page.entries) {
-        if (entries.length >= MAX_ITEMS) throw invalid();
-        driveEntry(entry, after);
-        after = entry.id;
-        const { id, parent, name, kind, size, modifiedAt, trashedAt } = entry;
-        const path = kind === 'file' ? 'drive/' + id : null;
-        if (path) {
-          if (size > MAX_DRIVE_BYTES || size + total > MAX_BYTES) throw invalid();
-          const response = await drive.request(downloadPath(entry.download, id, accountId), { authenticated: false });
-          if (response.status !== 200 || (!response.body && size !== 0)) {
-            await response.body?.cancel();
-            throw invalid();
-          }
-          yield* write(path, response.body, MAX_DRIVE_BYTES, size);
-        }
-        // Archive paths use stable IDs. The manifest preserves display names,
-        // hierarchy and trash state without including signed download URLs.
-        entries.push({ app: 'drive', id, parent, name, kind, path, bytes: size, modifiedAt, trashedAt });
+    for (const [index, [app, path, endpoint, contentType, emptyMessage]] of editors.entries()) {
+      let parts;
+      try {
+        signal.throwIfAborted();
+        if (!apps[index]) throw invalid();
+        parts = await editorBytes(apps[index], endpoint, contentType, emptyMessage, signal, maxBytes - total);
+      } catch (error) {
+        omit(app, error, app === 'docs' ? 'Saved document' : 'Saved spreadsheet', 'skipped');
+        continue;
       }
-      if (!page.next) break;
-      if (entries.length >= MAX_ITEMS) throw invalid();
-      page = await drivePage(drive, after, signal);
+      if (parts.length === 0) {
+        statuses[app] = 'empty';
+        continue;
+      }
+      const file = add(path);
+      let bytes = 0;
+      for (const part of parts) {
+        bytes += part.length;
+        file.push(part);
+        yield* flush();
+      }
+      file.push(empty, true);
+      yield* flush();
+      total += bytes;
+      entries.push({ app, path, bytes });
+      statuses[app] = 'exported';
     }
-    const manifest = new ZipPassThrough('manifest.json');
-    manifest.mtime = mtime;
-    zip.add(manifest);
+
+    let after = '';
+    let lastIncluded;
+    let firstOmitted;
+    let file;
+    try {
+      signal.throwIfAborted();
+      if (!drive) throw invalid();
+      while (true) {
+        const page = await drivePage(drive, after, signal);
+        for (const entry of page.entries) {
+          driveEntry(entry, after);
+          const { id, parent, name, kind, size, modifiedAt, trashedAt } = entry;
+          firstOmitted = { id, name, kind };
+          signal.throwIfAborted();
+          if (entries.length >= MAX_ITEMS) throw new ExportLimit('entry_limit');
+          after = id;
+          const path = kind === 'file' ? 'drive/' + id : null;
+          if (path) {
+            if (size > maxBytes - total) throw new ExportLimit('byte_limit');
+            if (size > MAX_DRIVE_BYTES) throw new ExportLimit('file_limit');
+            const response = await drive.request(downloadPath(entry.download, id, accountId), { authenticated: false });
+            if (response.status !== 200 || (!response.body && size !== 0)) {
+              discardBody(response);
+              throw invalid();
+            }
+            let bytes = 0;
+            for await (const part of chunks(response.body, signal)) {
+              bytes += part.length;
+              if (bytes > size) throw invalid();
+              file ??= add(path);
+              file.push(part);
+              yield* flush();
+            }
+            if (bytes !== size) throw invalid();
+            file ??= add(path);
+            file.push(empty, true);
+            yield* flush();
+            file = undefined;
+            total += bytes;
+          }
+          // Stable archive paths keep the display name and hierarchy in the
+          // manifest without exposing signed download URLs.
+          entries.push({ app: 'drive', id, parent, name, kind, path, bytes: size, modifiedAt, trashedAt });
+          lastIncluded = id;
+          firstOmitted = undefined;
+        }
+        if (!page.next) break;
+        if (entries.length >= MAX_ITEMS) throw new ExportLimit('entry_limit');
+      }
+      statuses.drive = lastIncluded ? 'exported' : 'empty';
+    } catch (error) {
+      if (file) {
+        interrupted = fileIndex - 1;
+        file.push(empty, true);
+        yield* flush();
+      }
+      omit('drive', error, lastIncluded ? 'Remaining Drive files and folders' : 'Drive files and folders',
+        lastIncluded ? 'partial' : 'skipped', firstOmitted);
+    }
+
+    const manifest = add('manifest.json');
     manifest.push(encoder.encode(JSON.stringify({
-      version: 1, requestId, generatedAt: mtime.toISOString(),
-      apps: { drive: 'exported', docs: editors[0][2] ? 'exported' : 'empty', sheets: editors[1][2] ? 'exported' : 'empty' }
-    }).slice(0, -1) + ',"entries":[\n'));
+      version: 1, requestId, generatedAt: mtime.toISOString(), apps: statuses, omissions,
+      recovery: { message: 'Use the app download for missing content, or email the privacy contact with your request ID.',
+        downloads, privacyEmail, responseTime: 'Within one month (45 days for US state requests).' }
+    }, null, 2).slice(0, -2) + ',\n  "entries": [\n'));
     yield* flush();
     for (const [index, entry] of entries.entries()) {
-      manifest.push(encoder.encode((index ? ',\n' : '') + JSON.stringify(entry)));
+      manifest.push(encoder.encode((index ? ',\n' : '') + '    ' + JSON.stringify(entry)));
       yield* flush();
     }
-    manifest.push(encoder.encode('\n]}\n'), true);
+    manifest.push(encoder.encode('\n  ]\n}\n'), true);
     yield* flush();
     zip.end();
     yield* flush();
@@ -214,44 +360,36 @@ async function* archive(drive, first, editors, accountId, requestId, signal) {
   }
 }
 
-export async function exportArchive(connections, accountId, requestId, ctx) {
+export async function exportArchive(connections, accountId, requestId, ctx, {
+  deadline = Date.now() + EXPORT_MS, maxBytes = MAX_BYTES, downloads, privacyEmail
+} = {}) {
   const cancelled = new AbortController();
-  const signal = AbortSignal.any([cancelled.signal, AbortSignal.timeout(EXPORT_MS)]);
-  const [docs, sheets, drive] = connections.map((connection) => appClient(connection, signal));
-  const editors = [];
+  const remaining = deadline - Date.now();
+  const timeout = remaining > 0 ? AbortSignal.timeout(remaining) : AbortSignal.abort(new ExportLimit('time_limit'));
+  const signal = AbortSignal.any([cancelled.signal, timeout]);
+  const apps = connections.map((connection) => connection ? appClient(connection, signal) : null);
+  const drive = apps[2];
   const report = () => ctx.exports.default.writeRequestId(requestId, true);
   let cleanup;
   const finish = () => cleanup ??= (async () => {
     cancelled.abort();
-    for (const [, , response] of editors) {
-      if (response?.body && !response.body.locked) await response.body.cancel().catch(() => {});
-    }
+    if (!drive) return;
     try {
       const response = await drive.request('/?/signOut', {
         method: 'POST', requestSignal: AbortSignal.timeout(5000)
       });
-      await response.body?.cancel();
+      discardBody(response);
       if (response.status !== 303) await report();
     } catch {
       await report();
     }
   })();
-  let first;
-  try {
-    editors.push(['docs', 'docs/document.md', await editorExport(
-      docs, '/export?format=md', 'text/markdown', 'Save a document before exporting.', signal)]);
-    editors.push(['sheets', 'sheets/sheet.csv', await editorExport(
-      sheets, '/export', 'text/csv', 'Save a sheet before exporting.', signal)]);
-    first = await drivePage(drive, '', signal);
-  } catch {
-    ctx.waitUntil(finish());
-    throw invalid();
-  }
-  const iterator = archive(drive, first, editors, accountId, requestId, signal);
+  const iterator = archive(apps, accountId, requestId, ctx, { signal, timeout, report, maxBytes, downloads, privacyEmail });
   const body = new ReadableStream({
     async pull(controller) {
       try {
         const { value, done } = await iterator.next();
+        if (cancelled.signal.aborted) return;
         if (done) {
           ctx.waitUntil(finish());
           controller.close();
@@ -259,8 +397,9 @@ export async function exportArchive(connections, accountId, requestId, ctx) {
           controller.enqueue(value);
         }
       } catch {
+        if (cancelled.signal.aborted) return;
         ctx.waitUntil(Promise.allSettled([report(), finish()]));
-        controller.error(new Error('Export interrupted. Request ID ' + requestId));
+        controller.error(new Error('Content download interrupted. Request ID ' + requestId));
       }
     },
     async cancel() {

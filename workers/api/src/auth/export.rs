@@ -1,16 +1,28 @@
 use p256::elliptic_curve::subtle::ConstantTimeEq;
+use serde_json::json;
 use suite_core::billing::AccountId;
 use url::Url;
 use worker::{
-    js_sys::{futures::JsFuture, Array, Promise},
+    js_sys::{futures::JsFuture, Array, Date, Promise, JSON},
     wasm_bindgen::{prelude::wasm_bindgen, JsCast, JsValue},
     web_sys, Method, Request, Response, Result,
 };
 
-use super::{cookie_hash, digest, form, protocol, Auth, SESSION_COOKIE};
+use super::{browser::escape, cookie_hash, digest, form, protocol, Auth, SESSION_COOKIE};
 
 pub(super) const PATH: &str = "/account/export";
-const COOLDOWN_SECONDS: u32 = 600;
+pub(super) const COOLDOWN_SECONDS: u32 = 600;
+const EXPORT_MS: f64 = 300_000.0;
+
+pub(in crate::auth) async fn prune_limits(env: &worker::Env) -> Result<()> {
+    if let Ok(db) = env.d1("ACCOUNTS_DB") {
+        db.prepare(include_str!("prune_export_limits.sql"))
+            .bind(&[COOLDOWN_SECONDS.into()])?
+            .run()
+            .await?;
+    }
+    Ok(())
+}
 
 #[wasm_bindgen(module = "/src/auth/export.mjs")]
 extern "C" {
@@ -20,6 +32,7 @@ extern "C" {
         account_id: &str,
         request_id: &str,
         ctx: &worker::worker_sys::Context,
+        options: &JsValue,
     ) -> std::result::Result<Promise, JsValue>;
     #[wasm_bindgen(catch, js_name = exportSignInRequest)]
     fn export_sign_in_request(
@@ -27,24 +40,34 @@ extern "C" {
         url: &str,
         method: &str,
         cookie: Option<String>,
+        deadline: f64,
     ) -> std::result::Result<Promise, JsValue>;
 }
 
 struct App {
     origin: Url,
-    service: worker::Fetcher,
+    binding: &'static str,
+    download: Url,
     sign_in: &'static str,
     flow_cookie: &'static str,
     session_cookie: &'static str,
 }
 
 impl App {
-    async fn request(&self, url: &Url, method: Method, cookie: Option<&str>) -> Result<Response> {
+    async fn request(
+        &self,
+        service: &worker::Fetcher,
+        url: &Url,
+        method: Method,
+        cookie: Option<&str>,
+        deadline: f64,
+    ) -> Result<Response> {
         let response = JsFuture::from(export_sign_in_request(
-            self.service.as_ref(),
+            service.as_ref(),
             url.as_str(),
             method.as_ref(),
             cookie.map(str::to_owned),
+            deadline,
         )?)
         .await?;
         Ok(response.unchecked_into::<web_sys::Response>().into())
@@ -92,15 +115,24 @@ impl Auth<'_> {
 
         let csrf_token = digest(&format!("suite-export:{hash}"));
         if req.method() == Method::Get {
-            return self.page("Export everything", &format!(
-                r#"<h1>Export everything</h1>
+            let [docs, sheets, drive] = self.export_apps()?;
+            let privacy_email = self.privacy_email()?;
+            return self.page("Content download", &format!(
+                r#"<h1>Content download</h1>
 <p>Download your Drive files, saved document, and saved spreadsheet as a ZIP with a manifest.</p>
+<p>Open manifest.json in the ZIP to see which apps were empty and what was left out if an app was unavailable or the download reached its limit of 2,000 entries, 2 GiB, or five minutes.</p>
+<p>Use the individual downloads for <a href="{drive}">Drive</a>, <a href="{docs}">Docs</a>, or <a href="{sheets}">Sheets</a> for missing content.</p>
+<p>The ZIP excludes account, billing, and support records, old versions, and any formulas that Sheets does not export. The current spreadsheet CSV contains calculated values.</p>
+<p>To request missing content or records, email <a href="mailto:{privacy_email}">{privacy_email}</a>. We answer within one month (45 days for US state requests) and may need to confirm your identity.</p>
 <p>Keep this page open until the download starts. If it is interrupted, the ZIP filename contains the request ID.</p>
 <form method="post" action="{PATH}">
 <input type="hidden" name="csrf_token" value="{csrf_token}">
 <button type="submit">Download ZIP</button>
 </form>
-<p><a href="/">Back to your account</a></p>"#
+<p><a href="/">Back to your account</a></p>"#,
+                drive = escape(drive.download.as_str()),
+                docs = escape(docs.download.as_str()),
+                sheets = escape(sheets.download.as_str()),
             ));
         }
         if req.headers().get("Origin")?.as_deref() != Some(&self.settings.issuer)
@@ -115,6 +147,19 @@ impl Auth<'_> {
         }
 
         let apps = self.export_apps()?;
+        let deadline = Date::now() + EXPORT_MS;
+        let options = JSON::parse(
+            &json!({
+                "deadline": deadline,
+                "privacyEmail": self.privacy_email()?,
+                "downloads": {
+                    "docs": apps[0].download.as_str(),
+                    "sheets": apps[1].download.as_str(),
+                    "drive": apps[2].download.as_str()
+                }
+            })
+            .to_string(),
+        )?;
         // A D1 write acquires the per-member cooldown across locations and sessions.
         let granted = self
             .db
@@ -141,9 +186,14 @@ impl Auth<'_> {
         let connections = Array::new();
         // Authenticate Drive last so its server-side session only exists while downloading.
         for app in &apps {
-            let cookie = self.export_sign_in(app, &hash).await?;
-            let origin = JsValue::from_str(app.origin.as_str());
-            connections.push(&Array::of3(app.service.as_ref(), &origin, &cookie.into()));
+            let connection = async {
+                let service = self.env.service(app.binding)?;
+                let cookie = self.export_sign_in(app, &service, &hash, deadline).await?;
+                let origin = JsValue::from_str(app.origin.as_str());
+                Ok::<_, worker::Error>(Array::of3(service.as_ref(), &origin, &cookie.into()))
+            }
+            .await;
+            connections.push(&connection.map_or(JsValue::NULL, JsValue::from));
         }
         let account = AccountId::from_oidc(&self.settings.issuer, &session.sub);
         let response = JsFuture::from(export_archive(
@@ -151,20 +201,42 @@ impl Auth<'_> {
             account.as_str(),
             self.request_id,
             self.ctx.as_ref(),
+            &options,
         )?)
         .await?;
         Ok(response.unchecked_into::<web_sys::Response>().into())
     }
 
+    fn privacy_email(&self) -> Result<String> {
+        let address = self.env.var("PRIVACY_EMAIL")?.to_string();
+        let (local, domain) = address.split_once('@').ok_or_else(unavailable)?;
+        if local.is_empty()
+            || !local
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"._+-".contains(&b))
+            || !domain.contains('.')
+            || !domain.split('.').all(|label| {
+                !label.is_empty()
+                    && label
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+            })
+        {
+            return Err(unavailable());
+        }
+        Ok(address)
+    }
+
     fn export_apps(&self) -> Result<[App; 3]> {
         let zone = test_zone(&self.settings.origin).ok_or_else(unavailable)?;
-        let app = |binding, config, sign_in, flow_cookie, session_cookie| {
+        let app = |binding, config, download, sign_in, flow_cookie, session_cookie| {
             let origin = protocol::issuer(&self.env.var(config)?.to_string())
                 .filter(|url| test_zone(url) == Some(zone) && *url != self.settings.origin)
                 .ok_or_else(unavailable)?;
             let app = App {
+                download: origin.join(download)?,
                 origin,
-                service: self.env.service(binding)?,
+                binding,
                 sign_in,
                 flow_cookie,
                 session_cookie,
@@ -174,6 +246,7 @@ impl Auth<'_> {
         let docs = app(
             "EXPORT_DOCS",
             "EXPORT_DOCS_ORIGIN",
+            "/export?format=md",
             "/auth/start",
             "__Host-document-signin",
             "__Host-document-session",
@@ -181,6 +254,7 @@ impl Auth<'_> {
         let sheets = app(
             "EXPORT_SHEETS",
             "EXPORT_SHEETS_ORIGIN",
+            "/support/export",
             "/auth/start",
             "__Host-sheet-signin",
             "__Host-sheet-session",
@@ -188,6 +262,7 @@ impl Auth<'_> {
         let drive = app(
             "EXPORT_DRIVE",
             "EXPORT_DRIVE_ORIGIN",
+            "/support/export",
             "/?/signIn",
             "__Host-drive_oidc",
             "__Host-drive_session",
@@ -201,9 +276,21 @@ impl Auth<'_> {
         Ok([docs, sheets, drive])
     }
 
-    async fn export_sign_in(&self, app: &App, session_hash: &str) -> Result<String> {
+    async fn export_sign_in(
+        &self,
+        app: &App,
+        service: &worker::Fetcher,
+        session_hash: &str,
+        deadline: f64,
+    ) -> Result<String> {
         let start = app
-            .request(&app.origin.join(app.sign_in)?, Method::Post, None)
+            .request(
+                service,
+                &app.origin.join(app.sign_in)?,
+                Method::Post,
+                None,
+                deadline,
+            )
             .await?;
         let mut authorize = app.location(&start)?;
         let callback = app.origin.join("/auth/callback")?;
@@ -235,7 +322,9 @@ impl Auth<'_> {
         if base != callback || !target.query_pairs().any(|(key, _)| key == "code") {
             return Err(unavailable());
         }
-        let finished = app.request(&target, Method::Get, Some(&flow)).await?;
+        let finished = app
+            .request(service, &target, Method::Get, Some(&flow), deadline)
+            .await?;
         if app.location(&finished)? != app.origin {
             return Err(unavailable());
         }
