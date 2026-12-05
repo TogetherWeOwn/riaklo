@@ -39,6 +39,36 @@ impl Store {
         .results()
     }
 
+    /// True while the member's account closure is pending. A closing account
+    /// must not start or renew a paid plan.
+    pub async fn closing(&self, sub: &str) -> Result<bool> {
+        let rows = self
+            .bind(
+                "SELECT 1 AS closing WHERE EXISTS (SELECT 1 FROM account_closure_windows WHERE sub = ?1)
+                    OR EXISTS (SELECT 1 FROM account_closures WHERE sub = ?1)",
+                &[sub.into()],
+            )?
+            .all()
+            .await?
+            .results::<serde_json::Value>()?;
+        Ok(!rows.is_empty())
+    }
+
+    /// True when the account that owns this checkout is closing.
+    pub async fn closing_checkout(&self, checkout: &str) -> Result<bool> {
+        let rows = self
+            .bind(
+                "SELECT 1 AS closing FROM billing_checkouts b WHERE b.id = ?1 AND (
+                    EXISTS (SELECT 1 FROM account_closure_windows w WHERE w.sub = b.sub)
+                    OR EXISTS (SELECT 1 FROM account_closures c WHERE c.sub = b.sub))",
+                &[checkout.into()],
+            )?
+            .all()
+            .await?
+            .results::<serde_json::Value>()?;
+        Ok(!rows.is_empty())
+    }
+
     pub async fn subscription(&self, issuer: &str, id: &str) -> Result<Option<EntitlementRow>> {
         self.bind(
             "SELECT id, plan, monthly_cents, expires_at, stripe_session, stripe_subscription,

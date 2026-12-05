@@ -105,7 +105,7 @@ export async function assertSuite(request, issuer, fixture, execute, rumToken) {
   assert.ok(!launcher.includes(destinations.docs.launch));
 
   const plan = await html(await get("/account/plan", member));
-  for (const text of ["Suite bundle", "260 GB", "250 GB", "$0.50", "Manage Suite bundle", "Export from Docs"]) {
+  for (const text of ["Suite bundle", "260 GB", "250 GB", "$0.50", "Cancel or change Suite bundle", "Export from Docs", 'href="/account/close"']) {
     assert.ok(plan.includes(text), text);
   }
   const otherPlan = await html(await get("/account/plan", stranger));
@@ -186,7 +186,10 @@ export async function assertSuite(request, issuer, fixture, execute, rumToken) {
   const after = await html(await get("/account/plan", member));
   assert.ok(after.includes("No paid plan"));
   assert.ok(after.includes("Export from Drive"));
-  assert.ok(!after.includes("Manage Drive"));
+  assert.ok(!after.includes("Cancel or change Drive"));
+  assert.ok(after.includes("Your plan has ended"));
+  assert.ok(after.includes("open, download and export"));
+  assert.ok(!plan.includes("Your plan has ended"));
   assert.deepEqual(await readSuite(otherToken), drive);
 
   const submit = (values, session = stranger, origin = issuer, token = csrf) =>

@@ -66,6 +66,13 @@
   </div>
 </dl>
 
+{#if !plans.length && data.suite.exports.length && !data.closing}
+  <p>
+    <strong>Your plan has ended.</strong>
+    Your files are kept. You can still open, download and export them below, and new uploads are paused until you subscribe again.
+  </p>
+{/if}
+
 {#if storage?.uploads_paused && storage.retained_bytes != null}
   <p>
     <strong>{storage.cap_notice_percent === 100 ? '100% of your storage spend cap reached.' : 'Storage limit reached.'}</strong>
@@ -124,12 +131,15 @@
 {#if data.plans.length}
   <section aria-labelledby="manage-heading">
     <h2 id="manage-heading">Manage subscriptions</h2>
-    <p>Continue to Stripe to review available plan changes or cancel your subscription.</p>
+    <p>
+      Continue to Stripe to change or cancel your subscription. After you cancel, you keep access to your files
+      and can export them on this page.
+    </p>
     {#each data.plans as { checkout, plan } (checkout)}
       <form method="post" action="/account/plan/manage">
         <input type="hidden" name="csrf_token" value={data.csrf_token} />
         <input type="hidden" name="checkout" value={checkout} />
-        <button type="submit">Manage {suitePlanNames[plan]}</button>
+        <button type="submit">Cancel or change {suitePlanNames[plan]}</button>
       </form>
     {/each}
   </section>
@@ -143,6 +153,20 @@
         <li><a {href}>Export from {suitePlanNames[app]}</a></li>
       {/each}
     </ul>
+  </section>
+{/if}
+
+{#if data.closing}
+  <section aria-labelledby="close-heading">
+    <h2 id="close-heading">Your account is closing</h2>
+    <p>Nothing renews or charges while your account is closing. You can still open, download and export your files until your deadline.</p>
+    <p><a href="/account/close">See your export deadline</a></p>
+  </section>
+{:else if data.close_account}
+  <section aria-labelledby="close-heading">
+    <h2 id="close-heading">Close your account</h2>
+    <p>Closing is permanent. You get 30 days to export your files first.</p>
+    <p><a href="/account/close">Close your account</a></p>
   </section>
 {/if}
 

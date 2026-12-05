@@ -169,6 +169,7 @@ pub(crate) async fn account_page(
     request_id: &str,
     sub: &str,
     csrf_token: &str,
+    close_account: bool,
     change: Option<StorageChange>,
 ) -> Result<AccountPage> {
     let billing = Billing::new(env, issuer, request_id)?;
@@ -191,7 +192,8 @@ pub(crate) async fn account_page(
     } else {
         None
     };
-    let plans: Vec<_> = if billing.portal_configuration().is_some() {
+    let closing = billing.db.closing(sub).await?;
+    let plans: Vec<_> = if billing.portal_configuration().is_some() && !closing {
         manageable_plans(&rows).map(|(plan, _)| plan).collect()
     } else {
         Vec::new()
@@ -201,6 +203,8 @@ pub(crate) async fn account_page(
         "plans": plans,
         "csrf_token": csrf_token,
         "storage_quote": storage_quote,
+        "close_account": close_account,
+        "closing": closing,
     })))
 }
 
@@ -215,6 +219,9 @@ pub(crate) async fn manage_plan(
     let Some(configuration) = billing.portal_configuration() else {
         return Ok(None);
     };
+    if billing.db.closing(sub).await? {
+        return Ok(None);
+    }
     let rows = billing.db.entitlements(&billing.issuer, sub).await?;
     let Some((_, subscription)) =
         manageable_plans(&rows).find(|(plan, _)| plan.checkout == checkout)
@@ -229,11 +236,59 @@ pub(crate) async fn manage_plan(
         .map(Some)
 }
 
+/// Stops every stored subscription from charging again before an account closes,
+/// so a closed account is never billed again. Does nothing while paid billing
+/// is off. A failure leaves the account open for the member to retry.
+pub(crate) async fn end_renewals(env: &Env, request_id: &str, sub: &str) -> Result<()> {
+    if !super::paid_billing_enabled(env) {
+        return Ok(());
+    }
+    let issuer = auth::account_issuer(env)?.ok_or_else(super::unavailable)?;
+    let billing = Billing::new(env, &issuer, request_id)?;
+    let rows = billing.db.entitlements(&billing.issuer, sub).await?;
+    for subscription in renewing_subscriptions(&rows) {
+        billing.stripe.end_renewal(subscription).await?;
+    }
+    Ok(())
+}
+
+/// Every Stripe subscription on the account, including ones that are past due
+/// or on an unknown price. Stripe could still charge those.
+fn renewing_subscriptions(rows: &[EntitlementRow]) -> impl Iterator<Item = &str> {
+    rows.iter()
+        .filter_map(|row| row.checkout.stripe_subscription.as_deref())
+}
+
+pub(crate) fn renewals_apply(env: &Env) -> bool {
+    super::paid_billing_enabled(env)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
     use std::collections::BTreeSet;
+
+    #[test]
+    fn closing_stops_every_subscription_even_when_no_plan_is_active() {
+        let rows: Vec<EntitlementRow> = serde_json::from_value(json!([
+            {"id":"a","plan":"drive","monthly_cents":600,"expires_at":1,
+             "stripe_session":"cs_test_a","stripe_subscription":"sub_active",
+             "entitlement_revision":2,"active_plan":"drive","export_apps":1},
+            {"id":"b","plan":"drive","monthly_cents":600,"expires_at":1,
+             "stripe_session":"cs_test_b","stripe_subscription":"sub_past_due",
+             "entitlement_revision":1,"active_plan":null,"export_apps":0},
+            {"id":"c","plan":"drive","monthly_cents":600,"expires_at":1,
+             "stripe_session":null,"stripe_subscription":null,
+             "entitlement_revision":0,"active_plan":null,"export_apps":0}
+        ]))
+        .unwrap();
+        assert_eq!(manageable_plans(&rows).count(), 1);
+        assert_eq!(
+            renewing_subscriptions(&rows).collect::<Vec<_>>(),
+            ["sub_active", "sub_past_due"]
+        );
+    }
 
     #[test]
     fn launcher_requires_both_flags_and_entitlements_but_exports_survive() {
