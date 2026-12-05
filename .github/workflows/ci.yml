@@ -18,7 +18,7 @@ on:
         description: Test site key (pr<N> or a lowercase, hyphen-free row slug)
         type: string
       test_run:
-        description: Successful same-repository PR CI run ID to test
+        description: Successful CI run ID for an open same-repository PR or the exact main commit
         type: string
       test_beacon:
         description: Public Web Analytics site token registered for this workers.dev test host
@@ -253,8 +253,9 @@ jobs:
       actions: read
       pull-requests: read
     steps:
-      - name: Verify the test site inputs and PR artifact
+      - name: Verify the test site inputs and build artifact
         id: candidate
+        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           LANE: ${{ inputs.lane }}
@@ -267,21 +268,32 @@ jobs:
           [[ -z "$STAGING_RUN" && -z "$RELEASE_RECORD" ]]
           run="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$TEST_RUN")"
           revision="$(jq -er --arg repo "$GITHUB_REPOSITORY" '
-            select(.path == ".github/workflows/ci.yml" and .event == "pull_request" and
+            select(.path == ".github/workflows/ci.yml" and
               .head_repository.full_name == $repo and .conclusion == "success") |
             .head_sha | select(test("^[0-9a-f]{40}$"))' <<< "$run")"
-          pr="$(jq -er 'if (.pull_requests | length) == 1 then .pull_requests[0].number else empty end' <<< "$run")"
-          if [[ "$LANE" =~ ^pr[0-9]+$ ]]; then
-            [[ "$LANE" == "pr$pr" ]]
-          fi
-          gh api "repos/$GITHUB_REPOSITORY/pulls/$pr" |
-            jq -e --arg sha "$revision" '.state == "open" and .head.sha == $sha and .base.ref == "main"'
-          if ! gh api "repos/$GITHUB_REPOSITORY/actions/runs/$TEST_RUN/artifacts?name=web-test-site" |
-            jq -e 'any(.artifacts[]; .name == "web-test-site" and .expired == false)' > /dev/null; then
-            echo "::error::CI run $TEST_RUN has no available web-test-site artifact. Use a successful PR run that built the web Worker."
+          case "$(jq -r '.event' <<< "$run")" in
+            push)
+              [[ "$revision" == "$GITHUB_SHA" && ! "$LANE" =~ ^pr[0-9]+$ ]]
+              jq -e '.head_branch == "main"' <<< "$run"
+              artifact=web-worker
+              ;;
+            pull_request)
+              pr="$(jq -er 'if (.pull_requests | length) == 1 then .pull_requests[0].number else empty end' <<< "$run")"
+              if [[ "$LANE" =~ ^pr[0-9]+$ ]]; then
+                [[ "$LANE" == "pr$pr" ]]
+              fi
+              gh api "repos/$GITHUB_REPOSITORY/pulls/$pr" |
+                jq -e --arg sha "$revision" '.state == "open" and .head.sha == $sha and .base.ref == "main"'
+              artifact=web-test-site
+              ;;
+            *) exit 2 ;;
+          esac
+          if ! gh api "repos/$GITHUB_REPOSITORY/actions/runs/$TEST_RUN/artifacts?name=$artifact" |
+            jq -e --arg name "$artifact" 'any(.artifacts[]; .name == $name and .expired == false)' > /dev/null; then
+            echo "::error::CI run $TEST_RUN has no available $artifact artifact. Use a successful run that built the web Worker."
             exit 1
           fi
-          printf 'revision=%s\n' "$revision" >> "$GITHUB_OUTPUT"
+          printf 'revision=%s\nartifact=%s\n' "$revision" "$artifact" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           persist-credentials: false
@@ -291,11 +303,16 @@ jobs:
           cache: npm
       - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
         with:
-          name: web-test-site
+          name: ${{ steps.candidate.outputs.artifact }}
           github-token: ${{ github.token }}
           run-id: ${{ inputs.test_run }}
-          path: ${{ runner.temp }}/test-site
+          path: .svelte-kit/test-site
       - run: npm ci --no-audit --no-fund
+      - name: Bundle the main web artifact with the test profile
+        if: steps.candidate.outputs.artifact == 'web-worker'
+        run: |
+          tar -xzf .svelte-kit/test-site/web-worker.tar.gz
+          bash scripts/bundle-test-site.sh
       - name: Deploy, smoke-test, and delete the test site
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
@@ -306,7 +323,7 @@ jobs:
           TEST_PRICING: ${{ inputs.test_pricing }}
           WEB_URL: ${{ vars.WEB_URL }}
           WRANGLER_SEND_METRICS: 'false'
-        run: bash scripts/deploy-web.sh test "$LANE" "$RUNNER_TEMP/test-site"
+        run: bash scripts/deploy-web.sh test "$LANE" .svelte-kit/test-site
 
   production:
     name: Deploy web production
