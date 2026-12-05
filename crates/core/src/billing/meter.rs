@@ -65,6 +65,11 @@ impl StorageTerms {
     pub fn storage_limit_bytes(self) -> u64 {
         self.included_bytes + self.extra_bytes
     }
+
+    /// Check the projected account-wide retained bytes at write admission.
+    pub fn allows_write(self, projected_retained_bytes: u64) -> bool {
+        projected_retained_bytes <= self.storage_limit_bytes()
+    }
 }
 
 #[derive(Debug)]
@@ -136,7 +141,7 @@ impl StorageMeter {
         Ok(true)
     }
 
-    /// Integrate retained bytes over the period, carrying the last balance to its end.
+    /// Integrate retained bytes and overage over the period, carrying the last balance to its end.
     pub fn quote(&self, terms: StorageTerms) -> Result<StorageUsage, BillingError> {
         self.quote_from(terms, self.period.start)
     }
@@ -152,20 +157,29 @@ impl StorageMeter {
             return Err(BillingError::EventOutsidePeriod);
         }
         let mut cursor = starts_at;
-        let mut bytes = self.opening_bytes;
+        let mut bytes = self
+            .balances
+            .range(..(starts_at, 0))
+            .next_back()
+            .map_or(self.opening_bytes, |(_, &bytes)| bytes);
         let mut stored = 0;
-        for (&(at, _), &next_bytes) in &self.balances {
-            if at >= cursor {
-                stored += byte_seconds(bytes, at - cursor);
-                cursor = at;
-            }
+        let mut overage = 0;
+        let mut billable = 0;
+        let changes = self
+            .balances
+            .range((starts_at, 0)..)
+            .map(|(&(at, _), &next_bytes)| (at, next_bytes))
+            .chain(std::iter::once((self.period.end, 0)));
+        for (at, next_bytes) in changes {
+            let duration = at - cursor;
+            let excess_bytes = bytes.saturating_sub(terms.included_bytes);
+            stored += byte_seconds(bytes, duration);
+            overage += byte_seconds(excess_bytes, duration);
+            billable += byte_seconds(excess_bytes.min(terms.extra_bytes), duration);
+            cursor = at;
             bytes = next_bytes;
         }
-        stored += byte_seconds(bytes, self.period.end - cursor);
 
-        let duration = self.period.end - starts_at;
-        let overage = stored.saturating_sub(byte_seconds(terms.included_bytes, duration));
-        let billable = overage.min(byte_seconds(terms.extra_bytes, duration));
         let gb_month = self.period.gb_month_byte_seconds();
         let rate = u128::from(terms.rate_microusd);
         // Divide before multiplying the whole portion to keep large valid inputs in range.

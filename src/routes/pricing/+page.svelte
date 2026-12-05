@@ -86,7 +86,7 @@
   <section class="storage" aria-labelledby="extra-storage">
     <div>
       <h2 id="extra-storage">Pay-as-you-go storage</h2>
-      <p>Opt in and set a cap on extra storage. Usage above your shared allowance is billed on the month's average at the rate shown here.</p>
+      <p>Opt in and set a cap on extra storage. We bill monthly for how much storage you use above your shared allowance and how long you use it.</p>
     </div>
     <div>
       <p class="price"><strong>{pricing.storageRate}</strong> / GB-month</p>

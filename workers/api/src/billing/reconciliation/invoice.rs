@@ -257,7 +257,7 @@ impl Line {
                     && price
                         .lookup_key
                         .as_deref()
-                        .is_none_or(|key| key == period.plan.key())
+                        .is_none_or(|key| period.plan.matches_price_key(key))
             })
     }
 }

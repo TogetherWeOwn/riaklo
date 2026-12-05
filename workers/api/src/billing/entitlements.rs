@@ -109,7 +109,10 @@ fn app_bits(apps: &BTreeSet<App>) -> u8 {
 
 fn configured_replacement(price: &Price, catalog: &Catalog) -> Option<Plan> {
     Plan::ALL.into_iter().find(|&plan| {
-        price.lookup_key.as_deref() == Some(plan.key())
+        price
+            .lookup_key
+            .as_deref()
+            .is_some_and(|key| plan.matches_price_key(key))
             && plan
                 .entitlements(catalog)
                 .is_some_and(|offer| Some(offer.monthly_cents) == price.unit_amount)
@@ -241,6 +244,13 @@ mod tests {
         assert_eq!(view.apps, [App::Drive].into());
         assert_eq!(view.included_storage_bytes, 100_000_000_000);
         assert_eq!(view.export_apps, [App::Drive, App::Docs].into());
+
+        snapshot["items"]["data"][0]["price"]["lookup_key"] = json!("suite_catalog_v2_drive");
+        let subscription: Subscription = serde_json::from_value(snapshot.clone()).unwrap();
+        assert_eq!(
+            configured_replacement(subscription.active_price().unwrap(), &catalog),
+            Some(Plan::Drive)
+        );
 
         snapshot["items"]["data"][0]["price"]["unit_amount"] = json!(1);
         let subscription: Subscription = serde_json::from_value(snapshot.clone()).unwrap();

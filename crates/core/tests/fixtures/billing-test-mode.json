@@ -8,8 +8,8 @@
     "mail": { "monthly_cents": 600, "storage_gb": 25 }
   },
   "bundle": {
-    "apps": ["drive", "docs", "sheets", "mail"],
+    "apps": ["drive", "docs", "sheets"],
     "offer": { "monthly_cents": 1200, "storage_gb": 250 }
   },
-  "payg_microusd_per_gb_month": 25000
+  "payg_microusd_per_gb_month": 50000
 }
