@@ -1,7 +1,7 @@
 declare global {
   namespace App {
     interface Locals {
-      env: {
+      env: import('#lib/server/support.ts').SupportEnv & {
         APP_NAME?: string;
         ACCOUNT_SIGNUP_URL?: string;
         BILLING_CATALOG?: string;

@@ -11,6 +11,8 @@
   },
   "files": [
     "src/lib/Shell.svelte",
+    "src/lib/support-navigation.d.ts",
+    "src/lib/support-navigation.js",
     "src/lib/tokens.css"
   ],
   "exports": {
@@ -18,7 +20,8 @@
       "svelte": "./src/lib/Shell.svelte",
       "default": "./src/lib/Shell.svelte"
     },
-    "./tokens.css": "./src/lib/tokens.css"
+    "./tokens.css": "./src/lib/tokens.css",
+    "./support-navigation": "./src/lib/support-navigation.js"
   },
   "peerDependencies": {
     "svelte": "^5.0.0"
@@ -38,6 +41,7 @@
     "@sveltejs/adapter-cloudflare": "^9.0.1",
     "@sveltejs/kit": "^3.5.0",
     "@sveltejs/vite-plugin-svelte": "^7.3.3",
+    "miniflare": "5.20261201.0-beta",
     "svelte": "^5.60.2",
     "svelte-check": "^4.7.9",
     "typescript": "^6.0.3",
@@ -45,6 +49,7 @@
     "wrangler": "^4.171.0"
   },
   "dependencies": {
+    "jose": "6.2.19",
     "marked": "18.4.0"
   }
 }

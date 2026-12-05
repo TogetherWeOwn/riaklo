@@ -13,6 +13,11 @@ run_worker_first = ["/*", "!/_app/*"]
 [observability]
 enabled = true
 head_sampling_rate = 1
+redact_query_string = true
+
+[observability.logs]
+enabled = true
+invocation_logs = false
 
 [observability.traces]
 enabled = true
@@ -36,6 +41,11 @@ routes = []
 [env.production.vars]
 PRICING_PAGE_ENABLED = "false"
 ACCOUNT_SIGNUP_URL = "https://account.riaklo.com/signin"
+SUPPORT_INTAKE_ENABLED = "false"
 
 [env.test.vars]
 ACCOUNT_SIGNUP_URL = "https://account.riaklo.com/signin"
+SUPPORT_INTAKE_ENABLED = "false"
+
+[env.test.triggers]
+crons = ["*/5 * * * *"]

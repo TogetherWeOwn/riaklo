@@ -158,6 +158,10 @@ jobs:
         run: PYTHONPATH=.github/scripts python3 -B -m unittest discover -s .github/scripts/tests -p 'test_test_site_sweep.py'
       - run: npm run check
       - run: npm run build
+      - name: Prove synthetic support intake, access, retention and telemetry settings
+        run: |
+          npm run worker:deploy -- --dry-run --env test --outdir .svelte-kit/support-fixture
+          node --test scripts/support.test.mjs
       - name: Smoke-test the Worker locally
         env:
           APP_NAME: Shell test
