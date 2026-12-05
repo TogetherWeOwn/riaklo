@@ -30,6 +30,17 @@ class ExportLimit extends Error {
   }
 }
 
+class ArchiveFile extends ZipPassThrough {
+  interrupted = false;
+
+  process(chunk, final) {
+    // A sequential reader may see a local record without consulting the
+    // directory. Give it a checksum mismatch so it cannot validate this file.
+    if (final && this.interrupted) this.crc = (~this.crc) >>> 0;
+    super.process(chunk, final);
+  }
+}
+
 function invalid() {
   return new Error('Invalid app export response');
 }
@@ -156,7 +167,8 @@ function downloadPath(value, id, accountId) {
 }
 
 async function drivePage(app, after, signal) {
-  const response = await app.request(after ? '/api/export?after=' + after : '/api/export');
+  const response = await app.request(after ? '/api/export?after=' + after : '/api/export',
+    { requestSignal: signal });
   if (response.status !== 200) {
     discardBody(response);
     throw invalid();
@@ -182,8 +194,8 @@ function driveEntry(entry, after) {
   }
 }
 
-// Local bytes already sent cannot be retracted. Drop the interrupted item's
-// record from the ZIP directory so ZIP readers cannot extract it as a file.
+// Drop the interrupted item's directory record. It is absent from the archive
+// listing even though the local header and bytes already sent are still there.
 function omitZipRecord(chunk, index) {
   const view = new DataView(chunk.buffer, chunk.byteOffset, chunk.byteLength);
   const end = chunk.length - 22;
@@ -237,17 +249,16 @@ async function* archive(apps, accountId, requestId, ctx, options) {
     output = [];
   };
   const add = (path) => {
-    const file = new ZipPassThrough(path);
+    const file = new ArchiveFile(path);
     file.mtime = mtime;
     zip.add(file);
     fileIndex++;
     return file;
   };
-  const omit = (app, error, content, status, firstOmitted) => {
+  const omit = (app, error, content, status, details) => {
     const reason = error instanceof ExportLimit ? error.reason : timeout.aborted ? 'time_limit' : 'unavailable';
     statuses[app] = status;
-    omissions.push({ app, reason, content, ...(firstOmitted && { firstOmitted }),
-      message: limitMessages[reason] });
+    omissions.push({ app, reason, content, message: limitMessages[reason], ...details });
     if (reason === 'unavailable') ctx.waitUntil(report());
   };
   const drive = apps[2];
@@ -327,17 +338,35 @@ async function* archive(apps, accountId, requestId, ctx, options) {
           firstOmitted = undefined;
         }
         if (!page.next) break;
-        if (entries.length >= MAX_ITEMS) throw new ExportLimit('entry_limit');
+        if (entries.length >= MAX_ITEMS) {
+          // Give the member the first omitted name at a page boundary if the
+          // next listing arrives promptly. The archive is already at its cap.
+          const lookupSignal = AbortSignal.any([signal, AbortSignal.timeout(2000)]);
+          try {
+            const nextPage = await drivePage(drive, after, lookupSignal);
+            const entry = nextPage.entries[0];
+            driveEntry(entry, after);
+            firstOmitted = { id: entry.id, name: entry.name, kind: entry.kind };
+          } catch {
+            // The previous page establishes that there are more entries.
+          }
+          throw new ExportLimit('entry_limit');
+        }
       }
       statuses.drive = lastIncluded ? 'exported' : 'empty';
     } catch (error) {
       if (file) {
         interrupted = fileIndex - 1;
+        file.interrupted = true;
         file.push(empty, true);
         yield* flush();
       }
       omit('drive', error, lastIncluded ? 'Remaining Drive files and folders' : 'Drive files and folders',
-        lastIncluded ? 'partial' : 'skipped', firstOmitted);
+        lastIncluded ? 'partial' : 'skipped', {
+          firstOmitted, afterEntryId: lastIncluded,
+          ...(file && { interruptedFile: { path: file.filename,
+            message: 'If your ZIP tool extracts this interrupted file, discard it and use the Drive download.' } })
+        });
     }
 
     const manifest = add('manifest.json');

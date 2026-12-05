@@ -121,6 +121,7 @@ impl Auth<'_> {
                 r#"<h1>Content download</h1>
 <p>Download your Drive files, saved document, and saved spreadsheet as a ZIP with a manifest.</p>
 <p>Open manifest.json in the ZIP to see which apps were empty and what was left out if an app was unavailable or the download reached its limit of 2,000 entries, 2 GiB, or five minutes.</p>
+<p>If your ZIP tool reports a damaged Drive file, discard that file and use the Drive download.</p>
 <p>Use the individual downloads for <a href="{drive}">Drive</a>, <a href="{docs}">Docs</a>, or <a href="{sheets}">Sheets</a> for missing content.</p>
 <p>The ZIP excludes account, billing, and support records, old versions, and any formulas that Sheets does not export. The current spreadsheet CSV contains calculated values.</p>
 <p>To request missing content or records, email <a href="mailto:{privacy_email}">{privacy_email}</a>. We answer within one month (45 days for US state requests) and may need to confirm your identity.</p>

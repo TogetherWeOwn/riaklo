@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
+import { crc32 } from 'node:zlib';
 import { unzipSync } from 'fflate';
 import { exportArchive } from '../src/auth/export.mjs';
 
@@ -146,6 +147,24 @@ test('omits redirected and truncated files from the finished ZIP', async () => {
   }
 });
 
+test('marks an interrupted local ZIP record as damaged for sequential readers', async () => {
+  const f = fixture({ size: 6 });
+  const result = await f.start();
+  const bytes = Buffer.from(await result.arrayBuffer());
+  await Promise.all(f.background);
+  const path = 'drive/' + id;
+  const localHeader = bytes.indexOf(path) - 30;
+  assert.equal(bytes.readUInt32LE(localHeader), 0x04034b50);
+  const bodyStart = localHeader + 30 + bytes.readUInt16LE(localHeader + 26) + bytes.readUInt16LE(localHeader + 28);
+  const dataDescriptor = bodyStart + 5;
+  assert.equal(bytes.readUInt32LE(dataDescriptor), 0x08074b50);
+  assert.notEqual(bytes.readUInt32LE(dataDescriptor + 4), crc32(bytes.subarray(bodyStart, dataDescriptor)));
+  const zip = unzipSync(bytes);
+  assert.equal(zip[path], undefined);
+  const manifest = JSON.parse(decoder.decode(zip['manifest.json']));
+  assert.equal(manifest.omissions[0].interruptedFile.path, path);
+});
+
 test('records an empty account and returns a manifest even when all apps are empty', async () => {
   const { zip, manifest } = await download(fixture({ docsMissing: true, sheetsMissing: true, driveFolders: 0 }));
   assert.deepEqual(Object.keys(zip), ['manifest.json']);
@@ -182,6 +201,10 @@ test('stops at 2,000 entries and identifies the first excluded item and next ste
   const exact = await download(fixture({ driveFolders: 1998 }));
   assert.equal(exact.manifest.entries.length, 2000);
   assert.deepEqual(exact.manifest.omissions, []);
+
+  const boundary = await download(fixture({ docsMissing: true, sheetsMissing: true, driveFolders: 2001 }));
+  assert.equal(boundary.manifest.entries.length, 2000);
+  assert.equal(boundary.manifest.omissions[0].firstOmitted.id, entryId(2001));
 });
 
 test('enforces the byte budget before redeeming a Drive grant', async () => {
