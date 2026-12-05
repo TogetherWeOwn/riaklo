@@ -5,6 +5,8 @@ import { createHash, createHmac, randomUUID } from "node:crypto";
 
 const sha256 = (data) => createHash("sha256").update(data).digest("hex");
 const hmac = (key, data) => createHmac("sha256", key).update(data).digest();
+// Listings ask for encoding-type=url, so keys come back percent-encoded.
+const decodeKey = (value) => decodeURIComponent(value.replaceAll("+", " "));
 const encode = (value) =>
   encodeURIComponent(value).replace(/[!'()*]/g, (c) => "%" + c.charCodeAt(0).toString(16).toUpperCase());
 
@@ -47,10 +49,12 @@ export function client({ endpoint, region, accessKeyId, secretAccessKey, fetch =
       let token;
       do {
         const { text } = await send("GET", bucket, "", {
-          "list-type": "2", prefix, "max-keys": "1000", ...(token ? { "continuation-token": token } : {}),
+          "list-type": "2", prefix, "max-keys": "1000", "encoding-type": "url",
+          ...(token ? { "continuation-token": token } : {}),
         });
-        keys.push(...tags(text, "Key").map(decodeURIComponent));
+        keys.push(...tags(text, "Key").map(decodeKey));
         token = tag(text, "IsTruncated") === "true" ? tag(text, "NextContinuationToken") : undefined;
+        if (tag(text, "IsTruncated") === "true" && !token) throw new Error("Kofra truncated a listing without a token");
       } while (token);
       return keys;
     },
@@ -58,10 +62,14 @@ export function client({ endpoint, region, accessKeyId, secretAccessKey, fetch =
       const uploads = [];
       let marker = {};
       for (;;) {
-        const { text } = await send("GET", bucket, "", { uploads: "", prefix, "max-uploads": "1000", ...marker });
-        uploads.push(...tags(text, "Upload").map((u) => ({ key: tag(u, "Key"), uploadId: tag(u, "UploadId") })));
+        const { text } = await send("GET", bucket, "", {
+          uploads: "", prefix, "max-uploads": "1000", "encoding-type": "url", ...marker,
+        });
+        uploads.push(...tags(text, "Upload").map((u) => ({ key: decodeKey(tag(u, "Key")), uploadId: tag(u, "UploadId") })));
         if (tag(text, "IsTruncated") !== "true") return uploads;
-        marker = { "key-marker": tag(text, "NextKeyMarker"), "upload-id-marker": tag(text, "NextUploadIdMarker") };
+        const [keyMarker, uploadMarker] = [tag(text, "NextKeyMarker"), tag(text, "NextUploadIdMarker")];
+        if (!keyMarker || !uploadMarker) throw new Error("Kofra truncated an upload listing without markers");
+        marker = { "key-marker": decodeKey(keyMarker), "upload-id-marker": uploadMarker };
       }
     },
     async initiate(bucket, key) {
@@ -74,9 +82,10 @@ export function client({ endpoint, region, accessKeyId, secretAccessKey, fetch =
   };
 }
 
-// The stand-in only accepts keys inside the scopes a Kofra grant would allow,
-// so a Worker that strays outside its prefix fails the run.
-export function localKofra({ origin, accessKeyId, scopes }) {
+// The stand-in accepts only what the documented grant allows: each scope's own
+// credential, keys inside its prefix and, where granted, multipart operations.
+// A Worker or harness step that needs more than the grant fails the run.
+export function localKofra({ origin, scopes }) {
   const objects = new Map();
   const uploads = new Map();
   const counts = {};
@@ -84,24 +93,28 @@ export function localKofra({ origin, accessKeyId, scopes }) {
     status, headers: { "content-type": "application/xml", "x-amz-request-id": randomUUID() },
   });
   const error = (status, code) => xml(`<Error><Code>${code}</Code></Error>`, status);
-  const inScope = (bucket, key) => scopes.some((s) => s.bucket === bucket && key.startsWith(s.prefix) && key !== s.prefix);
+  const escapeXml = (k) => k.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
   async function handle(request) {
     const url = new URL(request.url);
     if (url.origin !== origin) return error(502, "UnexpectedOrigin");
     const auth = request.headers.get("authorization") ?? "";
-    if (!auth.startsWith(`AWS4-HMAC-SHA256 Credential=${accessKeyId}/`)) return error(403, "InvalidAccessKeyId");
+    const granted = scopes.filter((s) => auth.startsWith(`AWS4-HMAC-SHA256 Credential=${s.accessKeyId}/`));
+    if (!granted.length) return error(403, "InvalidAccessKeyId");
     const [, bucket, ...rest] = url.pathname.split("/");
     const key = rest.map(decodeURIComponent).join("/");
     const q = url.searchParams;
+    const multipart = q.has("uploads") || q.has("uploadId");
     const op = `${request.method} ${key ? "object" : "bucket"}${q.has("uploads") ? " uploads" : ""}${q.has("uploadId") ? " part" : ""}`;
     counts[op] = (counts[op] ?? 0) + 1;
+    const allowed = (s, path) => s.bucket === bucket && path.startsWith(s.prefix) && (!multipart || s.multipart);
+    const encodeKey = (k) => (q.get("encoding-type") === "url" ? encodeURIComponent(k).replaceAll("%2F", "/") : escapeXml(k));
     if (!key) {
       const prefix = q.get("prefix") ?? "";
-      if (!scopes.some((s) => s.bucket === bucket && prefix.startsWith(s.prefix))) return error(403, "AccessDenied");
+      if (!granted.some((s) => allowed(s, prefix))) return error(403, "AccessDenied");
       if (q.has("uploads")) {
         const listed = [...uploads.values()].filter((u) => u.bucket === bucket && u.key.startsWith(prefix));
         return xml(`<ListMultipartUploadsResult><IsTruncated>false</IsTruncated>${listed.map((u) =>
-          `<Upload><Key>${u.key}</Key><UploadId>${u.id}</UploadId><Initiated>${u.initiated}</Initiated></Upload>`).join("")}</ListMultipartUploadsResult>`);
+          `<Upload><Key>${encodeKey(u.key)}</Key><UploadId>${u.id}</UploadId><Initiated>${u.initiated}</Initiated></Upload>`).join("")}</ListMultipartUploadsResult>`);
       }
       const keys = [...objects.keys()].filter((k) => k.startsWith(bucket + "/" + prefix)).sort()
         .map((k) => k.slice(bucket.length + 1));
@@ -109,9 +122,9 @@ export function localKofra({ origin, accessKeyId, scopes }) {
       const page = keys.filter((k) => k > after).slice(0, Number(q.get("max-keys") ?? 1000));
       const truncated = page.length && page.at(-1) !== keys.at(-1);
       return xml(`<ListBucketResult><IsTruncated>${truncated}</IsTruncated>${truncated ? `<NextContinuationToken>${page.at(-1)}</NextContinuationToken>` : ""}${page.map((k) =>
-        `<Contents><Key>${encodeURIComponent(k).replaceAll("%2F", "/")}</Key><LastModified>${objects.get(bucket + "/" + k).modified}</LastModified><ETag>"x"</ETag><Size>${objects.get(bucket + "/" + k).body.length}</Size></Contents>`).join("")}</ListBucketResult>`);
+        `<Contents><Key>${encodeKey(k)}</Key><LastModified>${objects.get(bucket + "/" + k).modified}</LastModified><ETag>"x"</ETag><Size>${objects.get(bucket + "/" + k).body.length}</Size></Contents>`).join("")}</ListBucketResult>`);
     }
-    if (!inScope(bucket, key)) return error(403, "AccessDenied");
+    if (!granted.some((s) => allowed(s, key) && key !== s.prefix)) return error(403, "AccessDenied");
     const id = bucket + "/" + key;
     const uploadId = q.get("uploadId");
     if (request.method === "POST" && q.has("uploads")) {

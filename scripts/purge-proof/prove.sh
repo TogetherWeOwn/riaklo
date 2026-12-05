@@ -24,6 +24,7 @@ if [[ -n "$cloudflare" ]]; then
   # shellcheck disable=SC1090
   source "$cloudflare"
   set +a
+  node "$root/scripts/purge-proof/test-site.mjs" check
   trap 'node "$root/scripts/purge-proof/test-site.mjs" down' EXIT
   node "$root/scripts/purge-proof/test-site.mjs" up
   run+=(--core-site "$root/.purge-proof/site.json")

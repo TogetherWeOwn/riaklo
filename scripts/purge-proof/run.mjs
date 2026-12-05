@@ -55,28 +55,33 @@ if (args["kofra-env"]) {
       }];
     })),
   };
+  // ListObjectsV2 shows current objects only. With versioning on, deleted
+  // objects would survive as noncurrent versions, so the grant must say it is off.
+  kofra.versioning = need("KOFRA_BUCKET_VERSIONING");
+  if (kofra.versioning !== "disabled") assert.fail("The purge proof needs buckets with versioning never enabled (KOFRA_BUCKET_VERSIONING=disabled).");
   if (env.KOFRA_EXPIRES_AT && Date.parse(env.KOFRA_EXPIRES_AT) < Date.now() + 45 * 60_000) {
     assert.fail("The Kofra grant expires within 45 minutes. Ask for a fresh grant.");
   }
 } else {
-  const accessKeyId = "local-" + randomUUID();
-  const scope = (prefix) => ({ bucket: "riaklo-purgeproof", prefix, accessKeyId, secretAccessKey: token() });
-  kofra = {
-    mode: "local", endpoint: "https://kofra.purge-proof.test", region: "local",
-    drive: scope("lanes/drivepurgeproof/"),
-    docs: scope("lanes/docspurgeproof/docs/"),
-    sheets: scope("lanes/sheetspurgeproof/sheets/"),
-  };
-  kofra.local = localKofra({
-    origin: kofra.endpoint, accessKeyId, scopes: apps.map((app) => kofra[app]),
+  // Mirrors the documented grant: one credential per app, multipart for Drive only.
+  const scope = (prefix, multipart) => ({
+    bucket: "riaklo-purgeproof", prefix, multipart, accessKeyId: "local-" + randomUUID(), secretAccessKey: token(),
   });
+  kofra = {
+    mode: "local", endpoint: "https://kofra.purge-proof.test", region: "local", versioning: "disabled",
+    drive: scope("lanes/drivepurgeproof/", true),
+    docs: scope("lanes/docspurgeproof/docs/", false),
+    sheets: scope("lanes/sheetspurgeproof/sheets/", false),
+  };
+  kofra.local = localKofra({ origin: kofra.endpoint, scopes: apps.map((app) => kofra[app]) });
 }
 const lanes = {
-  drive: kofra.drive.prefix.match(/^(lanes\/[a-z0-9-]+)\/$/)?.[1],
-  docs: kofra.docs.prefix.match(/^lanes\/(docs[a-z0-9]{0,28})\/docs\/$/)?.[1],
-  sheets: kofra.sheets.prefix.match(/^lanes\/(sheets[a-z0-9]{0,26})\/sheets\/$/)?.[1],
+  drive: kofra.drive.prefix.match(/^(lanes\/drivepurgeproof[a-z0-9]*)\/$/)?.[1],
+  docs: kofra.docs.prefix.match(/^lanes\/(docspurgeproof[a-z0-9]{0,18})\/docs\/$/)?.[1],
+  sheets: kofra.sheets.prefix.match(/^lanes\/(sheetspurgeproof[a-z0-9]{0,16})\/sheets\/$/)?.[1],
 };
-for (const app of apps) assert.ok(lanes[app], `Unexpected ${app} prefix ${kofra[app].prefix}`);
+// Teardown empties each whole lane, so only dedicated purge-proof lanes are accepted.
+for (const app of apps) assert.ok(lanes[app], `${app} prefix ${kofra[app].prefix} is not a dedicated purge-proof lane`);
 const kofraFetch = kofra.local?.fetch ?? globalThis.fetch;
 const s3 = Object.fromEntries(apps.map((app) => [app, client({
   endpoint: kofra.endpoint, region: kofra.region, fetch: kofraFetch, ...kofra[app],
@@ -208,7 +213,7 @@ const evidence = {
   started_at: startedAt,
   artifacts: Object.fromEntries(Object.entries(artifacts).map(([app, { commit, clean }]) => [app, { commit, clean }])),
   kofra: {
-    mode: kofra.mode, endpoint_host: new URL(kofra.endpoint).host,
+    mode: kofra.mode, endpoint_host: new URL(kofra.endpoint).host, bucket_versioning: kofra.versioning,
     scopes: Object.fromEntries(apps.map((app) => [app, { bucket: kofra[app].bucket, prefix: kofra[app].prefix }])),
   },
   core: { mode: core.mode, ...(core.worker ? { worker: core.worker } : {}) },
@@ -249,6 +254,16 @@ try {
       .map(async (name) => [name, await mf.getWorker(name)]),
   ));
   const tick = (name, scheduledTime = Date.now()) => worker[name].scheduled({ cron: "*/5 * * * *", scheduledTime });
+
+  // ---- Preflight: every lane starts empty --------------------------------------
+  const laneState = async () => Object.fromEntries(await Promise.all(apps.map(async (app) => [app, {
+    objects: (await s3[app].listKeys(kofra[app].bucket, kofra[app].prefix)).length,
+    ...(app === "drive" ? { incomplete_uploads: (await s3.drive.listUploads(kofra.drive.bucket, kofra.drive.prefix)).length } : {}),
+  }])));
+  const empty = { drive: { objects: 0, incomplete_uploads: 0 }, docs: { objects: 0 }, sheets: { objects: 0 } };
+  const preflight = await laneState();
+  assert.deepEqual(preflight, empty, "A granted lane already holds data; use fresh purge-proof lanes");
+  step("preflight_prefixes_empty", preflight);
 
   // ---- Synthetic members ---------------------------------------------------
   members = Object.fromEntries(["A", "B"].map((label) => {
@@ -405,48 +420,71 @@ try {
   assert.deepEqual(purged.B, compacted.B);
   assert.equal(purged.drive_incomplete_uploads, 0);
   assert.deepEqual(coreAfter, { account: 0, sessions: 0, tombstone: 1, closures: 0, pending_deliveries: 0 });
-  const driveRows = await db.drive.prepare("SELECT count(*) AS n FROM drive_entries WHERE account_id = ?").bind(A.accountId).first("n");
-  const appRows = {};
-  for (const [app, heads] of [["docs", "documents"], ["sheets", "sheets"]]) {
-    appRows[app] = await db[app].prepare(`SELECT (SELECT count(*) FROM ${heads} WHERE owner = ?1)
-      + (SELECT count(*) FROM retained_versions WHERE owner = ?1) AS n`).bind(A.owner).first("n");
+  // The lanes started empty, so every remaining key must belong to member B.
+  const otherKeys = {};
+  for (const app of apps) {
+    const keys = await s3[app].listKeys(kofra[app].bucket, kofra[app].prefix);
+    const isB = app === "drive"
+      ? (key) => B.drive.some((k) => key === `${lanes.drive}/${k}`)
+      : (key) => key.startsWith(prefixOf(app, B));
+    otherKeys[app] = keys.filter((key) => !isB(key)).length;
   }
-  assert.deepEqual({ drive: driveRows, ...appRows }, { drive: 0, docs: 0, sheets: 0 });
+  assert.deepEqual(otherKeys, { drive: 0, docs: 0, sheets: 0 }, "A lane still holds keys that are not member B's");
+  const count = (database, table, column, value) =>
+    database.prepare(`SELECT count(*) AS n FROM ${table} WHERE ${column} = ?`).bind(value).first("n");
+  const appRows = { drive: 0, docs: 0, sheets: 0 };
+  for (const table of ["drive_entries", "drive_usage", "drive_shares", "drive_active_restrictions",
+    "drive_beta_members", "drive_invitations", "drive_preview_enrollment"]) {
+    appRows.drive += await count(db.drive, table, "account_id", A.accountId);
+  }
+  for (const [app, heads] of [["docs", "documents"], ["sheets", "sheets"]]) {
+    for (const table of [heads, "retained_versions", "admissions", "erasures"]) appRows[app] += await count(db[app], table, "owner", A.owner);
+  }
+  assert.deepEqual(appRows, { drive: 0, docs: 0, sheets: 0 });
   step("member_prefixes_empty_after_erasure", {
     app_ticks: ticks, member_A: purged.A, member_B_unchanged: purged.B,
     drive_incomplete_uploads: purged.drive_incomplete_uploads, core: coreAfter,
-    app_metadata_rows_A: { drive: driveRows, ...appRows },
-    member_A_prefixes_listed: { docs: `${kofra.docs.prefix}<member-A>/`, sheets: `${kofra.sheets.prefix}<member-A>/`, drive: `${kofra.drive.prefix} (member-A keys)` },
+    app_metadata_rows_A: appRows, lane_keys_not_member_B: otherKeys,
+    member_A_prefixes_listed: { docs: `${kofra.docs.prefix}<member-A>/`, sheets: `${kofra.sheets.prefix}<member-A>/`, drive: kofra.drive.prefix },
   });
 
   // ---- Teardown --------------------------------------------------------------
+  // The lanes were empty at preflight, so this removes only the run's own objects.
   for (const app of apps) {
     for (const key of await s3[app].listKeys(kofra[app].bucket, kofra[app].prefix)) await s3[app].delete(kofra[app].bucket, key);
-    for (const upload of await s3[app].listUploads(kofra[app].bucket, kofra[app].prefix)) {
-      await s3[app].abort(kofra[app].bucket, upload.key, upload.uploadId);
-    }
   }
-  const final = Object.fromEntries(await Promise.all(apps.map(async (app) => [app, {
-    objects: (await s3[app].listKeys(kofra[app].bucket, kofra[app].prefix)).length,
-    incomplete_uploads: (await s3[app].listUploads(kofra[app].bucket, kofra[app].prefix)).length,
-  }])));
-  for (const app of apps) assert.deepEqual(final[app], { objects: 0, incomplete_uploads: 0 });
+  for (const upload of await s3.drive.listUploads(kofra.drive.bucket, kofra.drive.prefix)) {
+    await s3.drive.abort(kofra.drive.bucket, upload.key, upload.uploadId);
+  }
+  const final = await laneState();
+  assert.deepEqual(final, empty);
   if (core.mode !== "local") await core.sql(`DELETE FROM accounts WHERE sub = '${B.sub}'`);
   step("teardown_prefixes_empty", final);
   if (kofra.local) evidence.kofra.local_request_counts = kofra.local.counts;
   evidence.result = "pass";
 } catch (error) {
   evidence.result = "fail";
-  evidence.error = String(error.message).replace(/[A-Za-z0-9_-]{43}/g, "<redacted>").replace(/[a-f0-9]{64}/g, "<redacted>");
+  evidence.error = String(error.message);
   process.exitCode = 1;
 } finally {
   evidence.finished_at = new Date().toISOString();
   await mf.dispose();
-  // Redact any identifier that could link evidence to a member or credential.
-  const text = JSON.stringify(evidence, null, 2) + "\n";
+  // Evidence must not link to a member or credential. Any hit is redacted and fails the run.
   const identifiers = [kofra.drive, kofra.docs, kofra.sheets].flatMap((s) => [s.accessKeyId, s.secretAccessKey])
     .concat(Object.values(members ?? {}).flatMap((m) => [m.sub, m.email, m.accountId, m.owner]));
-  for (const value of identifiers) assert.ok(!text.includes(value), "Evidence would expose an identifier");
+  let text = JSON.stringify(evidence, null, 2) + "\n";
+  const hits = identifiers.filter((value) => text.includes(value)).length;
+  for (const value of identifiers) text = text.replaceAll(value, "<redacted>");
+  text = text.replace(/[A-Za-z0-9_-]{43}/g, "<redacted>").replace(/[a-f0-9]{64}/g, "<redacted>")
+    .replace(/[\w.+-]+@[\w.-]+\.[a-z]+/gi, "<redacted>");
+  if (hits) {
+    const redacted = JSON.parse(text);
+    redacted.result = "fail";
+    redacted.redaction = `${hits} member or credential identifiers had to be removed from this evidence`;
+    text = JSON.stringify(redacted, null, 2) + "\n";
+    evidence.result = "fail";
+    process.exitCode = 1;
+  }
   writeFileSync(args.evidence, text);
   chmodSync(args.evidence, 0o600);
   log(`${evidence.result}: evidence written to ${args.evidence}`);

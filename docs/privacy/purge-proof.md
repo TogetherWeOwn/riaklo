@@ -5,15 +5,15 @@ This is the evidence run for item 1 of the [go-live review](suite-golive-pack.md
 - **Revision compaction** deletes Kofra objects for marked Docs and Sheets revisions only. Member B's revisions are untouched.
 - **Incomplete uploads:** the Core multipart cron keeps a fresh upload in Drive's prefix. It aborts that upload once it is past the 36-hour limit.
 - **Account erasure:** after member A's export window ends, Core deletes the account and sessions and keeps only the tombstone. Drive, Docs and Sheets each purge A's objects before they acknowledge the closure. Core then retires the closure.
-- **Member prefixes:** a scoped listing of A's Docs and Sheets prefixes returns zero keys, and none of A's Drive keys remain. B's objects are unchanged.
-- **Teardown:** the harness deletes B's objects and aborts any remaining uploads. Every granted prefix then lists as empty.
+- **Member prefixes:** every lane starts empty. After erasure, A's Docs and Sheets prefixes list zero keys, and each whole lane holds only B's unchanged objects.
+- **Teardown:** the harness deletes everything left in the lanes, which is only the run's own data, and aborts any remaining Drive uploads. Every granted prefix then lists as empty.
 
 The harness lives in [`scripts/purge-proof/`](../../scripts/purge-proof). It writes a redacted evidence file (mode 0600). The evidence holds artifact commits, the Kofra host, buckets and prefixes, counts and pass or fail for each step. It holds no subject, email, account ID, owner hash or credential, and the run fails if any of those would appear.
 
 ## How the run works
 
 - **Workers:** `build.sh` builds Core from this checkout. It builds Drive, Docs and Sheets from fresh clones of each repo's `main` and records each commit and whether its checkout was clean. All app Workers run in Miniflare with local D1.
-- **Kofra:** without a grant, a local Kofra stand-in accepts only the three lane prefixes and lists objects and multipart uploads. With a grant file, the same Workers sign their requests to the live Kofra customer endpoint.
+- **Kofra:** without a grant, a local Kofra stand-in enforces the documented grant: one credential per app, keys inside its prefix and multipart operations for Drive only. With a grant file, the same Workers sign their requests to the live Kofra customer endpoint.
 - **Seeding:** Drive files upload through Drive's storage Worker, with matching library rows. One upload has a part in Kofra but no Drive record, as after a lost initiation reply. Docs and Sheets saves go through their API Workers. Member A saves 11 revisions in each app and member B saves 2.
 - **Time shortcuts:**
   - The closure window is inserted with its 30-day deadline already past, as `request_closure` would leave it at day 30. `auth.test.mjs` covers the member-facing request.
@@ -31,12 +31,13 @@ Ask Velmora for a short-lived SigV4 grant in Riaklo's Kofra staging customer ten
 | Docs | `lanes/docspurgeproof/docs/` | PutObject, GetObject, DeleteObject, ListObjectsV2 |
 | Sheets | `lanes/sheetspurgeproof/sheets/` | PutObject, GetObject, DeleteObject, ListObjectsV2 |
 
-List permissions must stay inside each prefix. Keep the grant active until the run finishes, then revoke it and confirm that LIST returns 403. The grant file uses the same fields as earlier Riaklo grants:
+The lanes must be new and empty, and their names must start with `drivepurgeproof`, `docspurgeproof` and `sheetspurgeproof`. The run refuses any other lane, and stops before seeding if a lane holds data. Versioning must never have been enabled on the buckets, because a plain listing does not show noncurrent versions. List permissions must stay inside each prefix. Keep the grant active until the run finishes, then revoke it and confirm that LIST returns 403. The grant file uses the same fields as earlier Riaklo grants:
 
 ```
 KOFRA_ENDPOINT=https://…
 KOFRA_REGION=…
 KOFRA_EXPIRES_AT=2026-…Z
+KOFRA_BUCKET_VERSIONING=disabled
 KOFRA_DRIVE_BUCKET=…   KOFRA_DRIVE_PREFIX=lanes/drivepurgeproof/
 KOFRA_DRIVE_ACCESS_KEY_ID=…   KOFRA_DRIVE_SECRET_ACCESS_KEY=…
 KOFRA_DOCS_BUCKET=…    KOFRA_DOCS_PREFIX=lanes/docspurgeproof/docs/
@@ -58,16 +59,17 @@ The Cloudflare file supplies `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_API_TOKEN` 
 
 ## Expected evidence
 
-A passing file has `"result": "pass"`. Its `kofra.mode` is `grant`, `core.mode` is `workers.dev` and every artifact has `clean: true`. It contains these steps in order:
+A passing file has `"result": "pass"`. Its `kofra.mode` is `grant`, `kofra.bucket_versioning` is `disabled`, `core.mode` is `workers.dev` and every artifact has `clean: true`. It contains these steps in order:
 
 | Step | Expected values |
 | --- | --- |
+| `preflight_prefixes_empty` | Every lane has 0 objects and Drive has 0 incomplete uploads. |
 | `member_data_seeded` | A: 2 Drive, 11 Docs, 11 Sheets objects. B: 2, 2, 2. One incomplete Drive upload. |
 | `revision_compaction` | Docs and Sheets each mark some of A's older revisions (3 each in the rehearsals). The 7 most recent and the hourly and daily representatives stay. A's object count drops by exactly the marked number. B is unchanged. |
 | `incomplete_upload_cleanup` | `after_current_tick: 1`, `after_tick_at_plus_37h: 0` |
 | `core_account_erased` | A: `account 0, sessions 0, tombstone 1, closures 1, pending_deliveries 3`. B keeps its account. |
-| `member_prefixes_empty_after_erasure` | A: 0 objects in each app, 0 app metadata rows, 0 incomplete uploads. Core reports `closures 0, pending_deliveries 0`. B is unchanged. |
-| `teardown_prefixes_empty` | Every prefix has 0 objects and 0 incomplete uploads. |
+| `member_prefixes_empty_after_erasure` | A: 0 objects in each app, 0 incomplete uploads and `lane_keys_not_member_B` 0 in every lane. A has 0 rows in Drive's member tables and in the Docs and Sheets document, version, admission and erasure tables. Drive keeps its closure marker. Core reports `closures 0, pending_deliveries 0`. B is unchanged. |
+| `teardown_prefixes_empty` | Every prefix has 0 objects and Drive has 0 incomplete uploads. |
 
 ## Recorded runs
 

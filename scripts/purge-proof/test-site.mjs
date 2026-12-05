@@ -1,5 +1,6 @@
 // Deploy or delete the workers.dev Core API test site used by the purge proof:
 // Worker ts-riaklo-purgeproof-api with its own D1 database, synthetic data only.
+//   node scripts/purge-proof/test-site.mjs check # fails if the site already exists
 //   node scripts/purge-proof/test-site.mjs up    # writes .purge-proof/site.json
 //   node scripts/purge-proof/test-site.mjs down  # deletes the Worker and D1
 // Needs CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN for the staging account.
@@ -29,9 +30,19 @@ if (process.argv[2] === "down") {
   rmSync(join(work, "site.toml"), { force: true });
   process.exit(0);
 }
-if (process.argv[2] !== "up") throw new Error("Usage: test-site.mjs up|down");
+if (!["check", "up"].includes(process.argv[2])) throw new Error("Usage: test-site.mjs check|up|down");
 
 const account = process.env.CLOUDFLARE_ACCOUNT_ID;
+// The names are fixed, so a site that already exists belongs to another run.
+// Refuse rather than share or delete it.
+const script = await fetch(`https://api.cloudflare.com/client/v4/accounts/${account}/workers/scripts/${worker}/settings`, {
+  headers: { authorization: `Bearer ${process.env.CLOUDFLARE_API_TOKEN}` },
+});
+const existing = JSON.parse(run("d1", "list", "--json")).find((db) => db.name === database);
+if (script.status !== 404 || existing) {
+  throw new Error(`${worker} or ${database} already exists. Wait for the other run, or delete it with test-site.mjs down.`);
+}
+if (process.argv[2] === "check") process.exit(0);
 const subdomain = await fetch(`https://api.cloudflare.com/client/v4/accounts/${account}/workers/subdomain`, {
   headers: { authorization: `Bearer ${process.env.CLOUDFLARE_API_TOKEN}` },
 }).then((response) => response.json()).then((body) => body.result?.subdomain);
@@ -39,8 +50,7 @@ if (!subdomain) throw new Error("The staging account has no workers.dev subdomai
 const issuer = `https://${worker}.${subdomain}.workers.dev`;
 
 mkdirSync(work, { recursive: true, mode: 0o700 });
-const existing = JSON.parse(run("d1", "list", "--json")).find((db) => db.name === database);
-const databaseId = existing?.uuid ?? run("d1", "create", database).match(/[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}/)[0];
+const databaseId = run("d1", "create", database).match(/[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}/)[0];
 const clients = ["drive", "docs", "sheets"].map((id) => ({
   id: `purgeproof-${id}`, name: `Synthetic ${id}`, redirect_uris: [`https://${id}.purge-proof.test/auth/callback`],
 }));
