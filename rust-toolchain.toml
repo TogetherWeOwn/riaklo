@@ -1,0 +1,7 @@
+# Pin the compiler so every machine and CI build with the same rustc.
+# The API Worker and the S3 adapter build for wasm32-unknown-unknown.
+[toolchain]
+channel = "1.99.1"
+components = ["rustfmt", "clippy"]
+targets = ["wasm32-unknown-unknown"]
+profile = "minimal"
