@@ -6,7 +6,12 @@ Riaklo is the shared core of the Riaklo suite. `workers/api/` is the Rust accoun
 
 - Member data stays private and every member-data change keeps the privacy evidence in `docs/privacy/` true.
 - Sign-in, sign-up, paid billing and other launch flags stay off in production until their release approval exists for the exact commit (`.github/scripts/release_preflight.py`).
-- TODO(owner): rank the remaining priorities (speed, cost, accessibility, wasm size).
+- **Fast.** Pages and saves feel instant for members. A slower path needs a measured reason in the PR.
+- **Cheap to run.** A cost improvement that is worth doing is done now, even when today's saving is small.
+- **Small Worker.** The API Worker's wasm stays inside `.github/wasm-budget.json`; size is CPU time and money.
+- **Accessible.** WCAG 2.2 AA in light and dark, keyboard first.
+- **Measured.** Cloudflare Web Analytics on every page, and a request ID on every error page that the team can look up.
+- TODO(owner): confirm the order of Fast, Cheap to run, Accessible and Measured.
 
 ## A note from Ricky
 
@@ -16,7 +21,7 @@ Channel both "measure twice, cut once" and "yagni". Fight scope creep. Try to ho
 
 The rest of this document is meant to help you navigate the codebase and make changes effectively. Think of these instructions less as "hard rules", more as "good defaults". The developer's preferences should be able to override anything here.
 
-TODO(owner): how you want agents to work in this repo.
+Of note: Most Riaklo changes come from AI agents running in T3 Code on a shared machine that also runs other projects' dev servers and agents. Be careful with processes, ports and data that are not yours. When you find a problem, fix its cause instead of working around it, and write code the next agent can read and change safely.
 
 ## Terminology
 
@@ -44,9 +49,9 @@ The most common defect in this repo is a change that works on the path you teste
 
 See [00_development.md](docs/operations/00_development.md) for setup, ports, and seeding. Agent-specific rules:
 
-- TODO(owner): agent-specific dev rules, for example ports to avoid.
+- **Ports:** other projects' dev servers share this machine. Check a port is free with `ss -H -ltnp` before you bind it, and never take one another process holds.
 - **Process lifecycle:** Start dev servers, and builds from your own shell so they exit with your session—never detach with `systemd-run`, `nohup`, `setsid`, or `tmux` unless asked. Stop background tasks with your harness's own stop.
-- TODO(owner): more agent-specific dev rules.
+- **Member data:** use synthetic members only. Never sign in to production, call production APIs or copy real member data from a dev session.
 - **Extra checkouts:** Put `git worktree add` next to this worktree, not in `/tmp`, and remove it when done.
 
 ## Verifying
@@ -54,7 +59,7 @@ See [00_development.md](docs/operations/00_development.md) for setup, ports, and
 - Before you push, run `cargo fmt --check`, `cargo clippy -p <crate> --all-targets -- -D warnings`, and `cargo test -p <crate>` for each crate you touched. **Do not run workspace-wide checks** (`cargo clippy --workspace`, `cargo test --workspace`) unless asked—CI owns the full suite.
 - Iterate with `cargo test -p <crate> <name>` for one test and `cargo check --workspace --locked` for the type check.
 - Proof of a fix is not automatically a permanent test: commit a new test only when it clears the keep bar in [15_testing.md](docs/internals/15_testing.md) (zero new tests is valid, and almost never add a new standalone test file for a single bug fix). Follow [15_testing.md](docs/internals/15_testing.md).
-- Give user-visible user-facing changes one integrated pass in a real client: `test-app` (primary agent only; subagents do not launch dev servers). Inspect the rendered result and walk the flow as a user using the feature—checking layout, visual hierarchy, and ergonomics—and fix anything rough until you are satisfied before handing back. TODO(owner): how to inspect the result and what to report.
+- Give user-visible user-facing changes one integrated pass in a real client: `test-app` (primary agent only; subagents do not launch dev servers). Inspect the rendered result and walk the flow as a user using the feature—checking layout, visual hierarchy, and ergonomics—and fix anything rough until you are satisfied before handing back. Report the lane, the flows you walked, the request IDs the smoke printed, and anything that looked wrong.
 
 ## Pull requests
 
@@ -104,7 +109,7 @@ Read the matching doc before changing code in that area; code review enforces th
 
 ## Taste
 
-- TODO(owner): architectural taste: where complexity belongs.
+- Complexity belongs in the core. Accounts, billing and entitlements are decided once in `workers/api` and `crates/core`; the apps read them and never decide them again.
 - Inferred types over annotations. `unwrap()` and `unsafe` are the enemy.
 - Default to no comment. Write one only for a constraint, external quirk, or invariant the code can't show (1–4 lines max; reviewers enforce this).
 - Security matters, but do not over-index on dev-mode or maintainer-only features. Read [SECURITY.md](SECURITY.md) before auditing or triaging reports.

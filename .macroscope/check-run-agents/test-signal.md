@@ -30,7 +30,12 @@ A new test earns permanent CI cost only when **both** hold:
 
 Flag and ask to delete, trim, fold, or move down a layer:
 
-- **Project edges**: TODO(owner): the failure modes unique to this project that a test must pin.
+- **Exotic edges**: rare encodings, races with harmless fallbacks, inputs no client sends.
+- **UI polish & copy**: labels, spacing, ordering and focus tweaks.
+- **One-off fixes & tooling**: null guards, dev or CI scripts, mock-call mirrors.
+- **Bloat & duplication**: a new file for a single fix, or the same case repeated in the Worker and the web app.
+
+Leave `All clear` for tests of sign-in, sessions and revocation, entitlements and billing, launch flags, account closure and erasure, and migrations.
 
 Leave `All clear` when nothing above applies.
 

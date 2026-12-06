@@ -2,6 +2,14 @@
 
 Riaklo is a private TogetherWeOwn repository. These rules apply to everyone who is not on the team, including invited collaborators and agents.
 
+Things we are explicitly NOT interested in (and we will auto close):
+
+- New features (vouched contributors have [an exception](#vouched-features))
+- Redesigns and new themes
+- Changes that turn on a production launch flag
+- New frameworks, databases or storage providers
+- Anything that uses real member data
+
 ## The best way to help
 
 Help us find things we can close.
@@ -36,7 +44,8 @@ A maintainer can ask you to open a PR that is not a bug fix. Link the request.
 <a id="vouched-features"></a>
 
 Vouched contributors in [.github/VOUCHED.td](.github/VOUCHED.td) can also open a small, focused
-feature PR without a request. Everything else on the list above is still closed: TODO(owner): the kinds of change this project will not take.
+feature PR without a request. Everything else on the list above is still closed: redesigns, launch
+flags, new frameworks or storage, and real member data.
 
 You can have 3 of these feature PRs open. A fourth is closed. Get one merged or closed, then open it
 again. Bug fix PRs do not count.
