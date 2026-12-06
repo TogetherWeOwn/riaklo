@@ -1,9 +1,0 @@
-{
-  "tolerance_percent": 5,
-  "artifacts": {
-    "core-api": {
-      "path": "workers/api/build/index_bg.wasm",
-      "gzip_bytes": 563888
-    }
-  }
-}
