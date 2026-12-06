@@ -380,6 +380,7 @@ jobs:
           PRIVACY_EFFECTIVE_DATE: ${{ vars.PRIVACY_EFFECTIVE_DATE }}
           RELEASE_RECORD: ${{ inputs.release_record }}
           PAID_BILLING_RELEASE_APPROVAL: ${{ vars.PAID_BILLING_RELEASE_APPROVAL }}
+          BILLING_DUNNING_RELEASE_APPROVAL: ${{ vars.BILLING_DUNNING_RELEASE_APPROVAL }}
           REVISION_COMPACTION_RELEASE_APPROVAL: ${{ vars.REVISION_COMPACTION_RELEASE_APPROVAL }}
           WRANGLER_SEND_METRICS: 'false'
         run: bash scripts/deploy-web.sh production

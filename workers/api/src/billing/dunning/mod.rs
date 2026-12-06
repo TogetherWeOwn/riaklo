@@ -23,6 +23,10 @@ const WRITE_RETRIES: usize = 3;
 /// Stripe redelivers for 3 days. Receipts older than this are pruned.
 const RECEIPT_RETENTION: u64 = 14 * 86_400;
 
+/// A start time further ahead than this reads as a mistake (a millisecond value, a
+/// future date) and leaves dunning off rather than making every cycle stale.
+const MAX_ENABLED_AT_SKEW: u64 = 86_400;
+
 /// When dunning was last switched on, in Unix seconds (`BILLING_DUNNING_ENABLED_AT`).
 /// Dunning stays off without it, so enabling always sets this clock. Cycles last
 /// touched before it are stale: the flag was off while they were open.
@@ -33,7 +37,7 @@ pub(super) fn enabled_at(env: &Env) -> Option<u64> {
     flag.then(|| env.var("BILLING_DUNNING_ENABLED_AT").ok())
         .flatten()
         .and_then(|value| value.to_string().parse::<u64>().ok())
-        .filter(|&at| at > 0)
+        .filter(|&at| at > 0 && at <= super::now() + MAX_ENABLED_AT_SKEW)
 }
 
 pub(super) fn enabled(env: &Env) -> bool {
@@ -232,9 +236,11 @@ impl Billing<'_> {
             if renewal != Some(true) {
                 return Ok(false);
             }
-            let Transition::Apply(cycle) =
-                Cycle::status_only(previous.as_ref().map(|(cycle, _)| cycle), current)
-            else {
+            let Transition::Apply(cycle) = Cycle::status_only(
+                previous.as_ref().map(|(cycle, _)| cycle),
+                current,
+                enabled_at(self.env).unwrap_or(0),
+            ) else {
                 return Err(unavailable());
             };
             let version = previous.as_ref().map_or(0, |(_, version)| *version);

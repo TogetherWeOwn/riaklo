@@ -190,9 +190,12 @@ impl Cycle {
 
     /// A subscription is past due with no open cycle (its failure event is late or was
     /// missed): open one from `now`, so full access always has a deadline. It starts no
-    /// earlier than the closed cycle's clock and remembers that clock as its floor.
-    pub fn status_only(previous: Option<&Self>, now: u64) -> Transition {
-        let floor_at = previous.map_or(0, |cycle| cycle.last_event_at);
+    /// earlier than the closed cycle's clock, or `not_before` (when dunning was switched
+    /// on), and remembers that clock as its floor.
+    pub fn status_only(previous: Option<&Self>, now: u64, not_before: u64) -> Transition {
+        let floor_at = previous
+            .map_or(0, |cycle| cycle.last_event_at)
+            .max(not_before);
         match previous {
             Some(cycle) if cycle.state == CycleState::Open => Transition::Ignore,
             _ => {
@@ -495,7 +498,7 @@ mod tests {
 
     #[test]
     fn a_status_only_cycle_takes_the_real_invoice_in_any_order() {
-        let Transition::Apply(unknown) = Cycle::status_only(None, T + 100) else {
+        let Transition::Apply(unknown) = Cycle::status_only(None, T + 100, 0) else {
             panic!("opens");
         };
         assert_eq!(unknown.invoice, UNKNOWN);
@@ -517,7 +520,7 @@ mod tests {
         let Transition::Apply(paid) = Cycle::paid(Some(&open()), "in_a", T + DAY) else {
             panic!("payment recovers the cycle");
         };
-        let Transition::Apply(status) = Cycle::status_only(Some(&paid), T + 40 * DAY) else {
+        let Transition::Apply(status) = Cycle::status_only(Some(&paid), T + 40 * DAY, 0) else {
             panic!("opens");
         };
         assert_eq!(status.floor_at, T + DAY);
@@ -538,16 +541,30 @@ mod tests {
     }
 
     #[test]
+    fn a_status_only_cycle_never_starts_before_dunning_was_switched_on() {
+        let Transition::Apply(status) = Cycle::status_only(None, T, T + 5 * DAY) else {
+            panic!("a past-due subscription opens a cycle");
+        };
+        assert_eq!(status.first_failed_at, T + 5 * DAY);
+        assert_eq!(status.floor_at, T + 5 * DAY);
+        // A failure of an invoice paid before the switch-on stays ignored.
+        assert_eq!(
+            Cycle::failed(Some(&status), "in_old", T, T + DAY, 1),
+            Transition::Ignore
+        );
+    }
+
+    #[test]
     fn a_status_only_cycle_never_starts_before_the_closed_clock() {
         let Transition::Apply(closed) = Cycle::closed(None, T + 10 * DAY) else {
             panic!("closes");
         };
-        let Transition::Apply(status) = Cycle::status_only(Some(&closed), T) else {
+        let Transition::Apply(status) = Cycle::status_only(Some(&closed), T, 0) else {
             panic!("opens");
         };
         assert_eq!(status.first_failed_at, T + 10 * DAY);
         assert_eq!(
-            Cycle::status_only(Some(&status), T + 20 * DAY),
+            Cycle::status_only(Some(&status), T + 20 * DAY, 0),
             Transition::Ignore
         );
     }

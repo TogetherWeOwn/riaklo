@@ -90,6 +90,15 @@ pub(super) struct Invoice {
     billing_reason: Option<String>,
 }
 
+impl Invoice {
+    fn renews(&self, id: &str, subscription: &str) -> bool {
+        self.id == id
+            && !self.livemode
+            && self.subscription.as_deref() == Some(subscription)
+            && self.billing_reason.as_deref() == Some("subscription_cycle")
+    }
+}
+
 #[derive(Deserialize)]
 struct Items<T> {
     data: Vec<T>,
@@ -167,6 +176,29 @@ mod portal_tests {
         for status in ["past_due", "unpaid", "incomplete", "paused", "other"] {
             assert_eq!(renewal_action(status), RenewalAction::CancelNow, "{status}");
         }
+    }
+
+    #[test]
+    fn only_a_test_mode_renewal_of_the_subscription_opens_a_cycle() {
+        let invoice = |json: &str| serde_json::from_str::<Invoice>(json).unwrap();
+        let renewal = invoice(
+            r#"{"id":"in_a","livemode":false,"subscription":"sub_a","billing_reason":"subscription_cycle","lines":{}}"#,
+        );
+        assert!(renewal.renews("in_a", "sub_a"));
+        assert!(!renewal.renews("in_b", "sub_a"));
+        assert!(!renewal.renews("in_a", "sub_b"));
+        for other in ["subscription_update", "subscription_create", "manual"] {
+            let json = format!(
+                r#"{{"id":"in_a","livemode":false,"subscription":"sub_a","billing_reason":"{other}"}}"#
+            );
+            assert!(!invoice(&json).renews("in_a", "sub_a"), "{other}");
+        }
+        let live = invoice(
+            r#"{"id":"in_a","livemode":true,"subscription":"sub_a","billing_reason":"subscription_cycle"}"#,
+        );
+        assert!(!live.renews("in_a", "sub_a"));
+        let bare = invoice(r#"{"id":"in_a","livemode":false}"#);
+        assert!(!bare.renews("in_a", "sub_a"));
     }
 
     #[test]
@@ -294,10 +326,7 @@ impl Stripe {
             return Ok(false);
         }
         let invoice: Invoice = self.request(&format!("/invoices/{id}"), None).await?;
-        Ok(invoice.id == id
-            && !invoice.livemode
-            && invoice.subscription.as_deref() == Some(subscription)
-            && invoice.billing_reason.as_deref() == Some("subscription_cycle"))
+        Ok(invoice.renews(id, subscription))
     }
 
     pub async fn portal(
