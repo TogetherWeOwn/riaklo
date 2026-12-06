@@ -45,9 +45,9 @@ body:
       label: Steps to reproduce
       description: Provide a minimal, deterministic repro.
       placeholder: |
-1. Open account.riaklo.com
-2. Sign in with a test member
-3. Open Plan
+        1. Open account.riaklo.com
+        2. Sign in with a test member
+        3. Open Plan
     validations:
       required: true
 
