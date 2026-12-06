@@ -148,8 +148,7 @@ fn test_issuer(env: &Env) -> Result<Option<url::Url>> {
             .var("BILLING_TEST_ENABLED")
             .is_ok_and(|value| value.to_string() == "true")
     {
-        return Ok(auth::account_issuer(env)?
-            .filter(|issuer| issuer.host_str().is_some_and(test_host) && issuer.port().is_none()));
+        return Ok(auth::account_issuer(env)?.filter(test_issuer_origin));
     }
     Ok(None)
 }
@@ -163,6 +162,14 @@ pub(super) fn reconciliation_cron(env: &Env, cron: &str) -> bool {
 
 pub(super) async fn run_reconciliation(env: &Env, checked_at: u64, request_id: &str) -> Result<()> {
     reconciliation::run(env, checked_at, request_id).await
+}
+
+/// A billing test issuer is a `ts-*` workers.dev site, or the local Worker on
+/// `localhost` that the journey tests start. Production's issuer is neither.
+fn test_issuer_origin(issuer: &url::Url) -> bool {
+    issuer
+        .host_str()
+        .is_some_and(|host| host == "localhost" || (test_host(host) && issuer.port().is_none()))
 }
 
 fn test_host(host: &str) -> bool {

@@ -30,6 +30,7 @@ function write(db, event, { state = "open", at = 1000, previous = 0, applied = 1
                   "?1": "checkout", "?2": state, "?3": "in_fixture", "?4": 1000, "?5": at,
                   "?6": at, "?7": event, "?8": 1, "?9": state === "open" ? null : at,
                   "?10": "req-fixture", "?11": previous,
+                  "?12": 1000, "?13": 0,
               }).changes
             : 0;
         const receipt = record(db).run({

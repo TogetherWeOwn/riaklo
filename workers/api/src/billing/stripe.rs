@@ -77,7 +77,17 @@ pub(super) struct Subscription {
     pub livemode: bool,
     customer: Option<String>,
     status: String,
+    latest_invoice: Option<String>,
     items: Items<SubscriptionItem>,
+}
+
+/// The parts of an invoice that decide whether its failure is a failed renewal.
+#[derive(Deserialize)]
+pub(super) struct Invoice {
+    id: String,
+    livemode: bool,
+    subscription: Option<String>,
+    billing_reason: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -202,6 +212,10 @@ impl Subscription {
         }
     }
 
+    pub fn latest_invoice(&self) -> Option<&str> {
+        self.latest_invoice.as_deref()
+    }
+
     pub fn past_due(&self) -> bool {
         self.status == "past_due"
     }
@@ -271,6 +285,19 @@ impl Stripe {
             return Err(unavailable());
         }
         Ok(sub)
+    }
+
+    /// Whether `id` is a renewal invoice of `subscription`. Any other invoice, such as a
+    /// failed plan change, never opens a failed-renewal cycle.
+    pub async fn is_renewal(&self, id: &str, subscription: &str) -> Result<bool> {
+        if !stripe_id(id, "in_") {
+            return Ok(false);
+        }
+        let invoice: Invoice = self.request(&format!("/invoices/{id}"), None).await?;
+        Ok(invoice.id == id
+            && !invoice.livemode
+            && invoice.subscription.as_deref() == Some(subscription)
+            && invoice.billing_reason.as_deref() == Some("subscription_cycle"))
     }
 
     pub async fn portal(
