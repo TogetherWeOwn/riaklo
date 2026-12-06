@@ -195,7 +195,11 @@ impl Billing<'_> {
                     }
                     None => None,
                 }
-            } else if snapshot.past_due() && self.dunning_keeps_plan(&row).await? {
+            } else if snapshot.past_due()
+                && self
+                    .dunning_keeps_plan(&row, subscription, snapshot.latest_invoice())
+                    .await?
+            {
                 // A failed renewal keeps the plan through retries and the read-only
                 // window. The dunning cycle decides when it lapses.
                 row.active_plan

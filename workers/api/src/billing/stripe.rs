@@ -77,7 +77,26 @@ pub(super) struct Subscription {
     pub livemode: bool,
     customer: Option<String>,
     status: String,
+    latest_invoice: Option<String>,
     items: Items<SubscriptionItem>,
+}
+
+/// The parts of an invoice that decide whether its failure is a failed renewal.
+#[derive(Deserialize)]
+pub(super) struct Invoice {
+    id: String,
+    livemode: bool,
+    subscription: Option<String>,
+    billing_reason: Option<String>,
+}
+
+impl Invoice {
+    fn renews(&self, id: &str, subscription: &str) -> bool {
+        self.id == id
+            && !self.livemode
+            && self.subscription.as_deref() == Some(subscription)
+            && self.billing_reason.as_deref() == Some("subscription_cycle")
+    }
 }
 
 #[derive(Deserialize)]
@@ -160,6 +179,29 @@ mod portal_tests {
     }
 
     #[test]
+    fn only_a_test_mode_renewal_of_the_subscription_opens_a_cycle() {
+        let invoice = |json: &str| serde_json::from_str::<Invoice>(json).unwrap();
+        let renewal = invoice(
+            r#"{"id":"in_a","livemode":false,"subscription":"sub_a","billing_reason":"subscription_cycle","lines":{}}"#,
+        );
+        assert!(renewal.renews("in_a", "sub_a"));
+        assert!(!renewal.renews("in_b", "sub_a"));
+        assert!(!renewal.renews("in_a", "sub_b"));
+        for other in ["subscription_update", "subscription_create", "manual"] {
+            let json = format!(
+                r#"{{"id":"in_a","livemode":false,"subscription":"sub_a","billing_reason":"{other}"}}"#
+            );
+            assert!(!invoice(&json).renews("in_a", "sub_a"), "{other}");
+        }
+        let live = invoice(
+            r#"{"id":"in_a","livemode":true,"subscription":"sub_a","billing_reason":"subscription_cycle"}"#,
+        );
+        assert!(!live.renews("in_a", "sub_a"));
+        let bare = invoice(r#"{"id":"in_a","livemode":false}"#);
+        assert!(!bare.renews("in_a", "sub_a"));
+    }
+
+    #[test]
     fn portal_redirect_requires_the_expected_test_customer_and_stripe_origin() {
         let session = |url: &str, customer: &str, livemode| PortalSession {
             url: url.into(),
@@ -200,6 +242,10 @@ impl Subscription {
             "canceled" | "incomplete_expired" => SubscriptionStatus::Terminal,
             _ => SubscriptionStatus::Inactive,
         }
+    }
+
+    pub fn latest_invoice(&self) -> Option<&str> {
+        self.latest_invoice.as_deref()
     }
 
     pub fn past_due(&self) -> bool {
@@ -271,6 +317,16 @@ impl Stripe {
             return Err(unavailable());
         }
         Ok(sub)
+    }
+
+    /// Whether `id` is a renewal invoice of `subscription`. Any other invoice, such as a
+    /// failed plan change, never opens a failed-renewal cycle.
+    pub async fn is_renewal(&self, id: &str, subscription: &str) -> Result<bool> {
+        if !stripe_id(id, "in_") {
+            return Ok(false);
+        }
+        let invoice: Invoice = self.request(&format!("/invoices/{id}"), None).await?;
+        Ok(invoice.renews(id, subscription))
     }
 
     pub async fn portal(

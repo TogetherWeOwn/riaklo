@@ -54,11 +54,7 @@ pub(crate) fn issuer(env: &Env) -> Result<Option<Url>> {
     {
         return Ok(None);
     }
-    Ok(auth::account_issuer(env)?.filter(|issuer| {
-        issuer.host_str().is_some_and(|host| {
-            host == "localhost" || (super::test_host(host) && issuer.port().is_none())
-        })
-    }))
+    Ok(auth::account_issuer(env)?.filter(super::test_issuer_origin))
 }
 
 fn enabled(env: &Env, name: &str) -> bool {

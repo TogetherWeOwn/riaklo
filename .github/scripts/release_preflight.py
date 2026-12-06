@@ -10,7 +10,12 @@ import tomllib
 
 ROOT = Path(__file__).resolve().parents[2]
 CONFIGS = ("wrangler.toml", "workers/api/wrangler.toml")
-FLAGS = ("PAID_BILLING_ENABLED", "REVISION_COMPACTION_ENABLED", "WEEKLY_RECORD_ENABLED")
+FLAGS = (
+    "PAID_BILLING_ENABLED",
+    "BILLING_DUNNING_ENABLED",
+    "REVISION_COMPACTION_ENABLED",
+    "WEEKLY_RECORD_ENABLED",
+)
 
 
 def check_production_flags(root, sha, release_record, approvals):

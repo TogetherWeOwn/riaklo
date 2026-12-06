@@ -296,6 +296,9 @@ class Core:
                     "STRIPE_WEBHOOK_SECRET": self.webhook_secret}
         if dunning:
             config["vars"]["BILLING_DUNNING_ENABLED"] = "true"
+            # Dunning acts only on cycles last touched after this moment. The journey
+            # backdates its cycle by up to 22 days, so the site is switched on well before.
+            config["vars"]["BILLING_DUNNING_ENABLED_AT"] = str(int(time.time()) - 60 * 86_400)
         if metering:
             self.writer = secrets.token_urlsafe(32)
             config["vars"]["BILLING_METERING_TEST_ENABLED"] = "true"

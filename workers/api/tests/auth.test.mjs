@@ -5,6 +5,7 @@ import { once } from "node:events";
 import { test } from "node:test";
 import { chromium, request as createRequest } from "playwright";
 import { assertPageSecurity, assertSessions, sessionFixture, sessionPageChecks } from "./session-fixture.mjs";
+import { assertDunningJourney } from "./dunning-journey.mjs";
 import { assertSuite, suiteFixture } from "./suite-fixture.mjs";
 import { assertAccessible, recipient, rumToken, startWorker } from "./worker-harness.mjs";
 
@@ -253,4 +254,12 @@ test("the suite shell isolates and confirms member caps while preserving exports
   const request = await createRequest.newContext({ ignoreHTTPSErrors: true });
   t.after(() => request.dispose());
   await assertSuite(request, issuer, fixture, fixture.execute, rumToken);
+});
+
+test("the failed-renewal journey: retries, grace, read-only with exports kept, recovery and webhook replays", { timeout: 240_000 }, async (t) => {
+  const fixture = suiteFixture();
+  const { issuer, readRows } = await startWorker(t, fixture.clients, fixture);
+  const request = await createRequest.newContext({ ignoreHTTPSErrors: true });
+  t.after(() => request.dispose());
+  await assertDunningJourney(request, issuer, fixture, fixture.execute, readRows);
 });

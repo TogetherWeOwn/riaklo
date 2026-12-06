@@ -18,6 +18,8 @@ fn row(id: &str, failed_at: Option<u64>) -> EntitlementRow {
         cycle: Cycle {
             state: CycleState::Open,
             invoice: "in_fixture".into(),
+            invoice_created_at: first_failed_at,
+            floor_at: 0,
             first_failed_at,
             last_failed_at: first_failed_at,
             last_event_at: first_failed_at,
@@ -75,4 +77,18 @@ fn a_lapsed_plan_restricts_the_account_only_when_no_other_plan_is_paid() {
         access(&[lapsed(), row("c", Some(T + 9 * DAY))]),
         Some(Access::Full)
     );
+}
+
+#[test]
+fn a_lapsed_plan_with_another_plan_paid_gives_no_notice_either() {
+    // The notice and the access must agree: the healthy plan's account is not restricted.
+    assert_eq!(notice_for(&[lapsed(), row("b", None)], T, "req"), None);
+    let notice = notice_for(
+        &[lapsed(), row("c", Some(T + 9 * DAY))],
+        T + 10 * DAY,
+        "req",
+    );
+    assert_eq!(notice.unwrap().code, "payment_failed_retrying");
+    let alone = notice_for(&[lapsed()], T + 2 * DAY, "req").unwrap();
+    assert_eq!(alone.code, "payment_failed_lapsed");
 }

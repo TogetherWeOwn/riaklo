@@ -110,6 +110,7 @@ jobs:
           CORE_API_D1_ID: ${{ vars.CORE_API_D1_ID }}
           RELEASE_RECORD: ${{ inputs.release_record }}
           PAID_BILLING_RELEASE_APPROVAL: ${{ vars.PAID_BILLING_RELEASE_APPROVAL }}
+          BILLING_DUNNING_RELEASE_APPROVAL: ${{ vars.BILLING_DUNNING_RELEASE_APPROVAL }}
           REVISION_COMPACTION_RELEASE_APPROVAL: ${{ vars.REVISION_COMPACTION_RELEASE_APPROVAL }}
           WRANGLER_SEND_METRICS: 'false'
         run: python3 -B .github/scripts/deploy_core_api.py "$TARGET"
