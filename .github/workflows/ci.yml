@@ -43,6 +43,22 @@ jobs:
         id: detect
         uses: ./.github/actions/ci-changes
 
+  # Production deploys on every merge, so a new D1 migration must stay safe for the
+  # release still running. Always runs: it is cheap and reads only the diff.
+  migrations:
+    name: Migrations
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      # Depth 2 brings the base commit the change is diffed against.
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          fetch-depth: 2
+
+      - name: Require rollback-safe migrations
+        run: node .github/scripts/check-migrations.cjs
+
   # Lint and the build each get a runner so they run side by side.
   # Lint always runs: it checks every file, docs included. The `Check` job at the
   # end of this file passes only when every other job passes or was skipped by `changes`.
@@ -327,6 +343,7 @@ jobs:
     needs:
       [
         changes,
+        migrations,
         lint,
         build,
         test,

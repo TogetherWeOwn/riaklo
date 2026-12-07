@@ -2,6 +2,15 @@
 
 Riaklo is the shared core of the Riaklo suite. `workers/api/` is the Rust account issuer and core API Worker (sign-in, sessions, billing, entitlements, exports, the weekly record) with its D1 migrations; `src/` is the SvelteKit web shell, legal and pricing pages, served by the web Worker (`wrangler.toml`, `workers/web/`); `crates/core/` is the `suite-core` crate and `crates/kofra-s3/` the S3 storage adapter. Docs, Drive and Sheets consume this repo by tag (`suite-core-v*`, `kofra-s3-v*`) and commit (`suite-web-shell`).
 
+## Production facts
+
+- **Deploy path:** every merge to `main` deploys production with no approval, staging or schedule in front of it; `workflow_dispatch` redeploys `main`. [`.github/workflows/deploy-production.yml:19`] `github.ref == 'refs/heads/main'`
+- **One deploy at a time:** a running deploy is never cancelled and a newer merge waits behind it. [`.github/workflows/deploy-production.yml:26`] `cancel-in-progress: false`
+- **Deadline:** a deploy that runs past 15 minutes fails. [`.github/workflows/deploy-production.yml:21`] `timeout-minutes: 15`
+- **Live marker:** a successful deploy posts the `deploy / production` commit status, and release tags only label commits that carry it. [`.github/scripts/check-nightly-release.cjs:6`] `const DEPLOY_STATUS = "deploy / production";`
+- **Migrations:** D1 migrations apply in the deploy, so `Check` fails a PR whose migration is not expand/contract safe. [`.github/workflows/ci.yml:60`] `node .github/scripts/check-migrations.cjs`
+- **Previews:** the `preview` label deploys a PR's web shell to the workers.dev test site `ts-riaklo-pr<N>`; closing the PR or removing the label deletes it, and a day without a push expires it. [`.github/workflows/preview.yml:106`] `KEEP_SITE: "true"`
+
 ## What makes Riaklo special?
 
 - Member data stays private and every member-data change keeps the privacy evidence in `docs/privacy/` true.
@@ -32,6 +41,7 @@ Say member for a signed-in Riaklo account holder and operator for staff using op
 1. **Killing by pattern.** Never `pkill -f`, `pgrep | kill`, or `kill` a PID you found by matching a name, path, or worktree string. Your own agent process has this worktree's path in its argv, and this machine runs several other dev servers at once. Kill only a PID you captured at spawn, or the owner of your port from `ss -H -ltnp` after confirming `/proc/<pid>/cwd` is your worktree.
 1. `wrangler.toml` and `workers/api/wrangler.toml` keep `AUTH_ENABLED`, `SIGNUP_OPEN`, `MAIL_OIDC_ENABLED` and account closure off for production; `deploy_core_api.py` refuses a production config that turns them on.
 2. A production flag such as `PAID_BILLING_ENABLED=true` needs `<FLAG>_RELEASE_APPROVAL` set to `<sha> <release record>` for that exact commit.
+1. Merging to `main` deploys production at once. Ship a D1 migration as add-only first and drop or rename in a later release (`-- contract: <release>`); there is no staging step to catch a bad one. Fix forward or merge a revert.
 3. Other suite repos pin `suite-core-v*` and `kofra-s3-v*` tags: never move or delete a published tag, and keep `crates/core` and `crates/kofra-s3` backward compatible within a minor version.
 4. The API Worker has a gzip wasm budget (`.github/wasm-budget.json`); re-measure size and CPU before changing `[profile.release]`.
 

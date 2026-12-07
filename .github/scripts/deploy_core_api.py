@@ -1,4 +1,4 @@
-"""Deploy the built core API to the protected release target or its test site."""
+"""Deploy the built core API to production or its test site."""
 
 import argparse
 import json
@@ -224,15 +224,13 @@ def main():
     if target == "test":
         deploy_test(config, sha)
         return
-    # The release workflow runs from main (scheduled or dispatched) or from a pushed
-    # suite-core stable tag, and checks out RELEASE_SHA: the commit the latest
-    # nightly shipped.
+    # Only the production workflow, running main's own commit, may deploy production.
     ref = os.environ.get("GITHUB_REF", "")
-    if ((ref != "refs/heads/main" and not re.fullmatch(r"refs/tags/suite-core-v\d+\.\d+\.\d+", ref))
-            or os.environ.get("RELEASE_SHA") != sha
+    if (ref != "refs/heads/main"
+            or os.environ.get("GITHUB_SHA") != sha
             or os.environ.get("GITHUB_WORKFLOW_REF") !=
-            f"{os.environ.get('GITHUB_REPOSITORY')}/.github/workflows/release.yml@{ref}"):
-        raise RuntimeError("Deploy production through the protected release workflow")
+            f"{os.environ.get('GITHUB_REPOSITORY')}/.github/workflows/deploy-production.yml@{ref}"):
+        raise RuntimeError("Deploy production through the deploy-production workflow")
     database_id = production_database_id(config["d1_databases"][0]["database_name"])
     record_rollback_point(config["name"])
     deploy(config, database_id)

@@ -25,6 +25,10 @@ on:
         required: false
         type: string
 
+# A release only tags a commit that is already live: every merge to main deploys
+# production (deploy-production.yml), and these tags and GitHub releases record
+# what that deploy shipped.
+#
 # Serialize nightlies (scheduled and manual) so overlapping runs cannot build
 # the same commit twice or publish out of order. Stable tag releases get their
 # own group so a nightly never blocks them. Running publishers are never
@@ -42,10 +46,9 @@ permissions:
   id-token: none
 
 jobs:
-  # Picks the commit every later job builds. Nightlies and tag pushes build the
-  # triggering commit. Manual stable releases build the commit of the latest
-  # published nightly, so stable only ever ships a build that nightly users
-  # have already run. Scheduled runs also decide here whether a nightly is due.
+  # Picks the commit every later job tags. Nightlies and tag pushes tag the
+  # triggering commit. Manual stable releases tag the commit of the latest
+  # published nightly. Scheduled runs also decide here whether a nightly is due.
   # The PAUSE_NIGHTLY repository variable skips scheduled runs only; every later
   # job needs this one, so a skip here skips the whole run.
   resolve_commit:
@@ -73,8 +76,10 @@ jobs:
           retries: 3
           script: |
             const {
+              assertCommitIsLive,
               assertCommitOnDefaultBranch,
               assertReleaseSource,
+              isCommitLive,
               shouldReleaseNightly,
               resolveLatestNightlyCommit,
             } = require('./.github/scripts/check-nightly-release.cjs');
@@ -89,15 +94,18 @@ jobs:
             await assertReleaseSource({ github, context, releaseChannel });
 
             if (context.eventName === 'schedule') {
-              core.setOutput('has_changes', await shouldReleaseNightly({ github, context, core }));
+              // A commit whose production deploy has not finished is tagged by the next nightly.
+              const live = await isCommitLive({ github, context, sha: context.sha });
+              core.setOutput('has_changes', live && await shouldReleaseNightly({ github, context, core }));
               core.setOutput('ref', context.sha);
             } else if (context.eventName === 'workflow_dispatch' && dispatchChannel === 'stable') {
               const { tag, sha, version } = await resolveLatestNightlyCommit({ github, context, core });
               await assertCommitOnDefaultBranch({ github, context, sha });
-              core.notice(`Stable release builds ${sha}, the commit shipped by ${tag}.`);
+              core.notice(`Stable release tags ${sha}, the commit of ${tag}.`);
               core.setOutput('ref', sha);
               core.setOutput('nightly_version', version);
             } else {
+              if (releaseChannel !== 'preview') await assertCommitIsLive({ github, context, sha: context.sha });
               core.setOutput('ref', context.sha);
             }
 
@@ -200,146 +208,11 @@ jobs:
             --current-tag "${{ steps.release_meta.outputs.tag }}" \
             --github-output
 
-  quality:
-    name: Release quality checks
-    needs: [preflight]
-    if: ${{ !failure() && !cancelled() && needs.preflight.result == 'success' }}
-    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && vars.CI_HEAVY_RUNNER == 'boat' && 'boat' || 'ubuntu-24.04' }}
-    timeout-minutes: 10
-    steps:
-      - name: Checkout
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
-        with:
-          ref: ${{ needs.preflight.outputs.ref }}
-
-      - name: Setup Rust
-        uses: ./.github/actions/setup-ci-deps
-
-      - name: Check
-        run: |
-          cargo fmt --all --check
-          cargo clippy --workspace --all-targets --locked -- -D warnings
-
-  # Keep tests on their own runner, running the same commands as CI (test in
-  # ci.yml). Keep the two in sync.
-  test:
-    name: Release tests
-    needs: [preflight]
-    if: ${{ !failure() && !cancelled() && needs.preflight.result == 'success' }}
-    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && vars.CI_HEAVY_RUNNER == 'boat' && 'boat' || 'ubuntu-24.04' }}
-    timeout-minutes: 10
-    steps:
-      - name: Checkout
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
-        with:
-          ref: ${{ needs.preflight.outputs.ref }}
-
-      - name: Setup Rust
-        uses: ./.github/actions/setup-ci-deps
-
-      - name: Test
-        run: |
-          cargo test --workspace --locked
-
-
-  # A nightly is the staging deploy of the triggering commit. The tag and the GitHub
-  # prerelease below exist only after this job succeeds, so a failed deploy leaves
-  # no orphaned tag. $RELEASE_SHA is the commit to deploy; build the image from it
-  # once here and let production reuse that image.
-  deploy_staging:
-    name: Deploy to staging
-    needs: [preflight, quality, test]
-    if: ${{ !failure() && !cancelled() && needs.preflight.result == 'success' && needs.quality.result == 'success' && needs.test.result == 'success' && needs.preflight.outputs.release_channel == 'nightly' }}
-    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && vars.CI_HEAVY_RUNNER == 'boat' && 'boat' || 'ubuntu-24.04' }}
-    timeout-minutes: 30
-    environment: staging
-    permissions:
-      contents: read
-    env:
-      RELEASE_SHA: ${{ needs.preflight.outputs.ref }}
-      RELEASE_VERSION: ${{ needs.preflight.outputs.package_version }}
-      RELEASE_TAG: ${{ needs.preflight.outputs.tag }}
-      RELEASE_CHANNEL: ${{ needs.preflight.outputs.release_channel }}
-    steps:
-      - name: Checkout
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
-        with:
-          ref: ${{ needs.preflight.outputs.ref }}
-
-      - name: Setup Rust, the Worker build tool and the web app
-        uses: ./.github/actions/setup-ci-deps
-        with:
-          web: "true"
-          api: "true"
-          worker-build: "true"
-
-      - name: Align package versions to release version
-        run: node .github/scripts/set-release-version.cjs "${{ needs.preflight.outputs.package_version }}"
-
-      - name: Deploy to staging
-        env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          CORE_API_CLOUDFLARE_API_TOKEN: ${{ secrets.CORE_API_CLOUDFLARE_API_TOKEN || secrets.CLOUDFLARE_API_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
-          CF_WEB_ANALYTICS_TOKEN: ${{ vars.CF_WEB_ANALYTICS_TOKEN }}
-          WEB_URL: ${{ vars.WEB_URL }}
-        run: bash scripts/release-deploy.sh staging
-
-  # A stable release deploys the exact commit of the latest published nightly (see
-  # resolve_commit), so production never runs a commit that did not run on staging.
-  # The `production` environment admits only main and v* tags. Promote the
-  # staging image by $RELEASE_SHA rather than building it again.
-  deploy_production:
-    name: Deploy to production
-    needs: [preflight, quality, test]
-    if: ${{ !failure() && !cancelled() && needs.preflight.result == 'success' && needs.quality.result == 'success' && needs.test.result == 'success' && needs.preflight.outputs.release_channel == 'stable' }}
-    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && vars.CI_HEAVY_RUNNER == 'boat' && 'boat' || 'ubuntu-24.04' }}
-    timeout-minutes: 30
-    environment: production
-    permissions:
-      contents: read
-    env:
-      RELEASE_SHA: ${{ needs.preflight.outputs.ref }}
-      RELEASE_VERSION: ${{ needs.preflight.outputs.package_version }}
-      RELEASE_TAG: ${{ needs.preflight.outputs.tag }}
-      RELEASE_CHANNEL: ${{ needs.preflight.outputs.release_channel }}
-    steps:
-      - name: Checkout
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
-        with:
-          ref: ${{ needs.preflight.outputs.ref }}
-
-      - name: Setup Rust, the Worker build tool and the web app
-        uses: ./.github/actions/setup-ci-deps
-        with:
-          web: "true"
-          api: "true"
-          worker-build: "true"
-
-      - name: Align package versions to release version
-        run: node .github/scripts/set-release-version.cjs "${{ needs.preflight.outputs.package_version }}"
-
-      - name: Deploy to production
-        env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          CORE_API_CLOUDFLARE_API_TOKEN: ${{ secrets.CORE_API_CLOUDFLARE_API_TOKEN || secrets.CLOUDFLARE_API_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
-          CF_WEB_ANALYTICS_TOKEN: ${{ vars.CF_WEB_ANALYTICS_TOKEN }}
-          WEB_URL: ${{ vars.WEB_URL }}
-          CORE_API_D1_ID: ${{ vars.CORE_API_D1_ID }}
-          PRIVACY_EFFECTIVE_DATE: ${{ vars.PRIVACY_EFFECTIVE_DATE }}
-          RELEASE_RECORD: ${{ vars.RELEASE_RECORD }}
-          PAID_BILLING_RELEASE_APPROVAL: ${{ vars.PAID_BILLING_RELEASE_APPROVAL }}
-          BILLING_DUNNING_RELEASE_APPROVAL: ${{ vars.BILLING_DUNNING_RELEASE_APPROVAL }}
-          REVISION_COMPACTION_RELEASE_APPROVAL: ${{ vars.REVISION_COMPACTION_RELEASE_APPROVAL }}
-        run: bash scripts/release-deploy.sh production
-
-  # Tags and publishes the release record last, after the deploy it describes.
   # A service has no assets; the release is the tag and its notes.
   release:
     name: Publish GitHub Release
-    needs: [preflight, quality, test, deploy_staging, deploy_production]
-    if: ${{ !failure() && !cancelled() && needs.preflight.result == 'success' && needs.quality.result == 'success' && needs.test.result == 'success' && (needs.deploy_staging.result == 'success' || needs.deploy_staging.result == 'skipped') && (needs.deploy_production.result == 'success' || needs.deploy_production.result == 'skipped') }}
+    needs: [preflight]
+    if: ${{ !failure() && !cancelled() && needs.preflight.result == 'success' }}
     runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && vars.CI_HEAVY_RUNNER == 'boat' && 'boat' || 'ubuntu-24.04' }}
     timeout-minutes: 30
     permissions:

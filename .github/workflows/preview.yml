@@ -1,0 +1,154 @@
+name: Deploy preview
+
+# Labeling a same-repository PR `preview` deploys its web shell to the isolated
+# workers.dev test site `ts-riaklo-pr<n>`, and every later push redeploys it once
+# CI has built it. The PR's own code never runs here: CI (with no secrets) builds
+# the `web-test-site` bundle, and this workflow, which always comes from main,
+# deploys that bundle, as test-site.yml does. Teardown is in preview-cleanup.yml.
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+  # The label can land after CI finished.
+  pull_request_target:
+    types: [labeled]
+
+permissions:
+  contents: read
+
+jobs:
+  deploy_preview:
+    name: Deploy preview
+    if: >-
+      (
+        github.event_name == 'workflow_run' &&
+        github.event.workflow_run.event == 'pull_request' &&
+        github.event.workflow_run.conclusion == 'success' &&
+        github.event.workflow_run.head_repository.full_name == github.repository
+      ) || (
+        github.event_name == 'pull_request_target' &&
+        github.event.label.name == 'preview' &&
+        github.event.pull_request.head.repo.full_name == github.repository
+      )
+    runs-on: ${{ vars.CI_HEAVY_RUNNER == 'boat' && 'boat' || 'ubuntu-24.04' }}
+    timeout-minutes: 20
+    # Job-level so that events which skip the job never take the group's pending
+    # slot, which would drop a queued teardown.
+    concurrency:
+      group: preview-${{ github.event.pull_request.number || github.event.workflow_run.pull_requests[0].number }}
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: write
+    # Holds the workers.dev test-site credentials; admits only main, where this runs.
+    environment:
+      name: staging
+      deployment: false
+    steps:
+      # Finds the CI run to deploy and drops stale events: the PR must still be open,
+      # labeled and at the commit CI built, with a bundle that has not expired.
+      - id: resolve
+        name: Resolve the CI bundle
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          PR_NUMBER: ${{ github.event.pull_request.number || github.event.workflow_run.pull_requests[0].number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.event.workflow_run.head_sha }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+        run: |
+          skip() { echo "$1"; echo "skip=true" >> "$GITHUB_OUTPUT"; exit 0; }
+          [ -n "$PR_NUMBER" ] || skip "No pull request is attached to this run."
+          if [ "$EVENT" = pull_request_target ]; then
+            RUN_ID=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$HEAD_SHA&event=pull_request&status=success&per_page=1" \
+              --jq '.workflow_runs[0].id // empty')
+            [ -n "$RUN_ID" ] || skip "CI has not passed for $HEAD_SHA yet; the preview deploys when it does."
+          fi
+          pr=$(gh pr view "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --json state,labels,headRefOid)
+          jq -e --arg sha "$HEAD_SHA" '.state == "OPEN" and .headRefOid == $sha and any(.labels[]; .name == "preview")' <<< "$pr" > /dev/null \
+            || skip "PR #$PR_NUMBER is not open, labeled preview and at $HEAD_SHA; not deploying."
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/artifacts?name=web-test-site" \
+            --jq 'any(.artifacts[]; .expired == false)' | grep -qx true \
+            || skip "CI run $RUN_ID has no web-test-site bundle; the change did not build the web shell."
+          printf 'skip=false\nrun_id=%s\n' "$RUN_ID" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout main
+        if: steps.resolve.outputs.skip != 'true'
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+
+      - name: Setup the web shell
+        if: steps.resolve.outputs.skip != 'true'
+        uses: ./.github/actions/setup-ci-deps
+        with:
+          rust: "false"
+          web: "true"
+
+      - name: Download the CI bundle
+        if: steps.resolve.outputs.skip != 'true'
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: web-test-site
+          github-token: ${{ github.token }}
+          run-id: ${{ steps.resolve.outputs.run_id }}
+          path: .svelte-kit/test-site
+
+      - id: deploy
+        name: Deploy and smoke-test the preview
+        if: steps.resolve.outputs.skip != 'true'
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          CF_WEB_ANALYTICS_TOKEN: ${{ vars.CF_WEB_ANALYTICS_TOKEN }}
+          GIT_SHA: ${{ github.event.pull_request.head.sha || github.event.workflow_run.head_sha }}
+          KEEP_SITE: "true"
+          LANE: pr${{ github.event.pull_request.number || github.event.workflow_run.pull_requests[0].number }}
+          WEB_URL: ${{ vars.WEB_URL }}
+          WRANGLER_SEND_METRICS: "false"
+        run: bash scripts/deploy-web.sh test "$LANE" .svelte-kit/test-site
+
+      - name: Comment the preview URL
+        if: steps.resolve.outputs.skip != 'true'
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8.0.0
+        env:
+          PREVIEW_URL: ${{ steps.deploy.outputs.web_url }}
+          PR_NUMBER: ${{ github.event.pull_request.number || github.event.workflow_run.pull_requests[0].number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.event.workflow_run.head_sha }}
+        with:
+          script: |
+            const marker = "<!-- preview-deploy -->";
+            const issue_number = Number(process.env.PR_NUMBER);
+            const body = [
+              marker,
+              "### Preview",
+              "",
+              `${process.env.PREVIEW_URL} (for ${process.env.HEAD_SHA.slice(0, 7)})`,
+              "",
+              "Synthetic data only. Removing the `preview` label or closing the PR deletes it, and it expires after a day without a push.",
+            ].join("\n");
+
+            const { data: comments } = await github.rest.issues.listComments({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number,
+              per_page: 100,
+            });
+            const existing = comments.find((comment) => comment.body?.includes(marker));
+
+            if (existing) {
+              await github.rest.issues.updateComment({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                comment_id: existing.id,
+                body,
+              });
+            } else {
+              await github.rest.issues.createComment({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                issue_number,
+                body,
+              });
+            }
