@@ -12,9 +12,6 @@ target="${1:?missing deployment environment}"
 
 deploy_args=()
 case "$target" in
-  staging)
-    [[ "$WEB_URL" =~ ^https://[a-z0-9-]+\.[a-z0-9-]+\.workers\.dev$ ]]
-    ;;
   production)
     [[ "$WEB_URL" =~ ^https://[a-z0-9-]+(\.[a-z0-9-]+)+$ && "$WEB_URL" != *.workers.dev ]]
     python3 -B .github/scripts/release_preflight.py
@@ -95,6 +92,11 @@ python3 scripts/smoke-web.py "$WEB_URL" "${smoke_args[@]}"
 
 if [[ "$target" == test ]]; then
   printf 'Test-site smoke passed for %s at %s\n' "$WEB_URL" "$GIT_SHA" | tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}"
-  python3 .github/scripts/test_site_sweep.py --project "${prefix#ts-}" \
-    --workers-only --only "$prefix-$lane" --delete-site --apply
+  # A PR preview stays up until its cleanup workflow deletes it.
+  if [[ "${KEEP_SITE:-}" == true ]]; then
+    printf 'web_url=%s\n' "$WEB_URL" >> "${GITHUB_OUTPUT:-/dev/null}"
+  else
+    python3 .github/scripts/test_site_sweep.py --project "${prefix#ts-}" \
+      --workers-only --only "$prefix-$lane" --delete-site --apply
+  fi
 fi

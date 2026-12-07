@@ -3,8 +3,11 @@ const test = require("node:test");
 const {
   MINIMUM_RELEASE_GAP_HOURS,
   TAG_PREFIX,
+  DEPLOY_STATUS,
+  assertCommitIsLive,
   assertCommitOnDefaultBranch,
   assertReleaseSource,
+  isCommitLive,
   isNightlyTag,
   resolveLatestNightlyCommit,
   shouldReleaseNightly,
@@ -186,3 +189,23 @@ test("a calver nightly previews its own day and counter", async () => {
     version: "2026.1205.0",
   });
 });
+
+const statusFixture = (statuses) => ({
+  context: { repo: { owner: "example", repo: "app" } },
+  github: { rest: { repos: { getCombinedStatusForRef: async () => ({ data: { statuses } }) } } },
+  sha: "candidate",
+});
+
+test("a commit is live once its production deploy status succeeded", async () => {
+  const live = statusFixture([{ context: DEPLOY_STATUS, state: "success" }]);
+  assert.equal(await isCommitLive(live), true);
+  await assert.doesNotReject(assertCommitIsLive(live));
+});
+
+for (const statuses of [[], [{ context: DEPLOY_STATUS, state: "pending" }], [{ context: "ci", state: "success" }]]) {
+  test(`a commit with ${JSON.stringify(statuses)} is not live`, async () => {
+    const fixture = statusFixture(statuses);
+    assert.equal(await isCommitLive(fixture), false);
+    await assert.rejects(assertCommitIsLive(fixture), /not live/);
+  });
+}

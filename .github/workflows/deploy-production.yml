@@ -1,0 +1,69 @@
+name: Deploy production
+
+on:
+  push:
+    branches:
+      - main
+  # Redeploys main after a variable or secret change, or redeploys the commit
+  # to roll back once the revert is on main.
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: none
+
+concurrency:
+  group: riaklo-production
+  cancel-in-progress: false
+
+jobs:
+  deploy_production:
+    name: Deploy production
+    # A manual run from another branch would deploy that branch to production.
+    if: github.repository == 'TogetherWeOwn/riaklo' && github.ref == 'refs/heads/main'
+    runs-on: ${{ vars.CI_HEAVY_RUNNER == 'boat' && 'boat' || 'ubuntu-24.04' }}
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      statuses: write
+    environment:
+      name: production
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+
+      - name: Setup Rust, the Worker build tool and the web app
+        uses: ./.github/actions/setup-ci-deps
+        with:
+          web: "true"
+          api: "true"
+          worker-build: "true"
+
+      - name: Deploy production
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CORE_API_CLOUDFLARE_API_TOKEN: ${{ secrets.CORE_API_CLOUDFLARE_API_TOKEN || secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          CF_WEB_ANALYTICS_TOKEN: ${{ vars.CF_WEB_ANALYTICS_TOKEN }}
+          WEB_URL: ${{ vars.WEB_URL }}
+          CORE_API_D1_ID: ${{ vars.CORE_API_D1_ID }}
+          PRIVACY_EFFECTIVE_DATE: ${{ vars.PRIVACY_EFFECTIVE_DATE }}
+          RELEASE_RECORD: ${{ vars.RELEASE_RECORD }}
+          PAID_BILLING_RELEASE_APPROVAL: ${{ vars.PAID_BILLING_RELEASE_APPROVAL }}
+          BILLING_DUNNING_RELEASE_APPROVAL: ${{ vars.BILLING_DUNNING_RELEASE_APPROVAL }}
+          REVISION_COMPACTION_RELEASE_APPROVAL: ${{ vars.REVISION_COMPACTION_RELEASE_APPROVAL }}
+        run: bash scripts/release-deploy.sh
+
+      - name: Publish deploy commit status
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8.0.0
+        with:
+          script: |
+            await github.rest.repos.createCommitStatus({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              sha: context.sha,
+              state: "success",
+              context: "deploy / production",
+              description: "Production deploy completed.",
+              target_url: `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`,
+            });

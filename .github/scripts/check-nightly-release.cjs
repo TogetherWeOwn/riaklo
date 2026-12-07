@@ -3,6 +3,7 @@
 // version the nightly previews. The prefix is empty for a single-product repository and names the
 // package in a monorepo (for example `core-api-`).
 const TAG_PREFIX = "suite-core-";
+const DEPLOY_STATUS = "deploy / production";
 const MINIMUM_RELEASE_GAP_HOURS = 20;
 const MINIMUM_RELEASE_GAP_MS = MINIMUM_RELEASE_GAP_HOURS * 60 * 60 * 1000;
 const escapeRegExp = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -46,6 +47,23 @@ async function assertReleaseSource({ github, context, releaseChannel }) {
   }
 
   await assertCommitOnDefaultBranch({ github, context, sha: context.sha });
+}
+
+// A release tag only labels what is live, so it needs the commit status
+// deploy-production.yml posts after a successful production deploy.
+async function isCommitLive({ github, context, sha }) {
+  const { data } = await github.rest.repos.getCombinedStatusForRef({
+    ...context.repo,
+    ref: sha,
+    per_page: 100,
+  });
+  return data.statuses.some((status) => status.context === DEPLOY_STATUS && status.state === "success");
+}
+
+async function assertCommitIsLive({ github, context, sha }) {
+  if (!(await isCommitLive({ github, context, sha }))) {
+    throw new Error(`Release commit ${sha} has no successful "${DEPLOY_STATUS}" status; it is not live.`);
+  }
 }
 
 const isNightlyTag = (tag) => NIGHTLY_TAG.test(tag);
@@ -132,10 +150,13 @@ async function resolveLatestNightlyCommit({ github, context, core }) {
 }
 
 module.exports = {
+  DEPLOY_STATUS,
   MINIMUM_RELEASE_GAP_HOURS,
   TAG_PREFIX,
   assertCommitOnDefaultBranch,
+  assertCommitIsLive,
   assertReleaseSource,
+  isCommitLive,
   isNightlyTag,
   shouldReleaseNightly,
   resolveLatestNightlyCommit,
