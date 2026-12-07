@@ -1,0 +1,40 @@
+# Shared web shell
+
+Install the core repository as the `suite-web-shell` Git dependency in a Svelte 5 app. Pin a release tag or commit SHA in the dependency URL, for example `git+ssh://git@github.com/TogetherWeOwn/riaklo.git#<release-tag>`. Commit the app's lockfile.
+
+Import `Shell` from `suite-web-shell/Shell.svelte` and wrap the root layout's children with it. Pass `appName` from the app's server-side `APP_NAME` binding. The layout accepts an optional `home` URL and optional `navigation` and `footer` snippets. It includes the stylesheet and exposes the `--suite-*` CSS custom properties. Apps can also import `suite-web-shell/tokens.css` directly.
+
+## Workers
+
+- Run `npm ci`, `npm run check`, and `npm run build` from the core root. Use `npm run worker:dev -- --var APP_NAME:<name>` to serve the compiled Worker locally.
+- The nightly release (`.github/workflows/release.yml`, staging channel) builds the web shell from the release commit, deploys it to workers.dev and smoke-tests it. The check verifies the revision, the return status, the configured Web Analytics beacon, and a matching visible and response-header request ID on error pages.
+- The deployment reads the shared `APP_NAME` from the API Worker configuration. GitHub's `staging` and `production` environments allow only `main`. Each uses the `CLOUDFLARE_API_TOKEN` environment secret and the `CLOUDFLARE_ACCOUNT_ID`, `CF_WEB_ANALYTICS_TOKEN`, and `WEB_URL` environment variables. Production uses a dedicated manual Web Analytics site for its hostname.
+- Production ships with a stable release: push a `suite-core-vX.Y.Z` tag or run the Release workflow with channel `stable` (see [03 · Release](../operations/03_release.md)). It promotes the commit the latest nightly staged, deploys the core API and then the web shell to the configured custom domain. Record the release evidence and the previous Worker version for rollback before promoting, then watch errors and health for at least 30 minutes.
+
+## Legal documents
+
+The shared web Worker serves public `/legal/privacy` and `/legal/terms` on either host. For the account origin, route these paths to the same web Worker alongside CORE-AUTH's account endpoints. Keep both paths outside Cloudflare Access. The Worker adds its configured RUM beacon and request IDs on both hosts.
+
+The Markdown under `src/lib/server/legal/` is the officer's draft body. Set the approved public values in `config.json` after owner approval. Its keys match `preview.json`, which provides synthetic values on loopback and on workers.dev when the deployment sets `LEGAL_PREVIEW=true`. `npm run build:production` requires the deployment's `APP_NAME` and validates the rendered documents before building. The production deploy script runs the same check before publishing the staged artifact and sets `LEGAL_PREVIEW=false`.
+
+Set the issuer's `AUTH_TERMS_URL` to the matching web build's HTTPS `/legal/terms` page and use the same `APP_NAME` on both builds. Release matching web and issuer builds together when the Terms change. Verify that the version link on the issuer's confirmation page opens the published Terms before enabling or resuming email sign-in. Keep each released Terms revision available for later reference.
+
+Before publishing, reconcile the session, export and account closure promises with the shipped features. Verify Kofra Mail's published privacy policy and matching shared-account terms before enabling its shared sign-in. Enable paid plans only after the owner approves the billing copy and live prices.
+
+The `/signup` preview uses synthetic configuration. The issuer records the Terms version and UTC acceptance time after explicit assent and email verification in the same transaction that creates the account. It preserves the first acceptance time for each version. The Privacy & Legal Officer must check the member-data path and Terms evidence retention before it goes live.
+
+## Pricing
+
+`/pricing` requires `PRICING_PAGE_ENABLED=true` and shows the free beta by default. The server loads paid offers and storage rates from `BILLING_CATALOG` only with `PAID_BILLING_ENABLED=true`. The paid preview labels its amounts as placeholders. The free page shows when sign-up opens until `ACCOUNT_SIGNUP_URL` is set. Add that URL to the production web profile after verifying that the account issuer accepts public sign-ups.
+
+On a test-site lane, use `test_free_pricing` to verify that the free page omits paid offers even with the synthetic catalog configured. Use `test_pricing` to verify the paid preview with the same fixture.
+
+The stable release checks the production Wrangler profiles of the core API and the web shell. To enable either switch, record the Privacy & Legal Officer's approval in the release record and set the GitHub production environment variable `RELEASE_RECORD` to the release record link and the matching variable, `PAID_BILLING_RELEASE_APPROVAL` or `REVISION_COMPACTION_RELEASE_APPROVAL`, to the full release commit SHA, one space and the same link. A different commit, link or switch requires its own approval. Docs and Sheets currently require revision compaction to stay off in their own release profiles. Live billing requires a separate Privacy & Legal Officer check before member use.
+
+## Isolated test sites
+
+Run the **Test site** workflow (`.github/workflows/test-site.yml`) from `main` with `lane` set to `pr<N>` or a lowercase, hyphen-free row slug. Supply a successful `test_run` ID that published the Worker artifact. The deployment uses its prebuilt Worker and assets on `ts-riaklo-<lane>-web.<account>.workers.dev`. Credentials and deployment config come from main.
+
+Register one manual Web Analytics site for `<account>.workers.dev`. Cloudflare matches hostnames by suffix, so the tag serves main staging and isolated lanes across the suite. Set its public beacon token as the core GitHub `staging` environment variable `CF_WEB_ANALYTICS_TOKEN` and the Docs, Drive, and Sheets `staging` environment secret of the same name. Use the same token for direct account test deployments that take `CF_RUM_TOKEN`.
+
+The job records the smoke result and deletes its Worker. The hourly `test-site-sweep` workflow also removes leftover lane Workers and legacy per-lane Web Analytics registrations. Configure its dedicated `CLOUDFLARE_RUM_SWEEP_TOKEN` staging secret with **Account Settings Read** to list sites and **Account Settings Write** to delete expired registrations, scoped to the staging Cloudflare account. The sweep matches manually registered lane hosts on the verified workers.dev suffix.

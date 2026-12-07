@@ -1,0 +1,351 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  # Skips jobs a pull request cannot affect: a documentation or repository
+  # metadata change runs nothing, and a change under a test directory skips the build.
+  # .github/scripts/ci-changes.cjs maps changed files to the gates below. Pushes to
+  # main still run every job. Detection fails open: if the diff cannot be
+  # resolved, or a path is not listed there, everything runs.
+  changes:
+    name: Changes
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      typecheck: ${{ steps.detect.outputs.typecheck }}
+      build: ${{ steps.detect.outputs.build }}
+      test: ${{ steps.detect.outputs.test }}
+    steps:
+      # Only the script and its action; it reads the diff, not the sources.
+      # Depth 2 brings the base commit the change is diffed against.
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          fetch-depth: 2
+          sparse-checkout: |
+            /.github/scripts/ci-changes.cjs
+            /.github/actions/ci-changes/
+          sparse-checkout-cone-mode: false
+
+      - name: Detect affected jobs
+        id: detect
+        uses: ./.github/actions/ci-changes
+
+  # Lint and the build each get a runner so they run side by side.
+  # Lint always runs: it checks every file, docs included. The `Check` job at the
+  # end of this file passes only when every other job passes or was skipped by `changes`.
+  lint:
+    name: Lint
+    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && vars.CI_HEAVY_RUNNER == 'boat' && 'boat' || 'ubuntu-24.04' }}
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+
+      - name: Reject repository-owned PR assets
+        run: |
+          files="$(git ls-files .github/pr-assets)"
+          if test -n "$files"; then
+            printf 'PR evidence must be uploaded to GitHub, not committed:\n%s\n' "$files" >&2
+            exit 1
+          fi
+
+      # The release scripts, the workflow safety rules and the deploy, preflight,
+      # sweep, footprint, load ceiling and wasm budget tools are tested like any code.
+      - name: Test workflow scripts
+        run: |
+          node --test .github/scripts/*.test.cjs
+          PYTHONPATH=.github/scripts python3 -B -m unittest discover -s .github/scripts/tests -p 'test_*.py'
+          node --test workers/api/tests/load-journey.test.mjs
+
+      - name: Setup Rust
+        uses: ./.github/actions/setup-ci-deps
+
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+
+      - name: Check lints
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+  build:
+    name: Build and Typecheck
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.outputs.build != 'false' || needs.changes.outputs.typecheck != 'false') }}
+    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && vars.CI_HEAVY_RUNNER == 'boat' && 'boat' || 'ubuntu-24.04' }}
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+
+      - name: Setup Rust
+        uses: ./.github/actions/setup-ci-deps
+
+      - name: Typecheck
+        id: typecheck
+        if: ${{ !cancelled() && needs.changes.outputs.typecheck != 'false' }}
+        timeout-minutes: 10
+        run: cargo check --workspace --all-targets --locked
+
+      # The release profile is size-tuned (opt-level z); build what ships.
+      - name: Build
+        if: ${{ !cancelled() && needs.changes.outputs.build != 'false' }}
+        run: cargo build -p suite-api-worker -p kofra-s3 --features kofra-s3/workers --release --target wasm32-unknown-unknown --locked
+
+  test:
+    name: Test
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.test != 'false' }}
+    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && vars.CI_HEAVY_RUNNER == 'boat' && 'boat' || 'ubuntu-24.04' }}
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+
+      - name: Setup Rust
+        uses: ./.github/actions/setup-ci-deps
+
+      - name: Test
+        run: cargo test --workspace --locked
+
+  # The SvelteKit web shell, legal and pricing pages: typecheck, build, the PR
+  # test-site bundle, accessibility, support intake, route budgets, mobile vitals
+  # and two local Worker smokes. Main pushes keep the deployable build, and
+  # same-repository pull requests the test-site bundle, for the Test site workflow.
+  web:
+    name: Web
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.outputs.build != 'false' || needs.changes.outputs.test != 'false') }}
+    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && vars.CI_HEAVY_RUNNER == 'boat' && 'boat' || 'ubuntu-24.04' }}
+    timeout-minutes: 25
+    env:
+      WRANGLER_SEND_METRICS: "false"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+
+      - name: Setup the web shell
+        uses: ./.github/actions/setup-ci-deps
+        with:
+          rust: "false"
+          web: "true"
+
+      - name: Check Workers observability in every Wrangler environment
+        run: python3 -B .github/scripts/check_observability.py
+
+      - name: Test billing database idempotency
+        run: node --test workers/api/tests/billing-store.test.mjs workers/api/tests/metering-store.test.mjs workers/api/tests/dunning-store.test.mjs
+
+      - name: Typecheck the web shell
+        run: npm run check
+
+      - name: Build the web shell
+        run: npm run build
+
+      - name: Bundle the PR test-site Worker
+        run: bash scripts/bundle-test-site.sh
+
+      - name: Install Chromium
+        uses: ./.github/actions/playwright-chromium
+
+      - name: Check accessibility with axe
+        run: npm run test:a11y
+
+      - name: Prove synthetic support intake, access, retention and telemetry settings
+        run: node --test scripts/support.test.mjs
+
+      - name: Guard HTML routes, error references and client bundle budgets
+        run: node --test scripts/observability.test.mjs
+
+      - name: Enforce mobile Core Web Vitals budgets
+        run: node scripts/mobile-vitals.mjs
+
+      - name: Smoke-test the Worker locally
+        env:
+          APP_NAME: Shell test
+          CF_WEB_ANALYTICS_TOKEN: "00000000000000000000000000000000"
+          GIT_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          node_modules/.bin/wrangler dev --config wrangler.toml --local --ip 127.0.0.1 --port 8787 --env staging \
+            --var "APP_NAME:$APP_NAME" --var "GIT_SHA:$GIT_SHA" --var "CF_WEB_ANALYTICS_TOKEN:$CF_WEB_ANALYTICS_TOKEN" \
+            > "$RUNNER_TEMP/web-worker.log" 2>&1 &
+          worker_pid=$!
+          trap 'kill "$worker_pid" 2>/dev/null || true' EXIT
+          if ! node scripts/wait-for-worker.mjs http://127.0.0.1:8787 "$worker_pid" "$GIT_SHA" ||
+             ! python3 scripts/smoke-web.py http://127.0.0.1:8787 --local-ready; then
+            tail -n 50 "$RUNNER_TEMP/web-worker.log"
+            exit 1
+          fi
+
+      - name: Smoke-test catalog pricing locally
+        env:
+          APP_NAME: Shell test
+          CF_WEB_ANALYTICS_TOKEN: "00000000000000000000000000000000"
+          GIT_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          BILLING_CATALOG="$(cat crates/core/tests/fixtures/billing-test-mode.json)"
+          ACCOUNT_SIGNUP_URL="$(python3 -c 'import tomllib; print(tomllib.load(open("wrangler.toml", "rb"))["env"]["test"]["vars"]["ACCOUNT_SIGNUP_URL"])')"
+          export BILLING_CATALOG ACCOUNT_SIGNUP_URL
+          node_modules/.bin/wrangler dev --config wrangler.toml --local --ip 127.0.0.1 --port 8788 --env test \
+            --var "APP_NAME:$APP_NAME" --var "GIT_SHA:$GIT_SHA" --var "CF_WEB_ANALYTICS_TOKEN:$CF_WEB_ANALYTICS_TOKEN" \
+            --var "PRICING_PAGE_ENABLED:true" --var "PAID_BILLING_ENABLED:true" --var "BILLING_CATALOG:$BILLING_CATALOG" \
+            > "$RUNNER_TEMP/pricing-worker.log" 2>&1 &
+          worker_pid=$!
+          trap 'kill "$worker_pid" 2>/dev/null || true' EXIT
+          if ! node scripts/wait-for-worker.mjs http://127.0.0.1:8788 "$worker_pid" "$GIT_SHA" ||
+             ! python3 scripts/smoke-web.py http://127.0.0.1:8788 --local-ready --pricing; then
+            tail -n 50 "$RUNNER_TEMP/pricing-worker.log"
+            exit 1
+          fi
+
+      - name: Archive the deployable web build
+        if: ${{ github.event_name == 'push' }}
+        run: tar -czf web-worker.tar.gz .svelte-kit/cloudflare
+
+      - name: Upload the deployable web build
+        if: ${{ github.event_name == 'push' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: web-worker
+          path: web-worker.tar.gz
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Upload the test-site bundle
+        if: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: web-test-site
+          path: .svelte-kit/test-site/
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 7
+
+  # Sign-in, sessions, the Mail issuer, exports, the weekly record and the cost
+  # report on local Workers, the thirty-run sign-in matrix, and the gzip wasm
+  # budget of the API Worker built with the release profile. Main pushes keep the
+  # API build for the cost report and weekly record test-site workflows.
+  auth:
+    name: Worker sign-in
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.outputs.build != 'false' || needs.changes.outputs.test != 'false') }}
+    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && vars.CI_HEAVY_RUNNER == 'boat' && 'boat' || 'ubuntu-24.04' }}
+    timeout-minutes: 40
+    env:
+      WRANGLER_SEND_METRICS: "false"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+
+      - name: Setup Rust, the Worker build tool and the web shell
+        uses: ./.github/actions/setup-ci-deps
+        with:
+          worker-build: "true"
+          web: "true"
+          api: "true"
+
+      - name: Install Chromium
+        uses: ./.github/actions/playwright-chromium
+        with:
+          directory: workers/api
+          only-shell: "false"
+
+      - name: Build the account shell
+        run: npm run build
+
+      - name: Verify the D1 erasure replay and restore checks
+        run: python3 -B scripts/test-reapply-erasures.py
+
+      - name: Exercise sign-in and sessions on the local Workers
+        working-directory: workers/api
+        run: npm run test:auth
+
+      - name: Run the thirty-run sign-in matrix
+        working-directory: workers/api
+        run: npm run test:signin-matrix
+
+      # The sign-in run above built workers/api/build/index_bg.wasm with the
+      # release profile. A missing or empty build fails closed.
+      - name: Hold the shipped Worker to its gzip wasm budget
+        run: python3 -B .github/scripts/wasm_budget.py check
+
+      - name: Exercise the Mail issuer and a bound client
+        working-directory: workers/api
+        run: node --test tests/mail-issuer.test.mjs
+
+      - name: Check suite export isolation and ZIP streams
+        working-directory: workers/api
+        run: node --test tests/suite-export.test.mjs
+
+      - name: Exercise the synthetic cost report cron locally
+        run: python3 -B .github/scripts/smoke_cost_report.py local
+
+      - name: Check the weekly record counters
+        working-directory: workers/api
+        run: node --test tests/weekly-store.test.mjs
+
+      - name: Exercise the weekly record and readout locally
+        run: python3 -B .github/scripts/smoke_weekly_readout.py local
+
+      - name: Check both deploy configurations
+        run: |
+          python3 -B .github/scripts/deploy_core_api.py test --dry-run
+          python3 -B .github/scripts/deploy_core_api.py production --dry-run
+
+      - name: Archive the deployable API build
+        if: ${{ github.event_name == 'push' }}
+        run: tar -czf core-api-worker.tar.gz workers/api/build/index.js workers/api/build/index_bg.wasm
+
+      - name: Upload the deployable API build
+        if: ${{ github.event_name == 'push' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: core-api-worker
+          path: core-api-worker.tar.gz
+          if-no-files-found: error
+          retention-days: 14
+
+  # Branch protection requires this job by its name, `Check`. It fails when any
+  # other job fails, is cancelled, or is skipped without a reason, so splitting
+  # or resharding jobs needs no ruleset change. Add every new job to `needs`.
+  # `always()` rather than `!cancelled()`: a skipped job reports success to
+  # branch protection, so a cancelled run must still produce a failing check.
+  check:
+    name: Check
+    if: ${{ always() }}
+    needs:
+      [
+        changes,
+        lint,
+        build,
+        test,
+        web,
+        auth,
+      ]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Require every job to pass
+        env:
+          RESULTS: ${{ toJSON(needs) }}
+        run: |
+          echo "$RESULTS" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
+          # A job may skip only when `changes` said every gate it represents was
+          # not needed. Gates are keyed by job name, except merged Build and the web jobs.
+          echo "$RESULTS" | jq -e '.changes.outputs as $gates
+            | {build: ["build", "typecheck"], web: ["build", "test"], auth: ["build", "test"]} as $renamed
+            | all(to_entries[];
+                .value.result == "success"
+                or (.value.result == "skipped"
+                  and (($renamed[.key] // [.key]) | all(.[]; $gates[.] == "false"))))' > /dev/null
