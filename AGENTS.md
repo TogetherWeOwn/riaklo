@@ -8,8 +8,8 @@ Riaklo is the shared core of the Riaklo suite. `workers/api/` is the Rust accoun
 - Sign-in, sign-up, paid billing and other launch flags stay off in production until their release approval exists for the exact commit (`.github/scripts/release_preflight.py`).
 - **Fast.** Pages and saves feel instant for members. A slower path needs a measured reason in the PR.
 - **Cheap to run.** A cost improvement that is worth doing is done now, even when today's saving is small.
-- **Small Worker.** The API Worker's wasm stays inside `.github/wasm-budget.json`; size is CPU time and money.
 - **Accessible.** WCAG 2.2 AA in light and dark, keyboard first.
+- **Small Worker.** The API Worker's wasm stays inside `.github/wasm-budget.json`; size is CPU time and money.
 - **Measured.** Cloudflare Web Analytics on every page, and a request ID on every error page that the team can look up.
 
 ## A note from Ricky
