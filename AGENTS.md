@@ -4,12 +4,12 @@ Riaklo is the shared core of the Riaklo suite. `workers/api/` is the Rust accoun
 
 ## Production facts
 
-- **Deploy path:** every merge to `main` deploys production with no approval, staging or schedule in front of it; `workflow_dispatch` redeploys `main`. [`.github/workflows/deploy-production.yml:23`] `github.ref == 'refs/heads/main'`
-- **One deploy at a time:** a running deploy is never cancelled and a newer merge waits behind it. [`.github/workflows/deploy-production.yml:17`] `cancel-in-progress: false`
-- **Deadline:** a deploy that runs past 15 minutes fails. [`.github/workflows/deploy-production.yml:25`] `timeout-minutes: 15`
+- **Deploy path:** every merge to `main` deploys production with no approval, staging or schedule in front of it; `workflow_dispatch` redeploys `main`. [`.github/workflows/deploy-production.yml:19`] `github.ref == 'refs/heads/main'`
+- **One deploy at a time:** a running deploy is never cancelled and a newer merge waits behind it. [`.github/workflows/deploy-production.yml:26`] `cancel-in-progress: false`
+- **Deadline:** a deploy that runs past 15 minutes fails. [`.github/workflows/deploy-production.yml:21`] `timeout-minutes: 15`
 - **Live marker:** a successful deploy posts the `deploy / production` commit status, and release tags only label commits that carry it. [`.github/scripts/check-nightly-release.cjs:6`] `const DEPLOY_STATUS = "deploy / production";`
 - **Migrations:** D1 migrations apply in the deploy, so `Check` fails a PR whose migration is not expand/contract safe. [`.github/workflows/ci.yml:60`] `node .github/scripts/check-migrations.cjs`
-- **Previews:** the `preview` label deploys a PR's web shell to the workers.dev test site `ts-riaklo-pr<N>`; closing the PR or removing the label deletes it. [`.github/workflows/preview.yml:38`] `LANE: pr${{ github.event.pull_request.number }}`
+- **Previews:** the `preview` label deploys a PR's web shell to the workers.dev test site `ts-riaklo-pr<N>`; closing the PR or removing the label deletes it, and a day without a push expires it. [`.github/workflows/preview.yml:75`] `LANE: pr${{ github.event.pull_request.number }}`
 
 ## What makes Riaklo special?
 

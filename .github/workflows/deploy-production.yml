@@ -12,10 +12,6 @@ permissions:
   contents: read
   id-token: none
 
-concurrency:
-  group: riaklo-production
-  cancel-in-progress: false
-
 jobs:
   deploy_production:
     name: Deploy production
@@ -23,6 +19,11 @@ jobs:
     if: github.repository == 'TogetherWeOwn/riaklo' && github.ref == 'refs/heads/main'
     runs-on: ${{ vars.CI_HEAVY_RUNNER == 'boat' && 'boat' || 'ubuntu-24.04' }}
     timeout-minutes: 15
+    # Job-level so that a run the `if` skips, such as a manual run from another
+    # branch, never takes the group's pending slot from a queued main deploy.
+    concurrency:
+      group: riaklo-production
+      cancel-in-progress: false
     permissions:
       contents: read
       statuses: write

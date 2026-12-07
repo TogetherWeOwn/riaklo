@@ -46,10 +46,9 @@ permissions:
   id-token: none
 
 jobs:
-  # Picks the commit every later job builds. Nightlies and tag pushes build the
-  # triggering commit. Manual stable releases build the commit of the latest
-  # published nightly, so stable only ever ships a build that nightly users
-  # have already run. Scheduled runs also decide here whether a nightly is due.
+  # Picks the commit every later job tags. Nightlies and tag pushes tag the
+  # triggering commit. Manual stable releases tag the commit of the latest
+  # published nightly. Scheduled runs also decide here whether a nightly is due.
   # The PAUSE_NIGHTLY repository variable skips scheduled runs only; every later
   # job needs this one, so a skip here skips the whole run.
   resolve_commit:
@@ -102,7 +101,7 @@ jobs:
             } else if (context.eventName === 'workflow_dispatch' && dispatchChannel === 'stable') {
               const { tag, sha, version } = await resolveLatestNightlyCommit({ github, context, core });
               await assertCommitOnDefaultBranch({ github, context, sha });
-              core.notice(`Stable release builds ${sha}, the commit shipped by ${tag}.`);
+              core.notice(`Stable release tags ${sha}, the commit of ${tag}.`);
               core.setOutput('ref', sha);
               core.setOutput('nightly_version', version);
             } else {

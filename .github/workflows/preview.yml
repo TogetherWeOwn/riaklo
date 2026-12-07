@@ -2,22 +2,20 @@ name: Deploy preview
 
 # Labeling a same-repository PR `preview` deploys its web shell to the isolated
 # workers.dev test site `ts-riaklo-pr<n>`, and every later push redeploys it.
-# Teardown is in preview-cleanup.yml and never runs PR code.
+# This runs under pull_request_target, so the workflow and the deploy scripts come
+# from main and the PR cannot edit them to reach the Cloudflare credentials. The
+# PR's code only builds in a job with no secrets; the deploy job ships the built
+# bundle, as test-site.yml does. Teardown is in preview-cleanup.yml.
 on:
-  pull_request:
+  pull_request_target:
     types: [labeled, synchronize, reopened]
 
 permissions:
   contents: read
-  pull-requests: read
-
-concurrency:
-  group: preview-${{ github.event.pull_request.number }}
-  cancel-in-progress: false
 
 jobs:
-  deploy_preview:
-    name: Deploy preview
+  build_preview:
+    name: Build preview
     # Same-repo PRs only: fork PRs do not receive the Cloudflare secrets, and this
     # workflow should skip rather than fail for them. On `labeled` events, only
     # the preview label itself triggers a deploy.
@@ -27,10 +25,49 @@ jobs:
       (github.event.action != 'labeled' || github.event.label.name == 'preview')
     runs-on: ${{ vars.CI_HEAVY_RUNNER == 'boat' && 'boat' || 'ubuntu-24.04' }}
     timeout-minutes: 20
+    # Runs the PR's code: no environment, no secrets, a read-only token.
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout the PR
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+
+      - name: Setup the web shell
+        uses: ./.github/actions/setup-ci-deps
+        with:
+          rust: "false"
+          web: "true"
+
+      - name: Build the web shell and its test-site Worker
+        run: |
+          npm run build
+          bash scripts/bundle-test-site.sh
+
+      - name: Upload the preview bundle
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: preview-bundle
+          path: .svelte-kit/test-site
+          if-no-files-found: error
+          retention-days: 1
+
+  deploy_preview:
+    name: Deploy preview
+    needs: build_preview
+    runs-on: ${{ vars.CI_HEAVY_RUNNER == 'boat' && 'boat' || 'ubuntu-24.04' }}
+    timeout-minutes: 20
+    # Job-level so that events which skip the build never take the group's pending
+    # slot, which would drop a queued teardown.
+    concurrency:
+      group: preview-${{ github.event.pull_request.number }}
+      cancel-in-progress: false
     permissions:
       contents: read
       pull-requests: write
-    # Holds the workers.dev test-site credentials, never the production ones.
+    # Holds the workers.dev test-site credentials; admits only main, where this runs.
     environment:
       name: staging
       deployment: false
@@ -49,10 +86,11 @@ jobs:
             exit 1
           fi
 
-      - name: Checkout
+      - name: Checkout main
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
-          ref: ${{ github.event.pull_request.head.sha }}
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
 
       - name: Setup the web shell
         uses: ./.github/actions/setup-ci-deps
@@ -60,10 +98,11 @@ jobs:
           rust: "false"
           web: "true"
 
-      - name: Build the web shell and its test-site Worker
-        run: |
-          npm run build
-          bash scripts/bundle-test-site.sh
+      - name: Download the preview bundle
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: preview-bundle
+          path: .svelte-kit/test-site
 
       - id: deploy
         name: Deploy and smoke-test the preview
@@ -91,7 +130,7 @@ jobs:
               "",
               `${process.env.PREVIEW_URL} (for ${process.env.HEAD_SHA.slice(0, 7)})`,
               "",
-              "Synthetic data only. Removing the `preview` label or closing the PR deletes it.",
+              "Synthetic data only. Removing the `preview` label or closing the PR deletes it, and it expires after a day without a push.",
             ].join("\n");
 
             const { data: comments } = await github.rest.issues.listComments({

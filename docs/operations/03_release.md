@@ -7,13 +7,13 @@ How Riaklo ships. Every merge to `main` deploys production; release tags only re
 `.github/workflows/deploy-production.yml` runs on every push to `main`: it builds the API Worker and the web shell, applies D1 migrations, deploys the core API, then the web shell, and posts a `deploy / production` commit status. There is no approval, staging step, or schedule in front of it. A newer merge waits behind a running deploy and replaces any older waiting one, so the latest `main` is always the one that deploys.
 
 - **Migrations** run in the deploy, so a migration must leave the release that is still running working. Add first, remove later: a PR that drops or renames a table or column, or adds a `NOT NULL` column without a `DEFAULT`, fails the `Migrations` check. Remove something only in a release after the one that stopped using it, and say so with `-- contract: <that release>` in the migration.
-- **Launch flags** (`AUTH_ENABLED`, `SIGNUP_OPEN`, paid billing and the rest) stay off until their release approval exists for the exact commit; `release_preflight.py` fails the deploy otherwise.
+- **Launch flags** (`AUTH_ENABLED`, `SIGNUP_OPEN`, paid billing and the rest) stay off until their release approval exists for the exact commit; `release_preflight.py` fails the deploy otherwise. While a flag is on, each later merge's deploy fails before anything ships until its approval names that commit, so settle that before turning a flag on.
 - **After a deploy**, watch errors and health. Fix forward, or merge a revert. `workflow_dispatch` on `main` redeploys the current commit, for example after changing a variable or secret.
-- **Environments.** `production` admits only `main` and has no reviewers or wait timer. `staging` holds the workers.dev test-site credentials and also admits pull-request refs for previews.
+- **Environments.** `production` admits only `main` and has no reviewers or wait timer. `staging` holds the workers.dev test-site credentials and admits only `main`; previews deploy from main's workflow, and a PR's code only builds in a job with no secrets.
 
 ## Previews
 
-Label a same-repository PR `preview` to deploy its web shell to `ts-riaklo-pr<N>` on workers.dev (`preview.yml`); every push redeploys it and the workflow comments the URL. Removing the label or closing the PR deletes it (`preview-cleanup.yml`), the hourly `test-site-sweep` is the backstop, and a daily run retries failed deletions. Use synthetic data only.
+Label a same-repository PR `preview` to deploy its web shell to `ts-riaklo-pr<N>` on workers.dev (`preview.yml`); every push redeploys it and the workflow comments the URL. Removing the label or closing the PR deletes it (`preview-cleanup.yml`), and a daily run retries failed deletions. The hourly `test-site-sweep` also deletes a preview after 24 hours without a push; the next push brings it back. Use synthetic data only.
 
 ## Release tags
 

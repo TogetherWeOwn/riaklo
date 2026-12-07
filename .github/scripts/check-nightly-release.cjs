@@ -135,7 +135,7 @@ async function shouldReleaseNightly({ github, context, core, now = Date.now() })
 async function resolveLatestNightlyCommit({ github, context, core }) {
   const lastNightly = await findLatestNightly({ github, context });
   if (!lastNightly) {
-    throw new Error("No published nightly found. Stable releases build the latest nightly commit.");
+    throw new Error("No published nightly found. Stable releases tag the latest nightly commit.");
   }
 
   const tag = lastNightly.tagName;
