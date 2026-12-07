@@ -11,7 +11,6 @@ Riaklo is the shared core of the Riaklo suite. `workers/api/` is the Rust accoun
 - **Small Worker.** The API Worker's wasm stays inside `.github/wasm-budget.json`; size is CPU time and money.
 - **Accessible.** WCAG 2.2 AA in light and dark, keyboard first.
 - **Measured.** Cloudflare Web Analytics on every page, and a request ID on every error page that the team can look up.
-- TODO(owner): confirm the order of Fast, Cheap to run, Accessible and Measured.
 
 ## A note from Ricky
 

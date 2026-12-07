@@ -12,11 +12,11 @@ in their area.
 
 ## The model in one paragraph
 
-TODO(owner): who is trusted, what each boundary protects, and what is out of scope.
+Riaklo's core API (`workers/api`) is the only place that decides who a member is and what their plan allows. It trusts a member session in the issuer's host-only `__Host-session` cookie, created after email or passkey sign-in; the registered apps in `OIDC_CLIENTS`, which are public clients with fixed redirect URIs (a `client_secret` is refused), and the tokens it signs for them with `OIDC_SIGNING_KEY`; the service keys `ACCOUNT_EMAIL_UPDATER_KEY`, `ACCOUNT_CLOSURE_KEYS`, `WEEKLY_INGEST_TOKEN` and `WEEKLY_READOUT_TOKEN`, each accepted only on its own route; Stripe events signed with `STRIPE_WEBHOOK_SECRET`; the Cloudflare account; and the GitHub environment secrets. Apps keep their tokens on their own server, recheck the session on each protected request and read entitlements from the core API instead of deciding them. Launch flags (`AUTH_ENABLED`, `SIGNUP_OPEN`, `PAID_BILLING_ENABLED` and the rest) stay off in production until their release approval exists for the exact commit, so no request can turn them on. Out of scope: the app repositories (Mail, Drive, Docs and Sheets), Kofra storage itself, Stripe's and Cloudflare's own platforms, and findings that need a stolen session cookie, passkey or service key.
 
 ## How to audit and triage
 
-- Name the precondition first. TODO(owner): which actors the report assumes.
+- Name the precondition first: an anonymous visitor, a signed-in member, a registered app acting for a member, a holder of one of the service keys, or Stripe.
 - Read tests and comments beside the code before calling a behaviour a defect.
   They show author intent and are evidence, not a decision: a test can pin a
   behaviour nobody chose, and a comment can be stale. Only this file and the
