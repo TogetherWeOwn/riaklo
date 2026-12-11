@@ -178,23 +178,12 @@ impl Store {
 
     pub async fn revoke_all_sessions(&self, caller: &str) -> Result<bool> {
         let time = epoch(now());
-        let results = self
-            .0
-            .batch(vec![
-                self.statement(
-                    "INSERT INTO account_profile_versions (sub, credential_epoch)
-                 SELECT sub, 2 FROM auth_sessions WHERE token_hash = ? AND expires_at > ?
-                 ON CONFLICT(sub) DO UPDATE SET credential_epoch = credential_epoch + 1",
-                    &[caller.into(), time.clone()],
-                )?,
-                self.statement(
-                    "WITH member AS MATERIALIZED
-                 (SELECT sub FROM auth_sessions WHERE token_hash = ? AND expires_at > ?)
-                 DELETE FROM auth_sessions WHERE sub = (SELECT sub FROM member)",
-                    &[caller.into(), time],
-                )?,
-            ])
-            .await?;
+        let statements = include_str!("revoke_all_sessions.sql")
+            .split(';')
+            .filter(|sql| !sql.trim().is_empty())
+            .map(|sql| self.statement(sql, &[caller.into(), time.clone()]))
+            .collect::<Result<Vec<_>>>()?;
+        let results = self.0.batch(statements).await?;
         Ok(results[1]
             .meta()?
             .and_then(|meta| meta.changes)
