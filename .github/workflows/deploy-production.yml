@@ -47,9 +47,7 @@ jobs:
           CORE_API_D1_ID: ${{ vars.CORE_API_D1_ID }}
           PRIVACY_EFFECTIVE_DATE: ${{ vars.PRIVACY_EFFECTIVE_DATE }}
           RELEASE_RECORD: ${{ vars.RELEASE_RECORD }}
-          PAID_BILLING_RELEASE_APPROVAL: ${{ vars.PAID_BILLING_RELEASE_APPROVAL }}
-          BILLING_DUNNING_RELEASE_APPROVAL: ${{ vars.BILLING_DUNNING_RELEASE_APPROVAL }}
-          REVISION_COMPACTION_RELEASE_APPROVAL: ${{ vars.REVISION_COMPACTION_RELEASE_APPROVAL }}
+          RELEASE_VARS: ${{ toJSON(vars) }}
         run: bash scripts/release-deploy.sh
 
       - name: Publish deploy commit status

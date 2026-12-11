@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 import uuid
 
-from release_preflight import check_production_flags
+from release_preflight import check_production_flags, release_vars
 from test_site_sweep import CF, http
 
 
@@ -174,7 +174,7 @@ def main():
     parser.add_argument("--dry-run", action="store_true", help="Validate the Worker bundle and config offline")
     args = parser.parse_args()
     sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
-    check_production_flags(ROOT, sha, os.environ.get("RELEASE_RECORD", ""), os.environ)
+    check_production_flags(ROOT, sha, os.environ.get("RELEASE_RECORD", ""), release_vars())
     config = config_for(sha)
     if not (API / config["main"]).is_file():
         raise RuntimeError("The built API Worker is missing")
