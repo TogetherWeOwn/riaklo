@@ -10,7 +10,6 @@ fn count(metric: Metric, dimension: &str, count: u64) -> Count {
 
 #[test]
 fn weeks_start_on_monday_utc() {
-    // 2026-12-05 is a Saturday, so its week began on Monday 2026-11-30.
     let saturday = 1796472000;
     assert_eq!(Week::containing(saturday).key(), "2026-11-30");
     let monday = Week::parse("2026-11-30").unwrap();
@@ -45,7 +44,6 @@ fn week_keys_round_trip_and_reject_non_mondays() {
     ] {
         assert_eq!(Week::parse(key), None, "{key}");
     }
-    // 2024-02-26 is a Monday inside a leap February.
     assert_eq!(Week::parse("2024-02-26").unwrap().key(), "2024-02-26");
     assert_eq!(
         Week::parse("2024-02-26").unwrap().end(),

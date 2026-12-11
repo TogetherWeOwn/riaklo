@@ -4,7 +4,8 @@ use worker::{Request, Response, Result};
 use super::mail;
 use super::protocol::Params;
 use super::protocol::{
-    bounded, callback, digest, parameters, token_shape, verifier_shape, Authorization, TOKEN_TTL,
+    bounded, callback, digest, parameters, token_shape, verifier_shape, Authorization, Registered,
+    TOKEN_TTL,
 };
 use super::store::{Tokens, FLOW_TTL};
 use super::{cookie_hash, form, now, redirect_to, set_cookie, Auth, FLOW_COOKIE, SESSION_COOKIE};
@@ -29,12 +30,12 @@ impl Auth<'_> {
         else {
             return self.page_error("Invalid sign-in request.", 400);
         };
-        if !self.valid_redirect(client_id, redirect) {
+        let Some(registered) = self.registered_redirect(client_id, redirect) else {
             return self.page_error("This app cannot use that sign-in address.", 400);
-        }
+        };
         let state = params.get("state").filter(|value| bounded(value));
         let fail = |error| {
-            self.authorization_callback(redirect, ("error", error), state.map(String::as_str))
+            self.authorization_callback(registered, ("error", error), state.map(String::as_str))
         };
         if params.contains_key("state") && state.is_none() {
             return fail("invalid_request");
@@ -137,24 +138,22 @@ impl Auth<'_> {
         session: &str,
         authorization: &Authorization,
     ) -> Result<Response> {
-        if !self.valid_redirect(&authorization.client_id, &authorization.redirect_uri) {
+        let Some(redirect) =
+            self.registered_redirect(&authorization.client_id, &authorization.redirect_uri)
+        else {
             return self.page_error("This app cannot use that sign-in address.", 400);
-        }
+        };
         let code = self.db.issue_code(session, authorization).await?;
         let result = match code.as_deref() {
             Some(code) => ("code", code),
             None => ("error", "login_required"),
         };
-        self.authorization_callback(
-            &authorization.redirect_uri,
-            result,
-            authorization.state.as_deref(),
-        )
+        self.authorization_callback(redirect, result, authorization.state.as_deref())
     }
 
     fn authorization_callback(
         &self,
-        redirect: &str,
+        redirect: Registered<'_>,
         result: (&str, &str),
         state: Option<&str>,
     ) -> Result<Response> {
@@ -168,13 +167,8 @@ impl Auth<'_> {
         redirect_to(callback(redirect, &params))
     }
 
-    fn valid_redirect(&self, client_id: &str, redirect: &str) -> bool {
-        self.settings.client(client_id).is_some_and(|client| {
-            client
-                .redirect_uris
-                .iter()
-                .any(|allowed| allowed == redirect)
-        })
+    fn registered_redirect(&self, client_id: &str, redirect: &str) -> Option<Registered<'_>> {
+        self.settings.client(client_id)?.redirect(redirect)
     }
 
     pub(super) async fn token(&self, req: &mut Request) -> Result<Response> {
@@ -200,7 +194,9 @@ impl Auth<'_> {
         ) else {
             return self.api_error("invalid_request", 400);
         };
-        if params.contains_key("client_secret") || !self.valid_redirect(client, redirect) {
+        if params.contains_key("client_secret")
+            || self.registered_redirect(client, redirect).is_none()
+        {
             return self.api_error("invalid_client", 400);
         }
         if !token_shape(code) || !verifier_shape(verifier) {

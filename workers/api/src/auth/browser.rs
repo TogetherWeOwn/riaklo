@@ -4,7 +4,7 @@ use sha2::{Digest, Sha256};
 use url::Url;
 use worker::{Env, Request, Response, Result, SendEmailBuilder};
 
-use super::protocol::{bounded, callback, parameters, token_shape, Params};
+use super::protocol::{bounded, callback, parameters, token_shape, Params, Registered};
 use super::store::FLOW_TTL;
 use super::{cookie_hash, email, form, redirect_to, set_cookie, Auth, FLOW_COOKIE, SESSION_COOKIE};
 
@@ -104,14 +104,13 @@ impl Auth<'_> {
             return self.page_error("This sign-in has expired. Start again.", 400);
         }
 
-        if !self.settings.invites.allows(&address) {
-            // No link is created and no account row can exist for this address.
+        let Some(invited) = self.settings.invites.admit(&address) else {
             return self.page_error(
                 "Sign-up is closed while the private beta is invite-only. This email address has not been invited.",
                 403,
             );
-        }
-        let Some(token) = self.db.create_magic(&flow, &address).await? else {
+        };
+        let Some(token) = self.db.create_magic(&flow, invited).await? else {
             return self.page_error("Too many sign-in emails. Try again in a few minutes.", 429);
         };
         let url = format!("{}/signin/confirm#{token}", self.settings.issuer);
@@ -164,20 +163,15 @@ impl Auth<'_> {
             return self.api_error("terms_acceptance_required", 400);
         }
         let sub = match &flow {
-            Some(flow) => {
-                // A revoked invitation must not redeem a link sent before the revocation.
-                match self.db.magic_email(flow, token).await? {
-                    Some(address) if !self.settings.invites.allows(&address) => {
+            Some(flow) => match self.db.magic_email(flow, token).await? {
+                Some(address) => {
+                    let Some(invited) = self.settings.invites.admit(&address) else {
                         return self.api_error("invalid_link", 400);
-                    }
-                    Some(address) => {
-                        self.db
-                            .redeem_magic(flow, token, &address, &version)
-                            .await?
-                    }
-                    None => None,
+                    };
+                    self.db.redeem_magic(flow, token, invited, &version).await?
                 }
-            }
+                None => None,
+            },
             None => None,
         };
         let Some(sub) = sub else {
@@ -213,9 +207,11 @@ impl Auth<'_> {
             }
             _ => include_str!("../../../../src/lib/server/legal/config.json"),
         };
-        let terms = include_str!("../../../../src/lib/server/legal/terms.md");
-        let content = [terms, config, &self.settings.name].join("\0");
-        format!("{:x}", Sha256::digest(content))
+        terms_digest(
+            include_str!("../../../../src/lib/server/legal/terms.md"),
+            config,
+            &self.settings.name,
+        )
     }
 
     pub(super) async fn logout_page(&self, req: &Request) -> Result<Response> {
@@ -244,7 +240,7 @@ impl Auth<'_> {
             }
             params.insert("client_id".into(), hint.aud);
         }
-        if !self.valid_logout(&params) {
+        if self.valid_logout(&params).is_none() {
             return self.page_error("Invalid sign-out request.", 400);
         }
         let mut content = r#"<h1>Sign out</h1><form action="/logout" method="post">"#.to_string();
@@ -266,9 +262,9 @@ impl Auth<'_> {
         let Some(params) = form(req).await? else {
             return self.page_error("Invalid sign-out request.", 400);
         };
-        if !self.valid_logout(&params) {
+        let Some(redirect) = self.valid_logout(&params) else {
             return self.page_error("Invalid sign-out request.", 400);
-        }
+        };
         self.db
             .logout(
                 cookie_hash(req, SESSION_COOKIE)?.as_deref(),
@@ -276,7 +272,7 @@ impl Auth<'_> {
             )
             .await?;
         self.schedule_mail_logout();
-        let mut response = if let Some(redirect) = params.get("post_logout_redirect_uri") {
+        let mut response = if let Some(redirect) = redirect {
             let pairs = params.get("state").map(|state| [("state", state.as_str())]);
             redirect_to(callback(
                 redirect,
@@ -293,15 +289,16 @@ impl Auth<'_> {
         Ok(response)
     }
 
-    fn valid_logout(&self, params: &Params) -> bool {
-        if let Some(redirect) = params.get("post_logout_redirect_uri") {
-            return params
-                .get("client_id")
-                .and_then(|id| self.settings.client(id))
-                .is_some_and(|client| client.post_logout_redirect_uris.contains(redirect))
-                && params.get("state").is_none_or(|state| bounded(state));
-        }
-        !params.contains_key("state")
+    fn valid_logout(&self, params: &Params) -> Option<Option<Registered<'_>>> {
+        let Some(redirect) = params.get("post_logout_redirect_uri") else {
+            return (!params.contains_key("state")).then_some(None);
+        };
+        params
+            .get("client_id")
+            .and_then(|id| self.settings.client(id))
+            .and_then(|client| client.post_logout_redirect(redirect))
+            .filter(|_| params.get("state").is_none_or(|state| bounded(state)))
+            .map(Some)
     }
 
     pub(super) fn page_error(&self, message: &str, status: u16) -> Result<Response> {
@@ -343,8 +340,6 @@ impl Auth<'_> {
     }
 }
 
-/// The failure body every sign-in step shares: what failed, where, the request
-/// ID to quote, and a way to start again.
 fn failure_content(message: &str, step: &str, request_id: &str) -> String {
     format!(
         r#"<h1>{}</h1><p>Step: <strong data-failure-step>{}</strong></p><p>Request ID {request_id}</p><a href="/signin" data-retry>Start sign-in again</a>"#,
@@ -353,8 +348,6 @@ fn failure_content(message: &str, step: &str, request_id: &str) -> String {
     )
 }
 
-/// A failure page for requests that could not load the account settings or the
-/// database, so even those show their step, a retry and the request ID.
 pub(super) fn unavailable_page(env: &Env, step: &str, request_id: &str) -> Result<Response> {
     let name = env
         .var("APP_NAME")
@@ -417,10 +410,27 @@ fn document(
     Ok(response)
 }
 
+fn terms_digest(terms: &str, config: &str, name: &str) -> String {
+    format!("{:x}", Sha256::digest([terms, config, name].join("\0")))
+}
+
 pub(super) fn escape(text: &str) -> String {
     text.replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;")
         .replace('"', "&quot;")
         .replace('\'', "&#39;")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn terms_revision_matches_the_web_shell_digest_in_scripts_legal_test() {
+        assert_eq!(
+            terms_digest("terms", "config", "name"),
+            "7b5c855ad22e833f68741ee996c3677ec9e1e54dce8633ba3363cfdb260e0295"
+        );
+    }
 }

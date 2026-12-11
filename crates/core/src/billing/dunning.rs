@@ -1,8 +1,3 @@
-//! Failed-renewal handling: retry schedule, grace period, read-only access.
-//!
-//! Pure policy and state transitions. Persistence, Stripe delivery and request IDs
-//! belong to the account API. Exports are never withdrawn by a failed renewal.
-
 use serde::{Deserialize, Serialize};
 
 const DAY: u64 = 86_400;
@@ -10,7 +5,6 @@ const DAY: u64 = 86_400;
 /// The invoice of a cycle opened from the subscription's past-due status alone.
 pub const UNKNOWN: &str = "unknown";
 
-/// Days after the first failed payment, measured from that failure.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DunningPolicy {
     /// Expected payment retries, in days after the first failure.
@@ -34,11 +28,8 @@ impl Default for DunningPolicy {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Phase {
-    /// Payment failed. Access is unchanged while retries run.
     Retrying,
-    /// Retries and grace ended. The member can read and export, not write.
     ReadOnly,
-    /// Paid access has ended. Export rights stay.
     Lapsed,
 }
 
@@ -114,12 +105,9 @@ pub struct Cycle {
     pub recovered_at: Option<u64>,
 }
 
-/// What a webhook event did to the stored cycle.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Transition {
-    /// Store this cycle.
     Apply(Cycle),
-    /// The event carries nothing new. Record its delivery only.
     Ignore,
 }
 
@@ -136,9 +124,6 @@ impl Cycle {
         attempts: u32,
     ) -> Transition {
         match previous {
-            // A cycle opened from the subscription's status alone takes the real invoice
-            // whatever order the events arrive in, unless the failure predates the closed
-            // cycle it replaced: that invoice was already settled.
             Some(cycle) if cycle.state == CycleState::Open && cycle.invoice == UNKNOWN => {
                 if created < cycle.floor_at {
                     return Transition::Ignore;
@@ -231,8 +216,6 @@ impl Cycle {
                 attempts: 0,
                 recovered_at: Some(created),
             }),
-            // Payment after a closed cycle moves its clock forward, so a failure created
-            // earlier but delivered later cannot open a cycle for an invoice already paid.
             Some(cycle)
                 if cycle.state == CycleState::Recovered && created > cycle.last_event_at =>
             {
@@ -382,7 +365,6 @@ mod tests {
         };
         assert_eq!(paid.state, CycleState::Recovered);
         assert_eq!(paid.recovered_at, Some(T + DAY));
-        // A failure delivered after payment but created before it is out of order.
         assert_eq!(
             Cycle::failed(Some(&paid), "in_a", T + 100, T + 100, 2),
             Transition::Ignore
@@ -515,8 +497,6 @@ mod tests {
 
     #[test]
     fn a_status_only_cycle_ignores_a_stale_failure_of_a_paid_invoice() {
-        // The renewal invoice was paid at T + DAY and closed the cycle. A later plan
-        // change fails, so the subscription is past due with no real failure event yet.
         let Transition::Apply(paid) = Cycle::paid(Some(&open()), "in_a", T + DAY) else {
             panic!("payment recovers the cycle");
         };
@@ -524,12 +504,10 @@ mod tests {
             panic!("opens");
         };
         assert_eq!(status.floor_at, T + DAY);
-        // The first failure of the paid invoice is delivered now, created before payment.
         assert_eq!(
             Cycle::failed(Some(&status), "in_a", T, T + 100, 1),
             Transition::Ignore
         );
-        // A genuinely newer failure still fills in the invoice and the true start.
         let Transition::Apply(real) =
             Cycle::failed(Some(&status), "in_b", T + 39 * DAY, T + 39 * DAY, 1)
         else {
@@ -547,7 +525,6 @@ mod tests {
         };
         assert_eq!(status.first_failed_at, T + 5 * DAY);
         assert_eq!(status.floor_at, T + 5 * DAY);
-        // A failure of an invoice paid before the switch-on stays ignored.
         assert_eq!(
             Cycle::failed(Some(&status), "in_old", T, T + DAY, 1),
             Transition::Ignore
@@ -578,7 +555,6 @@ mod tests {
             panic!("a newer invoice failure joins the cycle");
         };
         assert_eq!((both.invoice.as_str(), both.attempts), ("in_b", 1));
-        // Invoice `in_a` (created at T) retries after the newer invoice failed.
         let Transition::Apply(retry) = Cycle::failed(Some(&both), "in_a", T, T + 30 * DAY + DAY, 3)
         else {
             panic!("the retry is a failure that still counts as an event");
@@ -588,7 +564,6 @@ mod tests {
         assert_eq!(retry.attempts, 1);
         assert_eq!(retry.last_event_at, T + 30 * DAY + DAY);
         assert_eq!(retry.first_failed_at, T);
-        // Paying the older invoice still does not end the cycle.
         assert_eq!(
             Cycle::paid(Some(&retry), "in_a", T + 32 * DAY),
             Transition::Ignore

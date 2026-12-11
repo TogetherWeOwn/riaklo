@@ -3,7 +3,9 @@ import tempfile
 import tomllib
 import unittest
 
-from release_preflight import CONFIGS, FLAGS, ROOT, check_production_flags, legal_mode
+from release_preflight import CONFIGS, ROOT, check_production_flags, legal_mode
+
+FLAGS = ("PAID_BILLING_ENABLED", "BILLING_DUNNING_ENABLED", "SUITE_EXPORT_ENABLED", "SUPPORT_INTAKE_ENABLED")
 
 
 SHA = "a" * 40
@@ -16,7 +18,6 @@ class ProductionFlagsTest(unittest.TestCase):
             with (ROOT / path).open("rb") as file:
                 bindings = tomllib.load(file)["env"]["production"]["vars"]
             self.assertEqual(bindings["PAID_BILLING_ENABLED"], "false")
-            self.assertEqual(bindings.get("REVISION_COMPACTION_ENABLED", "false"), "false")
             self.assertEqual(bindings.get("WEEKLY_RECORD_ENABLED", "false"), "false")
         check_production_flags(ROOT, SHA, "", {})
 

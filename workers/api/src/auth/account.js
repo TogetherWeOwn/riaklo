@@ -4,7 +4,6 @@ if (location.pathname === "/logout" && location.search) {
   history.replaceState(null, "", "/logout");
 }
 
-// Every failure names the step, says what to do next and quotes a request ID.
 const STEPS = {
   confirm: "Confirm sign-in link",
   authenticate: "Sign in with a passkey",
@@ -35,7 +34,6 @@ function showFailure(step, message, retry, id = requestId) {
   status.replaceChildren(label, `: ${message} Request ID ${id}. `, retry);
 }
 
-// Transient failures keep the same page and offer the same action again.
 function transient(error) {
   if (error.code === "network") return "You appear to be offline. Check your connection.";
   if (error.status === 429) return "Too many attempts. Wait a minute.";

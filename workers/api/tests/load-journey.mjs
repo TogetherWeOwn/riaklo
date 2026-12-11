@@ -1,10 +1,3 @@
-// Concurrent synthetic members for the performance ceiling load test.
-// Usage: node load-journey.mjs <config.json>
-// The config lists pre-seeded browser session cookies (the member pool) and a
-// concurrency. Each pool member signs in once; then `concurrency` virtual
-// members loop for `durationS` seconds, each reusing one pool member's tokens
-// and cookie, and mix app session reads, billing reads and session lists.
-// Prints per-route status counts and latency percentiles as JSON.
 import { createHash, randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -80,7 +73,6 @@ export async function runLoad({
     body: new URLSearchParams(fields),
   });
 
-  // Phase 1: one real code-grant sign-in per pool member.
   const members = new Array(cookies.length);
   let next = 0;
   async function signIn() {
@@ -111,13 +103,11 @@ export async function runLoad({
   }
   await Promise.all(Array.from({ length: Math.min(signInParallel, cookies.length) }, signIn));
 
-  // Phase 2: closed-loop virtual members. Only these requests count toward throughput.
   target = stats;
   const mix = billing ? MIX : MIX.filter(([route]) => !route.includes("/billing/"));
   const deadline = performance.now() + durationS * 1000;
   async function virtualMember(id) {
     const member = members[id % members.length];
-    // Spread the first requests so the run does not open with one synchronized burst.
     await sleep((id / concurrency) * thinkMs);
     while (performance.now() < deadline) {
       const route = pick(mix, Math.random() * mix.reduce((sum, [, weight]) => sum + weight, 0));

@@ -4,8 +4,6 @@ on:
   push:
     branches:
       - main
-  # Redeploys main after a variable or secret change, or redeploys the commit
-  # to roll back once the revert is on main.
   workflow_dispatch:
 
 permissions:
@@ -15,9 +13,8 @@ permissions:
 jobs:
   deploy_production:
     name: Deploy production
-    # A manual run from another branch would deploy that branch to production.
     if: github.repository == 'TogetherWeOwn/riaklo' && github.ref == 'refs/heads/main'
-    runs-on: ${{ vars.CI_HEAVY_RUNNER == 'boat' && 'boat' || 'ubuntu-24.04' }}
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     # Job-level so that a run the `if` skips, such as a manual run from another
     # branch, never takes the group's pending slot from a queued main deploy.
@@ -50,9 +47,7 @@ jobs:
           CORE_API_D1_ID: ${{ vars.CORE_API_D1_ID }}
           PRIVACY_EFFECTIVE_DATE: ${{ vars.PRIVACY_EFFECTIVE_DATE }}
           RELEASE_RECORD: ${{ vars.RELEASE_RECORD }}
-          PAID_BILLING_RELEASE_APPROVAL: ${{ vars.PAID_BILLING_RELEASE_APPROVAL }}
-          BILLING_DUNNING_RELEASE_APPROVAL: ${{ vars.BILLING_DUNNING_RELEASE_APPROVAL }}
-          REVISION_COMPACTION_RELEASE_APPROVAL: ${{ vars.REVISION_COMPACTION_RELEASE_APPROVAL }}
+          RELEASE_VARS: ${{ toJSON(vars) }}
         run: bash scripts/release-deploy.sh
 
       - name: Publish deploy commit status

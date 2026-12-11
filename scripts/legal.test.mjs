@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
-import { acceptTerms, versionOfTerms } from '../src/lib/server/legal/acceptance.ts';
+import { acceptTerms, termsDigest, versionOfTerms } from '../src/lib/server/legal/acceptance.ts';
 import { isLegalDraft, isLegalPreview, renderLegal } from '../src/lib/server/legal/render.ts';
 import { checkSupportDns } from './check-support-dns.mjs';
 
@@ -112,4 +112,8 @@ test('sign-up accepts only the current version and issues its own UTC timestamp'
   assert.ok(Date.parse(record.acceptedAt) >= before && Date.parse(record.acceptedAt) <= Date.now());
   form.append('termsVersion', previous);
   assert.equal(acceptTerms(form, current), undefined);
+});
+
+test('the terms revision matches the issuer digest in workers/api/src/auth/browser.rs', async () => {
+  assert.equal(await termsDigest('terms', 'config', 'name'), '7b5c855ad22e833f68741ee996c3677ec9e1e54dce8633ba3363cfdb260e0295');
 });

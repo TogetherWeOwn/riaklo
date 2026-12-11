@@ -1,6 +1,3 @@
-// Workflow safety rules, checked on every pull request (node --test, no dependencies).
-// Generic form of the template repo's workflow-credentials.test.cjs: a reviewer
-// cannot reliably spot these mistakes in YAML, so a test does it.
 const assert = require("node:assert/strict");
 const { readdirSync, readFileSync } = require("node:fs");
 const { join } = require("node:path");
@@ -9,7 +6,6 @@ const { test } = require("node:test");
 const dir = join(__dirname, "..", "workflows");
 const workflows = readdirSync(dir)
   .filter((f) => /\.ya?ml$/.test(f))
-  // Comment lines are dropped so prose such as "reach secrets." is not read as code.
   .map((f) => ({
     file: f,
     text: readFileSync(join(dir, f), "utf8").replace(/^\s*#.*\n/gm, ""),
@@ -27,6 +23,8 @@ function jobs(text) {
 
 const header = (block) => block.split(/^ {4}steps:\n/m)[0];
 const steps = (block) => block.split(/^ {6}- /m).slice(1);
+const condition = (text, indent) =>
+  new RegExp(`^ {${indent}}if:(.*(?:\\n {${indent + 2}}.*)*)`, "m").exec(text)?.[1] ?? "";
 const canWrite = (block) =>
   /contents: write|write-all|create-github-app-token|packages: write/.test(block);
 const runsProjectCode = (block) =>
@@ -38,7 +36,6 @@ for (const { file, text } of workflows) {
   test(`${file}: third-party actions are pinned to a full commit SHA`, () => {
     for (const m of text.matchAll(/^\s*-?\s*uses:\s*([^\s#]+)/gm)) {
       const ref = m[1];
-      // ./ and $/ are actions in this repository; $/ reads them at the workflow's own commit.
       if (ref.startsWith("./") || ref.startsWith("$/") || ref.startsWith("docker://")) continue;
       assert.match(ref, /@[0-9a-f]{40}$/, `${ref} is not pinned to a commit SHA`);
     }
@@ -68,16 +65,76 @@ for (const { file, text } of workflows) {
     }
   });
 
-  if (/^\s*pull_request_target:/m.test(text)) {
-    test(`${file}: pull_request_target never checks out the pull request's code`, () => {
+  test(`${file}: a job in the production environment runs only on main`, () => {
+    for (const [name, block] of Object.entries(jobs(text))) {
+      if (!/^ {4}environment:(?: *production| *\n {6}name: *production) *$/m.test(header(block))) continue;
+      assert.match(
+        condition(header(block), 4),
+        /github\.ref == 'refs\/heads\/main'/,
+        `${name} could deploy another branch to production`,
+      );
+    }
+  });
+
+  if (/^\s*(?:pull_request_target|workflow_run):/m.test(text)) {
+    test(`${file}: a pull_request_target or workflow_run workflow never checks out the pull request's code`, () => {
       assert.doesNotMatch(
         text,
-        /ref:\s*\$\{\{\s*github\.event\.pull_request\.head\.(?:sha|ref)/,
-        "pull_request_target runs with secrets; checking out the PR head runs untrusted code with them",
+        /^ *ref:.*(?:github\.(?:head_ref|event\.(?:pull_request\.head\.(?:sha|ref)|workflow_run\.head_(?:sha|branch)))|refs\/pull\/)/m,
+        "this trigger runs with secrets; checking out the PR head runs untrusted code with them",
       );
     });
   }
 }
+
+test("release.yml: a preview release stays a draft and is never announced", () => {
+  const { text } = workflows.find((w) => w.file === "release.yml");
+  const publishing = Object.entries(jobs(text)).flatMap(([name, block]) =>
+    steps(block)
+      .filter((step) => /--draft=false|_WEBHOOK_URL/.test(step))
+      .map((step) => ({ name, guards: condition(header(block), 4) + condition(" ".repeat(8) + step, 8) })),
+  );
+  assert.ok(publishing.length > 0, "release.yml has no step that publishes or announces a release");
+  for (const { name, guards } of publishing) {
+    assert.match(guards, /release_channel != 'preview'/, `${name} publishes or announces a preview release`);
+  }
+});
+
+test("pr-limits.yml: nothing is written until PR_LIMITS_ENFORCE is true", () => {
+  const { text } = workflows.find((w) => w.file === "pr-limits.yml");
+  const callers = Object.values(jobs(text))
+    .flatMap(steps)
+    .filter((step) => step.includes("pr-limits.cjs"));
+  assert.ok(callers.length > 0, "pr-limits.yml no longer runs pr-limits.cjs");
+  for (const step of callers) {
+    assert.match(step, /DRY_RUN: \$\{\{ vars\.PR_LIMITS_ENFORCE != 'true' (?:\|\||\}\})/);
+    assert.match(step, /dryRun: process\.env\.DRY_RUN === "true"/);
+  }
+});
+
+test("a github-script step that retries makes only read calls", () => {
+  const writeCall =
+    /(?<!core)\.(?:create|update|delete|remove|add|merge|upload|set)[A-Z]\w*\(|mutation\s*[{(]|request\(\s*["'`](?:POST|PUT|PATCH|DELETE)\b/;
+  for (const { file, text } of workflows) {
+    for (const [name, block] of Object.entries(jobs(text))) {
+      for (const step of steps(block)) {
+        if (!/uses: actions\/github-script@/.test(step) || !/^ +retries:/m.test(step)) continue;
+        const sources = [["inline script", step]];
+        for (const [, path] of step.matchAll(/require\(["']\.\/(\.github\/scripts\/[\w.-]+)["']\)/g)) {
+          sources.push([path, readFileSync(join(__dirname, "..", "..", path), "utf8")]);
+        }
+        for (const [source, code] of sources) {
+          assert.doesNotMatch(code, writeCall, `${file} ${name}: ${source} writes, and retries would repeat the write`);
+        }
+      }
+    }
+  }
+});
+
+test("ci.yml never reruns a failed step", () => {
+  const { text } = workflows.find((w) => w.file === "ci.yml");
+  assert.doesNotMatch(text, /retr(?:y|ies)|rerun|--test-retries/i, "ci.yml reruns a step. Fix a flaky test instead of retrying it.");
+});
 
 test("every job that checks out code does not keep the token unless it pushes", () => {
   for (const { file, text } of workflows) {
@@ -91,3 +148,39 @@ test("every job that checks out code does not keep the token unless it pushes", 
     }
   }
 });
+
+const triggers = (text) =>
+  new Set([...(/^on:\s*\n((?:[ #].*\n|\n)*)/m.exec(text)?.[1] ?? "").matchAll(/^  ([a-z_]+):/gm)].map((m) => m[1]));
+const holdsCredentials = (block) => /^ {4}environment:/m.test(block) || /secrets[.[(]|toJSON\(secrets\)/.test(block);
+
+for (const { file, text } of workflows) {
+  const on = triggers(text);
+
+  if (on.has("pull_request")) {
+    test(`${file}: a pull_request workflow holds no credentials`, () => {
+      for (const [name, block] of Object.entries(jobs(text))) {
+        assert.ok(
+          !holdsCredentials(block),
+          `${name} runs on pull_request, where the PR controls this workflow file and every script it runs, ` +
+            `yet it uses an environment or secrets. Deploy from a workflow_run or main-only workflow that ` +
+            `downloads CI's artifact instead (see .github/workflows/preview.yml).`,
+        );
+      }
+    });
+  }
+
+  test(`${file}: only credential-free pull_request jobs may pick a runner by expression`, () => {
+    for (const [name, block] of Object.entries(jobs(text))) {
+      const runsOn = /^ {4}runs-on:\s*(.+)$/m.exec(header(block))?.[1] ?? "";
+      if (!runsOn.includes("${{")) continue;
+      const prOnly = /^\$\{\{\s*github\.event_name == 'pull_request' &&/.test(runsOn);
+      assert.ok(
+        prOnly && !holdsCredentials(block),
+        `${name}: runs-on picks a runner by expression, but the job ` +
+          (holdsCredentials(block) ? "holds credentials" : `also runs on ${[...on].join(", ")}`) +
+          `. A self-hosted pool also runs PR code, so use ubuntu-24.04 here; route only ` +
+          `"github.event_name == 'pull_request' && ..." jobs with no secrets to the pool.`,
+      );
+    }
+  });
+}

@@ -2,8 +2,6 @@ use crate::{Transport, TransportError};
 use http::{Request, Response};
 use worker::{js_sys::Uint8Array, CacheMode, Fetch, Headers, Method, RequestInit, RequestRedirect};
 
-/// Sends signed requests using the Workers Fetch API.
-///
 /// The Worker needs compatibility date 2024-11-11 or later, or the
 /// `cache_option_enabled` flag, for the Fetch `no-store` cache mode.
 #[derive(Clone, Copy, Default)]

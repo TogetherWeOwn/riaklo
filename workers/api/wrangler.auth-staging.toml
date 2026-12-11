@@ -27,8 +27,6 @@ crons = ["*/15 * * * *"]
 [vars]
 APP_NAME = "Account"
 AUTH_ENABLED = "true"
-# The local defaults fail closed on a hosted Worker. Supply that lane's values
-# at staging deployment and bind its distinct D1 database.
 AUTH_ISSUER = "https://localhost"
 AUTH_TERMS_URL = "https://localhost/legal/terms"
 AUTH_EMAIL_FROM = "signin@example.test"

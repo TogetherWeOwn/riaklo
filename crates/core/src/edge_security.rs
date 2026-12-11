@@ -1,5 +1,3 @@
-//! Response defaults and Cloudflare rate-limit keys for suite Workers.
-
 pub const RESPONSE_HEADERS: [(&str, &str); 5] = [
     ("Strict-Transport-Security", "max-age=31536000"),
     ("X-Frame-Options", "DENY"),

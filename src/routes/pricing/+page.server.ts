@@ -20,7 +20,6 @@ export const load: PageServerLoad = async ({ parent, locals, setHeaders }) => {
     }
     return { pricing, signupUrl: signup.href };
   } catch {
-    // Keep binding values out of the error response and logs.
     error(503, 'Pricing is temporarily unavailable');
   }
 };

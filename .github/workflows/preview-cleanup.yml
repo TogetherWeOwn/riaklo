@@ -1,10 +1,5 @@
 name: Clean up preview
 
-# Deletes test site `ts-riaklo-pr<n>` when `preview` is removed or the PR closes,
-# and retries deletion for closed labeled PRs on a schedule. A label stays on a
-# PR only while its teardown is outstanding, so the scheduled retry lists
-# exactly the failures.
-#
 # This runs under pull_request_target, so the workflow and the sweep script
 # come from the default branch. No PR code runs here, which is why it needs no
 # reviewer approval and why a PR cannot edit its own teardown to reach secrets.
@@ -39,7 +34,7 @@ jobs:
     permissions:
       contents: read
       pull-requests: write
-    runs-on: ${{ vars.CI_HEAVY_RUNNER == 'boat' && 'boat' || 'ubuntu-24.04' }}
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     environment:
       name: staging
@@ -62,8 +57,6 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
         run: python3 .github/scripts/test_site_sweep.py --project riaklo --workers-only --with-web-analytics --only "$SITE" --delete-site --apply
 
-      # Only reached after a successful delete. A failed one keeps the label,
-      # so the scheduled retry picks the PR up again.
       - name: Clear the teardown marker
         if: github.event.action == 'closed'
         run: gh pr edit "${{ github.event.pull_request.number }}" --repo "$GITHUB_REPOSITORY" --remove-label preview
@@ -78,7 +71,7 @@ jobs:
   list_closed_previews:
     name: List closed previews
     if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request_target'
-    runs-on: ${{ vars.CI_HEAVY_RUNNER == 'boat' && 'boat' || 'ubuntu-24.04' }}
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     outputs:
       numbers: ${{ steps.list.outputs.numbers }}
@@ -102,15 +95,13 @@ jobs:
     name: Retry teardown for PR ${{ matrix.number }}
     needs: list_closed_previews
     if: github.ref == 'refs/heads/main' && needs.list_closed_previews.outputs.numbers != '[]'
-    runs-on: ${{ vars.CI_HEAVY_RUNNER == 'boat' && 'boat' || 'ubuntu-24.04' }}
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     strategy:
       fail-fast: false
       max-parallel: 4
       matrix:
         number: ${{ fromJSON(needs.list_closed_previews.outputs.numbers) }}
-    # Same group as the deploy and teardown for this PR, so a reopened PR's
-    # deploy cannot run concurrently with a teardown of its previous site.
     concurrency:
       group: preview-${{ matrix.number }}
       cancel-in-progress: false
@@ -125,9 +116,6 @@ jobs:
       SITE: ts-riaklo-pr${{ matrix.number }}
       CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
     steps:
-      # The lock above is taken before this runs, so the state read here is
-      # current. An open PR, including one reopened since the listing, is left
-      # alone. GitHub reports merged PRs as MERGED, so anything not OPEN counts.
       - name: Confirm the PR is not open
         id: eligible
         run: |

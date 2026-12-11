@@ -47,7 +47,6 @@ test("a retried once-event counts one time", (t) => {
     statement(db, "once").run("b".repeat(64), week, "upgrade_completed", "");
     statement(db, "once").run(key, "2026-12-07", "upgrade_completed", "");
     assert.deepEqual(counts(db), { "upgrade_completed|": 2 });
-    // A malformed key is ignored rather than counted.
     statement(db, "once").run("short", week, "upgrade_started", "");
     assert.deepEqual(counts(db), { "upgrade_completed|": 2 });
 });

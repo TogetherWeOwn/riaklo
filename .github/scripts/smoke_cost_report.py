@@ -83,8 +83,6 @@ def seed(config_path, *target):
     for filename in ("schema.sql", "synthetic-seed.sql"):
         wrangler(config_path, "d1", "execute", "COST_REPORT_DB", *target, "--file", ASSETS / filename)
     expected_usage = json.loads((ASSETS / "synthetic-cloudflare.json").read_text())["data"][0]
-    # The scheduled handler fills Sunday from the same provider fixture.
-    # Leave the weekend's capture missing to verify that the simulated Tuesday repairs it.
     seed_days = """WITH RECURSIVE days(day) AS (
         SELECT '2026-11-30'
         UNION ALL

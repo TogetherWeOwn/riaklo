@@ -1,2 +1,2 @@
-# git autocrlf=true converts LF to CRLF on Windows, causing issues with oxfmt
+# With core.autocrlf=true, Git on Windows would otherwise check text files out with CRLF.
 * text=auto eol=lf

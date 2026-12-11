@@ -140,7 +140,6 @@ impl InvoiceList {
                 let unknown_storage = lines.iter().any(|line| {
                     line.is_storage() && line.period.end > earliest_start && !expected(line)
                 });
-                // A normal advance renewal may precede the next closed window's input.
                 let advance_renewal = lines.iter().filter(|line| line.is_plan()).count() == 1
                     && lines.iter().all(Line::valid_component)
                     && lines

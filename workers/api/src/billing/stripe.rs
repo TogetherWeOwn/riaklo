@@ -6,7 +6,7 @@ use worker::{
     wasm_bindgen::JsValue, Fetch, Headers, Method, Request, RequestInit, RequestRedirect, Result,
 };
 
-use super::{unavailable, Checkout};
+use super::{store::Attached, unavailable, Checkout};
 
 const API: &str = "https://api.stripe.com/v1";
 pub(super) const VERSION: &str = "2025-02-24.acacia";
@@ -57,7 +57,7 @@ impl Session {
                 .is_none_or(|id| id == &self.id)
     }
 
-    pub fn open_url(&self) -> Option<Url> {
+    pub fn open_url(&self) -> Option<CheckoutUrl> {
         let url = Url::parse(self.url.as_deref()?).ok()?;
         (self.status == "open"
             && url.origin().ascii_serialization() == "https://checkout.stripe.com"
@@ -67,7 +67,15 @@ impl Session {
                 .path_segments()
                 .and_then(|mut segments| segments.next_back())
                 == Some(self.id.as_str()))
-        .then_some(url)
+        .then_some(CheckoutUrl(url))
+    }
+}
+
+pub(super) struct CheckoutUrl(Url);
+
+impl CheckoutUrl {
+    pub fn attached(self, _: Attached) -> Url {
+        self.0
     }
 }
 
@@ -81,7 +89,6 @@ pub(super) struct Subscription {
     items: Items<SubscriptionItem>,
 }
 
-/// The parts of an invoice that decide whether its failure is a failed renewal.
 #[derive(Deserialize)]
 pub(super) struct Invoice {
     id: String,
@@ -319,8 +326,6 @@ impl Stripe {
         Ok(sub)
     }
 
-    /// Whether `id` is a renewal invoice of `subscription`. Any other invoice, such as a
-    /// failed plan change, never opens a failed-renewal cycle.
     pub async fn is_renewal(&self, id: &str, subscription: &str) -> Result<bool> {
         if !stripe_id(id, "in_") {
             return Ok(false);
@@ -352,10 +357,6 @@ impl Stripe {
         portal.redirect(&customer).ok_or_else(unavailable)
     }
 
-    /// Stops a subscription from charging again. A paid subscription keeps its
-    /// access until the period ends. One that is behind on payment or not yet
-    /// active is cancelled now, because Stripe could still collect on retry.
-    /// Finished subscriptions are left alone, and repeating the call is harmless.
     pub async fn end_renewal(&self, id: &str) -> Result<()> {
         let subscription = self.subscription(id).await?;
         let path = format!("/subscriptions/{id}");
@@ -406,8 +407,7 @@ impl Stripe {
         form: Option<(&str, &str)>,
     ) -> Result<T> {
         let mut init = RequestInit::new();
-        // The Worker compatibility date supports manual redirects. The status
-        // check below rejects redirect responses without forwarding credentials.
+        // The status check below rejects redirect responses without forwarding credentials.
         init.with_redirect(RequestRedirect::Manual);
         let headers = Headers::new();
         headers.set("Authorization", &format!("Bearer {}", self.0))?;
@@ -440,8 +440,8 @@ fn renewal_action(status: &str) -> RenewalAction {
     match status {
         "canceled" | "incomplete_expired" => RenewalAction::Skip,
         "active" | "trialing" => RenewalAction::EndAtPeriodEnd,
-        // Past due, unpaid, incomplete and paused subscriptions can still be
-        // collected on retry, so they end now.
+        // Past due subscriptions are still retried, incomplete ones can still be paid within 23 hours,
+        // and unpaid and paused ones can still be paid or resumed, so they end now.
         _ => RenewalAction::CancelNow,
     }
 }

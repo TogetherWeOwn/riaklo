@@ -1,5 +1,3 @@
-//! Catalog, shared storage entitlements, and test-mode usage billing.
-
 mod catalog;
 mod dunning;
 mod meter;
@@ -82,7 +80,6 @@ pub trait StorageChargeSink {
     ) -> impl Future<Output = Result<(), Self::Error>>;
 }
 
-/// In-memory charge sink for synthetic test-mode accounts.
 #[derive(Default)]
 pub struct FakeStorageChargeSink {
     charges: HashMap<(AccountId, BillingPeriod), u64>,

@@ -32,7 +32,6 @@ PAID_BILLING_ENABLED = "true"
 BILLING_RECON_TEST_ENABLED = "false"
 BILLING_RECON_TEST_CRON = "7 * * * *"
 BILLING_RECON_SPEND_LIMIT_CENTS = "2500"
-# Supply the test site's actual issuer, registered beacon, and test catalog.
 AUTH_ISSUER = "https://localhost"
 AUTH_EMAIL_FROM = "fixture@example.test"
 AUTH_STAGING_RECIPIENT = "fixture@example.test"

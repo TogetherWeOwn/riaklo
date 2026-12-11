@@ -14,7 +14,7 @@ Riaklo is the shared core of the Riaklo suite: the account issuer and core API W
 
 ## Contributing
 
-We have limited review capacity. Small, focused fixes are the most likely to be merged. Features need an approved discussion first.
+We have limited review capacity. Small, focused fixes are the most likely to be merged. Features need a maintainer's request first.
 
 - Read [CONTRIBUTING.md](./CONTRIBUTING.md) before you report a bug or open a pull request.
 - Put feature requests in [Ideas](https://github.com/TogetherWeOwn/riaklo/discussions/categories/ideas).

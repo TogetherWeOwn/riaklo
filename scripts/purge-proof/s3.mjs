@@ -1,6 +1,3 @@
-// Minimal Kofra customer S3 access for the purge proof: a SigV4 client for the
-// harness's own scoped LIST, seed and teardown requests, and a local Kofra
-// stand-in that the app Workers reach through Miniflare's outbound service.
 import { createHash, createHmac, randomUUID } from "node:crypto";
 
 const sha256 = (data) => createHash("sha256").update(data).digest("hex");
@@ -82,9 +79,6 @@ export function client({ endpoint, region, accessKeyId, secretAccessKey, fetch =
   };
 }
 
-// The stand-in accepts only what the documented grant allows: each scope's own
-// credential, keys inside its prefix and, where granted, multipart operations.
-// A Worker or harness step that needs more than the grant fails the run.
 export function localKofra({ origin, scopes }) {
   const objects = new Map();
   const uploads = new Map();

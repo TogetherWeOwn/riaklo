@@ -33,6 +33,8 @@ pub(super) struct Dunning {
 
 pub(super) struct Store(pub D1Database);
 
+pub(super) struct Attached(());
+
 impl Store {
     fn bind(&self, sql: &str, values: &[JsValue]) -> Result<D1PreparedStatement> {
         self.0.prepare(sql).bind(values)
@@ -48,30 +50,18 @@ impl Store {
         .results()
     }
 
-    /// True while the member's account closure is pending. A closing account
-    /// must not start or renew a paid plan.
     pub async fn closing(&self, sub: &str) -> Result<bool> {
         let rows = self
-            .bind(
-                "SELECT 1 AS closing WHERE EXISTS (SELECT 1 FROM account_closure_windows WHERE sub = ?1)
-                    OR EXISTS (SELECT 1 FROM account_closures WHERE sub = ?1)",
-                &[sub.into()],
-            )?
+            .bind(include_str!("sql/closing.sql"), &[sub.into()])?
             .all()
             .await?
             .results::<serde_json::Value>()?;
         Ok(!rows.is_empty())
     }
 
-    /// True when the account that owns this checkout is closing.
     pub async fn closing_checkout(&self, checkout: &str) -> Result<bool> {
         let rows = self
-            .bind(
-                "SELECT 1 AS closing FROM billing_checkouts b WHERE b.id = ?1 AND (
-                    EXISTS (SELECT 1 FROM account_closure_windows w WHERE w.sub = b.sub)
-                    OR EXISTS (SELECT 1 FROM account_closures c WHERE c.sub = b.sub))",
-                &[checkout.into()],
-            )?
+            .bind(include_str!("sql/closing_checkout.sql"), &[checkout.into()])?
             .all()
             .await?
             .results::<serde_json::Value>()?;
@@ -157,15 +147,8 @@ impl Store {
         conflicts: &str,
         expires_at: u64,
     ) -> Result<Option<Checkout>> {
-        // Test the pending slot and paid plan overlap in the same write transaction.
         self.bind(
-            "INSERT INTO billing_checkouts (id, issuer, sub, plan, monthly_cents, expires_at)
-             SELECT ?, ?, ?, ?, ?, ?
-             WHERE NOT EXISTS (
-                 SELECT 1 FROM billing_checkouts WHERE issuer = ? AND sub = ?
-                   AND (state = 'pending' OR (state = 'paid'
-                     AND instr(?, '|' || COALESCE(active_plan, plan) || '|') > 0))
-             ) RETURNING id, plan, monthly_cents, expires_at, stripe_session, stripe_subscription",
+            include_str!("sql/reserve.sql"),
             &[
                 crate::auth::random_token()?.into(),
                 issuer.into(),
@@ -182,7 +165,7 @@ impl Store {
         .await
     }
 
-    pub async fn attach(&self, id: &str, session: &str, now: u64) -> Result<bool> {
+    pub async fn attach(&self, id: &str, session: &str, now: u64) -> Result<Option<Attached>> {
         Ok(self
             .bind(
                 "UPDATE billing_checkouts SET stripe_session = ?
@@ -198,12 +181,10 @@ impl Store {
             )?
             .first::<String>(Some("id"))
             .await?
-            .is_some())
+            .map(|_| Attached(())))
     }
 
     pub async fn fulfill(&self, id: &str, session: &str, subscription: &str) -> Result<bool> {
-        // The Checkout Session is the idempotency key across both repeat
-        // deliveries and distinct Stripe events for the same payment.
         Ok(self
             .bind(
                 include_str!("sql/fulfill.sql"),
@@ -220,11 +201,8 @@ impl Store {
     }
 
     pub async fn close(&self, checkout: &Checkout) -> Result<()> {
-        // Compare the observed IDs. A concurrent attachment or payment must win
-        // over cleanup based on an earlier state.
         self.bind(
-            "UPDATE billing_checkouts SET state = 'closed'
-             WHERE id = ? AND stripe_session IS ? AND stripe_subscription IS ?",
+            include_str!("sql/close_checkout.sql"),
             &[
                 checkout.id.as_str().into(),
                 nullable(checkout.stripe_session.as_deref()),

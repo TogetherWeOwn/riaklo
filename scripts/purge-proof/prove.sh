@@ -1,8 +1,4 @@
 #!/usr/bin/env bash
-# One-command Kofra purge proof. See docs/privacy/purge-proof.md.
-#   prove.sh [--grant FILE] [--workers-dev CLOUDFLARE_ENV_FILE] [--evidence FILE]
-# Without --grant the run uses the local Kofra stand-in. With --workers-dev it
-# deploys the Core test site, runs against it and deletes it afterwards.
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"

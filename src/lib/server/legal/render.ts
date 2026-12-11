@@ -9,9 +9,6 @@ export function isLegalPreview(url: URL, binding: string | undefined) {
     (binding === 'true' && url.hostname.endsWith('.workers.dev'));
 }
 
-// Closed beta: the production deployment serves the draft documents (synthetic
-// configuration, banner on) until the public launch gate publishes the final
-// ones. The release gate refuses draft mode once public sign-up is open.
 export function isLegalDraft(binding: string | undefined) {
   return binding === 'true';
 }
@@ -54,8 +51,6 @@ export function renderLegal(source: string, config: Readonly<Record<string, unkn
   }
   if (invalid.length) throw new Error(`Missing or invalid legal values: ${invalid.join(', ')}`);
 
-  // The Markdown is checked into this repository. Escape all config substitutions
-  // after parsing so they cannot introduce Markdown syntax or executable HTML.
   const html = marked.parse(source, {
     async: false,
     walkTokens(token) {

@@ -98,8 +98,6 @@ impl Source<'_> {
             );
         };
 
-        // Dataset availability and script/database/namespace scope are account
-        // specific. Each configured SELECT is aggregate-only and read-only.
         let queries: Vec<String> = serde_json::from_str(
             &env.var("COST_CF_QUERIES")
                 .map_err(|_| "Cloudflare queries missing")?

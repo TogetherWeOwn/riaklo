@@ -15,7 +15,7 @@ Import `Shell` from `suite-web-shell/Shell.svelte` and wrap the root layout's ch
 
 The shared web Worker serves public `/legal/privacy` and `/legal/terms` on either host. For the account origin, route these paths to the same web Worker alongside CORE-AUTH's account endpoints. Keep both paths outside Cloudflare Access. The Worker adds its configured RUM beacon and request IDs on both hosts.
 
-The Markdown under `src/lib/server/legal/` is the officer's draft body. Set the approved public values in `config.json` after owner approval. Its keys match `preview.json`, which provides synthetic values on loopback and on workers.dev when the deployment sets `LEGAL_PREVIEW=true`. `npm run build:production` requires the deployment's `APP_NAME` and validates the rendered documents before building. The production deploy script runs the same check before publishing the staged artifact and sets `LEGAL_PREVIEW=false`.
+The Markdown under `src/lib/server/legal/` is the officer's draft body. Set the approved public values in `config.json` after owner approval. Its keys match `preview.json`, which provides synthetic values on loopback and on workers.dev when the deployment sets `LEGAL_PREVIEW=true`. Before publishing, the production deploy script runs `npm run check:legal-production`, which requires the deployment's `APP_NAME` and validates the rendered documents, and it sets `LEGAL_PREVIEW=false`.
 
 Set the issuer's `AUTH_TERMS_URL` to the matching web build's HTTPS `/legal/terms` page and use the same `APP_NAME` on both builds. Release matching web and issuer builds together when the Terms change. Verify that the version link on the issuer's confirmation page opens the published Terms before enabling or resuming email sign-in. Keep each released Terms revision available for later reference.
 
@@ -29,7 +29,7 @@ The `/signup` preview uses synthetic configuration. The issuer records the Terms
 
 On a test-site lane, use `test_free_pricing` to verify that the free page omits paid offers even with the synthetic catalog configured. Use `test_pricing` to verify the paid preview with the same fixture.
 
-The production deploy checks the production Wrangler profiles of the core API and the web shell. To enable either switch, record the Privacy & Legal Officer's approval in the release record and set the GitHub production environment variable `RELEASE_RECORD` to the release record link and the matching variable, `PAID_BILLING_RELEASE_APPROVAL` or `REVISION_COMPACTION_RELEASE_APPROVAL`, to the full release commit SHA, one space and the same link. A different commit, link or switch requires its own approval. Docs and Sheets currently require revision compaction to stay off in their own release profiles. Live billing requires a separate Privacy & Legal Officer check before member use.
+The production deploy checks the production Wrangler profiles of the core API and the web shell. `PRICING_PAGE_ENABLED` needs no approval. To enable `PAID_BILLING_ENABLED` or another `*_ENABLED` flag, record the Privacy & Legal Officer's approval in the release record. Then set the GitHub production variable `RELEASE_RECORD` to the release record link, and set `<FLAG>_RELEASE_APPROVAL` to the full release commit SHA, one space and the same link. A different commit, link or flag requires its own approval. Docs and Sheets currently require revision compaction to stay off in their own release profiles. Live billing requires a separate Privacy & Legal Officer check before member use.
 
 ## Isolated test sites
 

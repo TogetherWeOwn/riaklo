@@ -85,7 +85,6 @@ def verify_metering(core):
     snapshot(core, 0, start, retained)
 
     def estimate_cents(at):
-        # 5 cents per GB-month, prorated from consent and rounded half up.
         seconds = end - start
         numerator = 5 * (end - at)
         return (2 * numerator + seconds) // (2 * seconds)
@@ -115,7 +114,6 @@ def verify_metering(core):
     check(pending["accepted_at"] is None and pending["storage_limit_bytes"] == included,
           "Rendering a quote changed the write limit before confirmation", request_id)
     plan_page(core, {"csrf_token": csrf, "action": "activate", "quote_id": quote_id}, expected=(303,))
-    # API clients can safely retry the same confirmation after the form succeeds.
     activation, request_id = core.billing(
         STORAGE + "/activate", method="POST", headers=JSON_HEADERS,
         body=json.dumps({"quote_id": quote_id}).encode(),

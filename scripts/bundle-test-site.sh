@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Read the same test environment and asset directory Wrangler deploys.
 assets_dir="$(node --input-type=module <<'JS'
 import { unstable_readConfig } from 'wrangler';
 

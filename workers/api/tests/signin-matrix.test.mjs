@@ -1,8 +1,3 @@
-// Synthetic sign-in matrix: ten scenarios on three browser profiles, thirty runs.
-// A run passes when the member ends signed in using only the retry the page
-// offered, and every failure the page showed named its step, offered a retry and
-// carried the request ID the Worker returned. Set SIGNIN_MATRIX_REPORT to write
-// the JSON report; SIGNIN_MATRIX_MODE=measure reports without asserting.
 import assert from "node:assert/strict";
 import { writeFile } from "node:fs/promises";
 import { createHash, randomBytes } from "node:crypto";
@@ -68,9 +63,6 @@ test("thirty synthetic sign-ins recover from every failure with a step, a retry 
     assert.fail("no sign-in email arrived");
   }
 
-  // The Worker limits sign-in requests per connecting address, and thirty runs
-  // from one address exceed that limit within a minute. Each run gets its own
-  // documentation-range address so the matrix measures failures, not its own load.
   let address = "192.0.2.1";
   async function open(profile) {
     const context = await browser.newContext({
@@ -181,7 +173,6 @@ async function openLink(session, link) {
   await session.page.getByRole("checkbox", { name: "I agree to the Terms of Service." }).check();
 }
 
-// Wait for the account page or for the page to show a failure.
 async function outcome(session) {
   const { page } = session;
   await page.waitForFunction(() => {
@@ -219,8 +210,6 @@ async function inspectFailure(session) {
   return failure;
 }
 
-// Use the retry the page offered. Without one the member would have to find the
-// way back themselves, so the run falls back to the sign-in page.
 async function retry(env, session, failure) {
   if (failure.retry) {
     await session.page.locator("main").getByText(failure.retry, { exact: true }).first().click();
@@ -230,7 +219,6 @@ async function retry(env, session, failure) {
   await session.page.waitForLoadState("domcontentloaded");
 }
 
-// The failure must name the actual cause, not a generic message.
 function cause(result, pattern) {
   assert.match(result.failure.text, pattern);
 }

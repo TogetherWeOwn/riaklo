@@ -1,8 +1,3 @@
-// Synthetic member journeys for the Cloudflare footprint measurement.
-// Usage: node footprint-journey.mjs <config.json>
-// The config lists pre-seeded browser session cookies. Each journey signs one
-// synthetic member in to an app, makes app requests, rotates the refresh token
-// and opens the account sessions list, then prints request counts as JSON.
 import { createHash, randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { setTimeout as sleep } from "node:timers/promises";

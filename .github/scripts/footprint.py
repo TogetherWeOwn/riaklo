@@ -31,12 +31,7 @@ REDIRECT = "https://fixture.example.test/callback"
 JOURNEY = API / "tests/footprint-journey.mjs"
 D1_WRITE_USD_PER_MILLION = 1.00
 D1_READ_USD_PER_MILLION = 0.001
-# One member-month for an active member: a daily app sign-in, three hours a
-# day of app use at two requests a minute, and an access token lifetime from
-# the issuer (five minutes at the time of writing).
 MODEL = {"sign_ins": 30, "app_requests": 30 * 3 * 60 * 2, "refreshes": 30 * 3 * 12, "session_lists": 4}
-# Statements are grouped into the journey step that runs them. The first
-# matching pattern wins; session touches shared by several steps stay apart.
 OPERATIONS = (
     ("setup", r"^(CREATE|ALTER|DROP|PRAGMA)\b|d1_migrations|^INSERT INTO (accounts|auth_sessions|session_details) .*VALUES"),
     ("account_session", r"FROM access_tokens t JOIN auth_sessions s|^SELECT delete_after FROM account_closure_windows"),
@@ -89,7 +84,6 @@ def signing_key():
 
 
 def site_config(worker_dir, key, origin, sha):
-    """The auth test site settings, bound to one worker build and its migrations."""
     config = tomllib.loads((API / "wrangler.auth-staging.toml").read_text())
     built = tomllib.loads((worker_dir / "wrangler.toml").read_text())
     name = f"ts-riaklo-{key}"
@@ -179,7 +173,6 @@ def local(args):
 
 
 def insights(worker_dir, config_path, database, deadline):
-    """Top D1 queries for the site, once the analytics stop changing."""
     previous = None
     while True:
         result = wrangler(
@@ -250,7 +243,6 @@ def projection(operations):
 
 
 def discovery_ready(origin):
-    """Probe the public discovery document without sending any credential."""
     try:
         with urllib.request.urlopen(f"{origin}/.well-known/openid-configuration", timeout=15) as response:
             return response.status == 200 and json.load(response).get("issuer") == origin
@@ -259,8 +251,6 @@ def discovery_ready(origin):
 
 
 def hosted(args):
-    # Keep the plan inside the 5,000-row cap before any resource exists: about
-    # 3 seed rows, 14 code-grant rows and 15 per refresh for each member.
     planned = args.members * (3 + 14 + 15 * args.refreshes) + 200
     if not 1 <= args.members <= 40 or planned > 5000:
         raise SystemExit(f"Plan of about {planned} D1 rows is outside the 5,000-row test cap")

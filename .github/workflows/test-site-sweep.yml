@@ -1,8 +1,5 @@
 name: test-site-sweep
 
-# Owner rule 2026-12-04: parallel test sites live on *.workers.dev only and are
-# deleted after PR close or merge, 24 h idle, or 72 h total age. Deterministic, no AI.
-
 on:
   schedule:
     - cron: "17 * * * *"
@@ -24,7 +21,6 @@ jobs:
     environment:
       name: staging
       deployment: false
-    # Secrets reach the steps that use them, never the whole job.
     env:
       CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
     steps:
@@ -53,19 +49,15 @@ jobs:
           done
           auth_site="$(python3 -c 'import tomllib; print(tomllib.load(open("workers/api/wrangler.auth-staging.toml", "rb"))["name"].removesuffix("-coreauth-api"))')"
           python3 .github/scripts/test_site_sweep.py --project riaklo --workers-and-d1 --only "${auth_site}-coremailissuer" --apply
-      - name: Sweep the core API release, scheduled report and suite export test sites
+      - name: Sweep the scheduled report and measurement test sites
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CORE_API_CLOUDFLARE_API_TOKEN || secrets.CLOUDFLARE_API_TOKEN }}
           GITHUB_TOKEN: ${{ github.token }}
         run: |
-          site="$(python3 -c 'import tomllib; print(tomllib.load(open("workers/api/wrangler.toml", "rb"))["env"]["test"]["name"].rsplit("-", 1)[0])')"
-          project="${site#ts-}"
-          python3 .github/scripts/test_site_sweep.py --project "${project%%-*}" --workers-and-d1 --only "$site" --apply
-
           site="$(python3 -c 'import tomllib; print(tomllib.load(open("workers/api/cost-report/wrangler.test.toml", "rb"))["name"].rsplit("-", 1)[0])')"
           python3 .github/scripts/test_site_sweep.py --project riaklo --workers-and-d1 --only "$site" --apply
 
-          for site in ts-riaklo-suiteexport ts-riaklo-suiteexportfix ts-riaklo-footprintbefore ts-riaklo-footprintafter \
+          for site in ts-riaklo-footprintbefore ts-riaklo-footprintafter \
             ts-riaklo-loadceilingbefore200 ts-riaklo-loadceilingbefore1000 ts-riaklo-loadceilingafter200 ts-riaklo-loadceilingafter1000 \
             ts-riaklo-wasmsizebefore ts-riaklo-wasmsizeafter; do
             python3 .github/scripts/test_site_sweep.py --project riaklo --workers-and-d1 --only "$site" --apply
