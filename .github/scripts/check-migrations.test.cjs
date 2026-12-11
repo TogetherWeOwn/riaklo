@@ -1,6 +1,6 @@
 const assert = require("node:assert/strict");
 const test = require("node:test");
-const { check, problems } = require("./check-migrations.cjs");
+const { check, misnumbered, problems, rewritten } = require("./check-migrations.cjs");
 
 test("adding tables, nullable columns, defaulted columns and indexes is safe", () => {
   assert.deepEqual(
@@ -37,4 +37,16 @@ test("only migration files are read", () => {
   const read = () => "DROP TABLE t;";
   assert.deepEqual(check(["src/app.ts"], read), []);
   assert.equal(check(["workers/api/migrations/0014_x.sql"], read).length, 1);
+});
+
+test("a new migration is numbered after every existing one", () => {
+  const existing = ["workers/api/migrations/0012_a.sql", "workers/api/migrations/0013_b.sql"];
+  assert.deepEqual(misnumbered(["workers/api/migrations/0014_c.sql"], existing), []);
+  for (const file of ["workers/api/migrations/0013_c.sql", "workers/api/migrations/0002_c.sql"]) {
+    assert.match(misnumbered([file], existing)[0], /Rename it to 0014_c\.sql\.$/);
+  }
+});
+
+test("an applied migration is never edited, renamed or deleted", () => {
+  assert.equal(rewritten(["workers/api/migrations/0001_accounts.sql", "src/app.ts"]).length, 1);
 });
