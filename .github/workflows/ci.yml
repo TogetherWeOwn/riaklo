@@ -152,6 +152,9 @@ jobs:
       - name: Test billing database idempotency
         run: node --test workers/api/tests/billing-store.test.mjs workers/api/tests/metering-store.test.mjs workers/api/tests/dunning-store.test.mjs
 
+      - name: Prove the local Kofra stand-in allows only the documented grant
+        run: node --test scripts/purge-proof/s3.test.mjs
+
       - name: Typecheck the web shell
         run: npm run check
 
