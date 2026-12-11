@@ -1,9 +1,5 @@
 name: Test site
 
-# Deploys the web shell from a successful CI run to an isolated workers.dev test
-# site, smoke-tests it and deletes it. A pull request lane (pr<N>) uses that PR's
-# web-test-site bundle; any other lane rebuilds the test profile from a main
-# push's web-worker build. The hourly test-site sweep removes anything left over.
 on:
   workflow_dispatch:
     inputs:

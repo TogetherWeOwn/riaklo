@@ -39,7 +39,6 @@ impl Transport for Mock {
 }
 
 fn credentials() -> Credentials {
-    // Public S3 SigV4 worked-example credentials from the AWS documentation.
     Credentials::new(
         "AKIAIOSFODNN7EXAMPLE",
         "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",

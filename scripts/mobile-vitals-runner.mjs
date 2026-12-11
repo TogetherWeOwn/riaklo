@@ -83,8 +83,6 @@ async function sample(page, scenario, revision) {
   }, eventTimingFloor);
 }
 
-// The hosted run measures the actual beacon. CI uses a dummy token and blocks
-// its external script request through CDP while retaining browser caching.
 export async function measureMobileVitals({ chromium, instrumentation, scenarios, samples, revision, budget = true }) {
   assert.ok(Number.isInteger(samples) && samples >= 3, 'Collect at least three visits per cache state');
   const script = await readFile(instrumentation, 'utf8');
@@ -110,6 +108,7 @@ export async function measureMobileVitals({ chromium, instrumentation, scenarios
             connectionType: 'cellular4g'
           });
           if (new URL(scenario.url).protocol === 'http:') {
+            // Block through CDP: Playwright's route() disables the HTTP cache the warm visits measure.
             await cdp.send('Network.setBlockedURLs', { urls: [rum] });
           }
           byCache.cold.push(await sample(page, scenario, revision));

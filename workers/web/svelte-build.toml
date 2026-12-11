@@ -1,3 +1,2 @@
-# Resolve server imports the same way as the outer Worker in wrangler.toml.
 compatibility_date = "2026-11-01"
 compatibility_flags = ["nodejs_compat"]

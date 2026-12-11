@@ -4,8 +4,6 @@ on:
   push:
     branches:
       - main
-  # Redeploys main after a variable or secret change, or redeploys the commit
-  # to roll back once the revert is on main.
   workflow_dispatch:
 
 permissions:
@@ -15,7 +13,6 @@ permissions:
 jobs:
   deploy_production:
     name: Deploy production
-    # A manual run from another branch would deploy that branch to production.
     if: github.repository == 'TogetherWeOwn/riaklo' && github.ref == 'refs/heads/main'
     runs-on: ${{ vars.CI_HEAVY_RUNNER == 'boat' && 'boat' || 'ubuntu-24.04' }}
     timeout-minutes: 15

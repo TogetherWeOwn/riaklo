@@ -164,8 +164,6 @@ pub(super) async fn run_reconciliation(env: &Env, checked_at: u64, request_id: &
     reconciliation::run(env, checked_at, request_id).await
 }
 
-/// A billing test issuer is a `ts-*` workers.dev site, or the local Worker on
-/// `localhost` that the journey tests start. Production's issuer is neither.
 fn test_issuer_origin(issuer: &url::Url) -> bool {
     issuer
         .host_str()
@@ -356,7 +354,6 @@ impl<'a> Billing<'a> {
             return self.error("checkout_pending", 409);
         }
         let url = session.open_url().ok_or_else(unavailable)?;
-        // A customer can only use the URL after the Stripe session is durably attached.
         if !self.db.attach(&checkout.id, &session.id, now()).await? {
             return self.error("checkout_pending", 409);
         }
@@ -475,8 +472,6 @@ impl<'a> Billing<'a> {
                                 .await?;
                             self.reconcile(subscription, Some(&event.id), &self.catalog()?)
                                 .await?;
-                            // A checkout paid after the member closed the account
-                            // must not renew. Stripe retries the event if this fails.
                             if self.db.closing_checkout(&checkout.id).await? {
                                 self.stripe.end_renewal(subscription).await?;
                             }
@@ -494,7 +489,6 @@ impl<'a> Billing<'a> {
         api_error(code, status, self.request_id)
     }
 
-    /// The weekly record never changes a billing outcome.
     async fn count_once(&self, metric: Metric, checkout: &str) {
         if let Some(recorder) = weekly::Recorder::new(self.env) {
             let _ = recorder.add_once(metric, "", checkout).await;

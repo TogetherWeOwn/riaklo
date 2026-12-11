@@ -1,9 +1,3 @@
-// Deploy or delete the workers.dev Core API test site used by the purge proof:
-// Worker ts-riaklo-purgeproof-api with its own D1 database, synthetic data only.
-//   node scripts/purge-proof/test-site.mjs check # fails if the site already exists
-//   node scripts/purge-proof/test-site.mjs up    # writes .purge-proof/site.json
-//   node scripts/purge-proof/test-site.mjs down  # deletes the Worker and D1
-// Needs CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN for the staging account.
 import { execFileSync } from "node:child_process";
 import { generateKeyPairSync, randomBytes } from "node:crypto";
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -36,8 +30,6 @@ if (process.argv[2] === "down") {
 if (!["check", "up"].includes(process.argv[2])) throw new Error("Usage: test-site.mjs check|up|down");
 
 const account = process.env.CLOUDFLARE_ACCOUNT_ID;
-// The names are fixed, so a site that already exists belongs to another run.
-// Refuse rather than share or delete it.
 const script = await fetch(`https://api.cloudflare.com/client/v4/accounts/${account}/workers/scripts/${worker}/settings`, {
   headers: { authorization: `Bearer ${process.env.CLOUDFLARE_API_TOKEN}` },
 });
@@ -54,8 +46,6 @@ const issuer = `https://${worker}.${subdomain}.workers.dev`;
 
 mkdirSync(work, { recursive: true, mode: 0o700 });
 const databaseId = run("d1", "create", database).match(/[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}/)[0];
-// This run created the site, so a failed start deletes it here. prove.sh sets
-// its own cleanup only after a successful start, so it never deletes another run's site.
 process.on("exit", (code) => { if (code !== 0) down(); });
 const clients = ["drive", "docs", "sheets"].map((id) => ({
   id: `purgeproof-${id}`, name: `Synthetic ${id}`, redirect_uris: [`https://${id}.purge-proof.test/auth/callback`],

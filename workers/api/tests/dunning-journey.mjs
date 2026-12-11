@@ -7,11 +7,6 @@ const DAY = 86_400;
 const ENTITLEMENTS = "/billing/v1/entitlements";
 const SUITE = "/billing/v1/suite";
 
-// The failed-renewal journey on the real Worker, its migrations and its local D1: a
-// failed charge, Stripe's retries, the grace window, read-only access with exports
-// kept, recovery, and the webhook replays, stale events and follow-up rules that must
-// leave the cycle alone. Stripe is replaced by signed synthetic events; the clock is
-// moved by backdating the stored cycle, as a test site cannot wait three weeks.
 export async function assertDunningJourney(request, issuer, fixture, execute, readRows) {
   const checkout = fixture.ids.bundle;
   const subscription = "sub_ab";
@@ -62,7 +57,6 @@ export async function assertDunningJourney(request, issuer, fixture, execute, re
        last_failed_at = ${now - days * DAY}, last_event_at = ${now - days * DAY}
      WHERE checkout_id = '${checkout}';`);
 
-  // 0. A paid account has no notice, and a forged webhook is refused with a request ID.
   const baseline = await view();
   assert.equal(baseline.body.access, undefined);
   assert.equal(baseline.body.dunning, undefined);
@@ -70,7 +64,6 @@ export async function assertDunningJourney(request, issuer, fixture, execute, re
   assert.equal(forged.status(), 400);
   assert.match((await forged.json()).request_id, /^[0-9a-f]{32}$/);
 
-  // 1. A failed renewal keeps full access while Stripe retries, and says when.
   await deliver(invoiceEvent("invoice.payment_failed", "in_one", now - DAY));
   const retrying = await view();
   assert.equal(retrying.body.access, "full");
@@ -83,7 +76,6 @@ export async function assertDunningJourney(request, issuer, fixture, execute, re
   assert.ok(!JSON.stringify(retrying.body).includes("in_one"));
   assert.equal(cycle().first_failed_at, now - DAY);
 
-  // 2. A replayed delivery changes nothing, however often it arrives.
   const replay = invoiceEvent("invoice.payment_failed", "in_one", now - DAY);
   for (let attempt = 0; attempt < 3; attempt += 1) await deliver(replay);
   assert.equal(readRows(`SELECT COUNT(*) AS n FROM billing_dunning_events WHERE id = '${JSON.parse(replay).id}'`)[0].n, 1);
@@ -96,8 +88,6 @@ export async function assertDunningJourney(request, issuer, fixture, execute, re
   assert.equal(cycle().first_failed_at, afterReplay.first_failed_at);
   assert.equal(receipts(), receiptCount + 1);
 
-  // 3. A stale failure, a payment of another invoice and a non-renewal payment leave
-  //    the cycle alone.
   const settled = { ...cycle() };
   await deliver(invoiceEvent("invoice.payment_failed", "in_one", now - 3 * DAY));
   await deliver(invoiceEvent("invoice.paid", "in_other", now));
@@ -106,8 +96,6 @@ export async function assertDunningJourney(request, issuer, fixture, execute, re
   assert.deepEqual(cycle(), settled);
   assert.equal((await view()).body.dunning.code, "payment_failed_retrying");
 
-  // 4. The cycle follows the invoice created last. A failing retry of the older one
-  //    does not switch it, and paying the older one does not end it.
   await deliver(invoiceEvent("invoice.payment_failed", "in_two", now - 100, { invoiceCreated: now - 100 }));
   assert.equal(cycle().invoice_id, "in_two");
   assert.equal(cycle().first_failed_at, now - DAY);
@@ -118,7 +106,6 @@ export async function assertDunningJourney(request, issuer, fixture, execute, re
   assert.equal(cycle().state, "open");
   assert.equal((await view()).body.access, "full");
 
-  // 5. Grace ends: read-only. Writes stop, the plan and every export stay.
   backdate(8);
   const readOnly = await view();
   assert.equal(readOnly.body.access, "read_only");
@@ -133,7 +120,6 @@ export async function assertDunningJourney(request, issuer, fixture, execute, re
   assert.ok(readOnlySuite.body.storage.storage_limit_bytes <= (readOnlySuite.body.storage.retained_bytes ?? 0));
   assert.ok(readOnlySuite.body.exports.length > 0, "exports stay available");
 
-  // 6. The read-only window ends: paid access lapses, exports still stay.
   backdate(22);
   const lapsed = await view();
   assert.equal(lapsed.body.access, "suspended");
@@ -144,8 +130,6 @@ export async function assertDunningJourney(request, issuer, fixture, execute, re
   assert.deepEqual(lapsedSuite.body.launcher, []);
   assert.deepEqual(lapsedSuite.body.exports, readOnlySuite.body.exports);
 
-  // 7. Payment of the invoice that holds the cycle restores everything, a replay of
-  //    that payment changes nothing, and a failure created before it stays ignored.
   const paid = invoiceEvent("invoice.paid", "in_two", Math.floor(Date.now() / 1000));
   await deliver(paid);
   const recovered = await view();
@@ -160,7 +144,6 @@ export async function assertDunningJourney(request, issuer, fixture, execute, re
   assert.deepEqual(cycle(), closed);
   assert.equal((await view()).body.access, undefined);
 
-  // 8. A non-renewal payment does not move a closed cycle's clock.
   execute(`UPDATE billing_dunning SET last_event_at = last_event_at - ${DAY} WHERE checkout_id = '${checkout}';`);
   const before = { ...cycle() };
   await deliver(invoiceEvent("invoice.paid", "in_change", Math.floor(Date.now() / 1000),
@@ -169,8 +152,6 @@ export async function assertDunningJourney(request, issuer, fixture, execute, re
   await deliver(invoiceEvent("invoice.paid", "in_four", Math.floor(Date.now() / 1000)));
   assert.equal(cycle().last_event_at > before.last_event_at, true, "a renewal payment moves the clock");
 
-  // 9. A cycle left open from before dunning was switched on is stale: it restricts
-  //    nobody, and a new failure starts a fresh one.
   execute(`UPDATE billing_dunning SET state = 'open', recovered_at = NULL,
              first_failed_at = ${dunningEnabledAt - 40 * DAY}, last_failed_at = ${dunningEnabledAt - 40 * DAY},
              last_event_at = ${dunningEnabledAt - 40 * DAY} WHERE checkout_id = '${checkout}';`);

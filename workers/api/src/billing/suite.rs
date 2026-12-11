@@ -232,9 +232,6 @@ pub(crate) async fn manage_plan(
         .map(Some)
 }
 
-/// Stops every stored subscription from charging again before an account closes,
-/// so a closed account is never billed again. Does nothing while paid billing
-/// is off. A failure leaves the account open for the member to retry.
 pub(crate) async fn end_renewals(env: &Env, request_id: &str, sub: &str) -> Result<()> {
     if !super::paid_billing_enabled(env) {
         return Ok(());
@@ -248,8 +245,6 @@ pub(crate) async fn end_renewals(env: &Env, request_id: &str, sub: &str) -> Resu
     Ok(())
 }
 
-/// Every Stripe subscription on the account, including ones that are past due
-/// or on an unknown price. Stripe could still charge those.
 fn renewing_subscriptions(rows: &[EntitlementRow]) -> impl Iterator<Item = &str> {
     rows.iter()
         .filter_map(|row| row.checkout.stripe_subscription.as_deref())

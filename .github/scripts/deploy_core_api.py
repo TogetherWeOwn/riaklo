@@ -60,7 +60,6 @@ HOSTNAME = re.compile(r"(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9](?:[a
 
 
 def production_host(config):
-    """Return the one Custom Domain hostname, or None when the routes are anything else."""
     routes = config["routes"]
     if len(routes) != 1 or set(routes[0]) != {"pattern", "custom_domain"} or routes[0]["custom_domain"] is not True:
         return None
@@ -76,7 +75,6 @@ def note(message):
 
 
 def production_database_id(name):
-    """Use the configured production D1 database, or find or create it by name."""
     configured = os.environ.get("CORE_API_D1_ID", "")
     if configured:
         database_id = str(uuid.UUID(configured))
@@ -101,7 +99,6 @@ def production_database_id(name):
 
 
 def record_rollback_point(name):
-    """Print the live Worker deployment so a bad release can be rolled back."""
     status, deployments = cloudflare("GET", f"workers/scripts/{name}/deployments", statuses=(200, 404))
     if status == 404:
         note(f"No earlier {name} deployment exists. Rollback is to remove its Custom Domain and delete the Worker.")
@@ -224,7 +221,6 @@ def main():
     if target == "test":
         deploy_test(config, sha)
         return
-    # Only the production workflow, running main's own commit, may deploy production.
     ref = os.environ.get("GITHUB_REF", "")
     if (ref != "refs/heads/main"
             or os.environ.get("GITHUB_SHA") != sha

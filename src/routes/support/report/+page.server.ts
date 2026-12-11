@@ -24,7 +24,6 @@ export const actions = {
     let parsed: ReturnType<typeof parseReport> = null;
     try {
       const allowed = await withinRateLimit(locals.env.SUPPORT_RATE_LIMIT, request, 'support');
-      // Read only the bounded form body so rejected submissions can return the user's draft.
       const body = await boundedBody(request);
       parsed = body === null ? null : parseReport(new URLSearchParams(body));
       if (!allowed) {

@@ -50,7 +50,6 @@ if [[ "$target" == production ]]; then
   # A failing assignment stops the script under set -e, unlike a command inside [[ ]].
   legal_mode="$(python3 -B .github/scripts/release_preflight.py legal-mode)"
   if [[ "$legal_mode" == draft ]]; then
-    # Closed beta: draft pages with the preview banner while public sign-up is closed.
     echo "Draft legal documents: public sign-up is closed."
     export LEGAL_DRAFT=true
     deploy_args+=(--var "LEGAL_DRAFT:true")
@@ -92,7 +91,6 @@ python3 scripts/smoke-web.py "$WEB_URL" "${smoke_args[@]}"
 
 if [[ "$target" == test ]]; then
   printf 'Test-site smoke passed for %s at %s\n' "$WEB_URL" "$GIT_SHA" | tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}"
-  # A PR preview stays up until its cleanup workflow deletes it.
   if [[ "${KEEP_SITE:-}" == true ]]; then
     printf 'web_url=%s\n' "$WEB_URL" >> "${GITHUB_OUTPUT:-/dev/null}"
   else

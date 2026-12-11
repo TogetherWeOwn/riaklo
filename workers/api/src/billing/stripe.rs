@@ -81,7 +81,6 @@ pub(super) struct Subscription {
     items: Items<SubscriptionItem>,
 }
 
-/// The parts of an invoice that decide whether its failure is a failed renewal.
 #[derive(Deserialize)]
 pub(super) struct Invoice {
     id: String,
@@ -319,8 +318,6 @@ impl Stripe {
         Ok(sub)
     }
 
-    /// Whether `id` is a renewal invoice of `subscription`. Any other invoice, such as a
-    /// failed plan change, never opens a failed-renewal cycle.
     pub async fn is_renewal(&self, id: &str, subscription: &str) -> Result<bool> {
         if !stripe_id(id, "in_") {
             return Ok(false);
@@ -352,10 +349,6 @@ impl Stripe {
         portal.redirect(&customer).ok_or_else(unavailable)
     }
 
-    /// Stops a subscription from charging again. A paid subscription keeps its
-    /// access until the period ends. One that is behind on payment or not yet
-    /// active is cancelled now, because Stripe could still collect on retry.
-    /// Finished subscriptions are left alone, and repeating the call is harmless.
     pub async fn end_renewal(&self, id: &str) -> Result<()> {
         let subscription = self.subscription(id).await?;
         let path = format!("/subscriptions/{id}");
@@ -406,8 +399,6 @@ impl Stripe {
         form: Option<(&str, &str)>,
     ) -> Result<T> {
         let mut init = RequestInit::new();
-        // The Worker compatibility date supports manual redirects. The status
-        // check below rejects redirect responses without forwarding credentials.
         init.with_redirect(RequestRedirect::Manual);
         let headers = Headers::new();
         headers.set("Authorization", &format!("Bearer {}", self.0))?;
@@ -440,8 +431,6 @@ fn renewal_action(status: &str) -> RenewalAction {
     match status {
         "canceled" | "incomplete_expired" => RenewalAction::Skip,
         "active" | "trialing" => RenewalAction::EndAtPeriodEnd,
-        // Past due, unpaid, incomplete and paused subscriptions can still be
-        // collected on retry, so they end now.
         _ => RenewalAction::CancelNow,
     }
 }

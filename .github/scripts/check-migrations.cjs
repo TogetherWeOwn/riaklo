@@ -1,8 +1,3 @@
-// Production deploys on every merge, so a new D1 migration must leave the previous release
-// working: add first (expand), remove only after a release stopped using it (contract).
-// Flags what a rollback would break: dropping or renaming a table or column, and a new
-// NOT NULL column without a DEFAULT. A migration that contracts on purpose says so with
-// `-- contract: <the release that stopped using it>`.
 const { execFileSync } = require("node:child_process");
 const { readFileSync } = require("node:fs");
 
@@ -31,7 +26,6 @@ function check(files, read) {
 }
 
 function main() {
-  // The checkout is the PR's merge commit, or main's squash commit: its first parent is the base.
   const added = execFileSync("git", ["diff", "--name-only", "--diff-filter=A", "HEAD^1", "HEAD"], { encoding: "utf8" })
     .split("\n")
     .filter(Boolean);

@@ -110,7 +110,6 @@ impl CohortPlan {
     }
 
     fn benchmark_usage(self, included_gb: f64, stress: bool) -> (f64, f64) {
-        // Decimal GB from the plan's Milestone 3 reprice workload table.
         match (self, stress) {
             (Self::Paid(Plan::Docs), false) => (0.000561, 0.001056),
             (Self::Paid(Plan::Docs), true) => (0.364441, 0.031688),
@@ -128,8 +127,6 @@ impl CohortPlan {
 pub(super) struct Cohort {
     active_members: u64,
     revenue_cents: u64,
-    // Attributed volume in a common unit per metric. An omitted or all-zero
-    // metric uses active-member share for that resource.
     usage_weights: Usage,
 }
 
@@ -158,7 +155,6 @@ impl Rates {
         let storage_usd = (stored * self.kofra_storage_usd_per_gb_month)
             .max(self.kofra_monthly_minimum_usd)
             * fraction;
-        // The stress benchmark assumes other transfers have consumed the allowance.
         let allowance = if stress {
             0.0
         } else {
@@ -212,8 +208,6 @@ impl Rates {
             .chain(self.kofra_costs(&usage, 1.0, stress))
             .map(|(_, usd)| usd)
             .sum::<f64>();
-        // The plan budgets D1 and KV storage. The daily analytics inputs
-        // measure operations for these services.
         let metadata =
             (d1_gb * members - 5.0).max(0.0) * 0.75 + (kv_gb * members - 1.0).max(0.0) * 0.50;
         (WORKERS_MONTHLY_BASE_USD + metered + metadata) / members
@@ -285,7 +279,6 @@ impl Totals {
         let per_member = |value| value / active_members as f64;
         let has_members = active_members > 0;
         let threshold = revenue_cents as f64;
-        // Allow only for floating-point summation error at the exact boundary.
         let at_or_over = threshold - infra_usd * 250.0 <= threshold * f64::EPSILON * 16.0;
         Self {
             active_members,
@@ -441,7 +434,6 @@ pub(super) fn build(
     let projected_kofra = rates.kofra_costs(&projected, 1.0, false);
     let projected = allocate(month_to_date, projected, 1.0, projected_kofra)?;
     let mut plans = BTreeMap::new();
-    // A plan can occur in either window when a week crosses a month boundary.
     for &plan in weekly.plans.keys().chain(projected.plans.keys()) {
         let offer = plan.offer(catalog)?;
         plans.entry(plan).or_insert(offer);
@@ -673,7 +665,6 @@ mod tests {
         assert_eq!(report.weekly.usage[&Metric::DownloadedGb], 4_030.0);
         assert_eq!(bundle.weekly.usage[&Metric::DownloadedGb], 3_022.5);
         let week_fraction = 6.0 / 31.0 + 1.0 / 28.0;
-        // January's unused download allowance cannot offset February's downloads.
         let feb_download_cost = (4_000.0 - 200.0 * 3.0 / 28.0) * 0.01;
         let storage_cost = (100.0 * 6.0 / 31.0 + 200.0 / 28.0) * 0.00749;
         let worker_cost = 5.0 * week_fraction + (4.2 - 10.0 * week_fraction) * 0.30;

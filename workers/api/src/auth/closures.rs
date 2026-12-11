@@ -411,7 +411,6 @@ fn consumer<'a>(req: &Request, keys: &'a ClosureKeys) -> Result<Option<&'a str>>
 }
 
 fn civil_date(epoch: u64) -> (u64, u64, u64) {
-    // Days since 1970-01-01 to a proleptic Gregorian date (Hinnant).
     let z = epoch / 86_400 + 719_468;
     let era = z / 146_097;
     let day_of_era = z - era * 146_097;

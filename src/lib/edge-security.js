@@ -23,7 +23,6 @@ export const documentCsp = {
     'form-action': ['self'],
     'script-src': scriptSources,
     'style-src': ['self'],
-    // Whitelist the app template's style="display: contents" wrapper.
     'style-src-attr': ['unsafe-hashes', 'sha256-tcbDxjMo+xKqM21aCGYbs/QAJqB7yUXC06oPWDapBgc='],
     'connect-src': rumConnections,
     'img-src': ['self'],
@@ -45,7 +44,6 @@ export function secureResponse(headers, formRedirectOrigins = []) {
 
   const csp = headers.get('content-security-policy');
   if (!headers.get('content-type')?.toLowerCase().startsWith('text/html')) {
-    // Download responses keep their sandbox directive.
     headers.set('content-security-policy', csp ? `${csp}, ${lockedPolicy}` : lockedPolicy);
     return;
   }

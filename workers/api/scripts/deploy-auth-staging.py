@@ -1,5 +1,3 @@
-"""Deploy the isolated account Worker to its workers.dev staging hostname."""
-
 import json
 import os
 from pathlib import Path

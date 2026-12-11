@@ -1,13 +1,5 @@
 """Fail a PR when a shipped Worker's gzip-compressed wasm grows past its budget.
 
-A free, deterministic check with no network and no AI. `check` measures each
-artifact listed in the budget file and fails when its gzip size is more than
-`tolerance_percent` above the committed budget. `update` rewrites the budget from
-the current build; run it only when a size change is intended.
-
-Exit codes: 0 within budget, 1 over budget, 2 the check could not run (missing
-or empty artifact, malformed budget, bad arguments). The check fails closed.
-
 The size is `len(gzip.compress(data, compresslevel=9, mtime=0))`: no timestamp
 and no file name go into the stream, so the same bytes always give the same size
 for one zlib build. Another zlib build can differ by a few bytes, far inside the
@@ -48,7 +40,6 @@ def is_int(value):
 
 
 def load_budget(path):
-    """Return (tolerance_percent, {name: {"path": str, "gzip_bytes": int}})."""
     try:
         text = Path(path).read_text(encoding="utf-8")
     except OSError as error:
@@ -107,7 +98,6 @@ def gzip_size(path, name):
 
 
 def limit_bytes(budget, tolerance):
-    """Largest passing size: actual * 100 <= budget * (100 + tolerance)."""
     return budget * (100 + tolerance) // 100
 
 

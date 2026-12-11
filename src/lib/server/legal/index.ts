@@ -11,7 +11,6 @@ const previewConfig = JSON.parse(previewSource);
 const documents = { privacy, terms };
 
 export function termsRevision(appName: string, preview: boolean) {
-  // The issuer generates the same digest from these source files and APP_NAME.
   return versionOfTerms([terms, preview ? previewSource : configSource, appName].join('\0'));
 }
 

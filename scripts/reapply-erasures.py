@@ -105,8 +105,6 @@ def needs_purge(row, now):
 
 def replay(db, closures, clients, core_restored, now):
     if core_restored:
-        # A restore can resurrect previously revoked bearer credentials. Clear
-        # them before reopening and require a fresh sign-in.
         db.query("DELETE FROM auth_sessions")
         db.query("DELETE FROM signin_flows")
     for row in closures:
@@ -132,7 +130,6 @@ def replay(db, closures, clients, core_restored, now):
                 db.query("""INSERT INTO account_closure_deliveries (closure_id, client_id)
                             SELECT id, ? FROM account_closures WHERE sub = ?
                             ON CONFLICT(closure_id, client_id) DO NOTHING""", client, sub)
-        # Reuse the normal cascade and magic-link cleanup trigger.
         db.query("DELETE FROM accounts WHERE sub = ?", sub)
         db.query("INSERT INTO account_tombstones (sub) VALUES (?) ON CONFLICT(sub) DO NOTHING", sub)
 
@@ -245,5 +242,4 @@ if __name__ == "__main__":
     try:
         sys.exit(0 if main() else 1)
     except (AttributeError, KeyError, OSError, TypeError, ValueError, URLError) as error:
-        # Do not publish IDs, SQL parameters, provider error bodies or secrets.
         sys.exit(f"Recovery operation failed ({type(error).__name__}). Keep the affected services closed.")

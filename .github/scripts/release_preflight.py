@@ -1,5 +1,3 @@
-"""Require a flag-specific approval for the exact production release."""
-
 import os
 from pathlib import Path
 import re
@@ -38,10 +36,6 @@ def check_production_flags(root, sha, release_record, approvals):
 
 
 def legal_mode(root):
-    """Return "draft" while public sign-up is closed and the web profile asks for draft documents.
-
-    Anything else is "final": the production build then needs the published legal values.
-    """
     with (root / "wrangler.toml").open("rb") as file:
         web = tomllib.load(file)["env"]["production"].get("vars", {})
     with (root / "workers/api/wrangler.toml").open("rb") as file:

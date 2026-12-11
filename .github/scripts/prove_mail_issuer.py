@@ -95,7 +95,7 @@ def main():
             raise RuntimeError(f"The test Worker name is already in use ({name})")
 
     core.pop("build")
-    core.pop("send_email")  # The test seeds a synthetic, flow-bound verification link.
+    core.pop("send_email")
     core.pop("secrets")
     core.update(name=api_name, main=str(API / core["main"]), workers_dev=True, routes=[], preview_urls=False)
     core["triggers"] = {"crons": ["* * * * *"]}
@@ -136,7 +136,6 @@ def main():
             write_json(core_secrets, {"OIDC_SIGNING_KEY": signing_key, "ACCOUNT_EMAIL_UPDATER_KEY": updater_key})
             write_json(mail_secrets, {"TEST_KEY": test_key})
             run(WRANGLER, "d1", "migrations", "apply", "ACCOUNTS_DB", "--remote", "--config", core_config)
-            # Create the issuer first because the receiver binds back to it for session checks.
             core_deploy = (WRANGLER, "deploy", "--no-bundle", "--config", core_config, "--secrets-file", core_secrets)
             run(*core_deploy)
             wait_for_issuer(issuer, mail_enabled=False)

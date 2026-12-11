@@ -81,8 +81,6 @@ impl Grant {
         status: SubscriptionStatus,
         catalog: &Catalog,
     ) -> Self {
-        // A linked Checkout Session already proved payment, even if a later
-        // subscription event arrived before checkout fulfillment.
         let mut export_apps = 0;
         if row.entitlement_revision == 0 {
             let purchased = row.checkout.plan;
@@ -143,8 +141,6 @@ impl Billing<'_> {
     ) -> Result<Vec<EntitlementRow>> {
         let rows = self.db.entitlements(&self.issuer, sub).await?;
         let mut initialized = false;
-        // Before this migration, checkout fulfillment stored the subscription
-        // link alone. Initialize those rows on first use.
         for row in &rows {
             if row.entitlement_revision == 0 {
                 if let Some(id) = &row.checkout.stripe_subscription {
@@ -173,8 +169,6 @@ impl Billing<'_> {
                 }
             }
             let Some(row) = self.db.subscription(&self.issuer, subscription).await? else {
-                // Checkout fulfillment reads Stripe after storing the link,
-                // including changes delivered before that link existed.
                 return Ok(());
             };
             if event.is_none() && row.entitlement_revision != 0 {
@@ -200,8 +194,6 @@ impl Billing<'_> {
                     .dunning_keeps_plan(&row, subscription, snapshot.latest_invoice())
                     .await?
             {
-                // A failed renewal keeps the plan through retries and the read-only
-                // window. The dunning cycle decides when it lapses.
                 row.active_plan
             } else {
                 None
@@ -219,7 +211,6 @@ impl Billing<'_> {
                 return Ok(());
             }
         }
-        // Leave the receipt unstored on contention so Stripe can retry.
         Err(unavailable())
     }
 }

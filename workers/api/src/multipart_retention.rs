@@ -58,7 +58,6 @@ pub async fn run(env: &Env, scheduled_at: i64) -> Result<(), &'static str> {
                 failures += 1;
                 continue;
             };
-            // Round neither side of the age boundary when Kofra includes fractions.
             if initiated.timestamp() > cutoff
                 || (initiated.timestamp() == cutoff && initiated.timestamp_subsec_nanos() > 0)
             {

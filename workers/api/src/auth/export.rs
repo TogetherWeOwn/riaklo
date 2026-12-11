@@ -161,7 +161,6 @@ impl Auth<'_> {
             })
             .to_string(),
         )?;
-        // A D1 write acquires the per-member cooldown across locations and sessions.
         let granted = self
             .db
             .scalar::<u32>(
@@ -185,7 +184,6 @@ impl Auth<'_> {
         }
 
         let connections = Array::new();
-        // Authenticate Drive last so its server-side session only exists while downloading.
         for app in &apps {
             let connection = async {
                 let service = self.env.service(app.binding)?;
@@ -309,8 +307,6 @@ impl Auth<'_> {
         }
         let flow = response_cookie(&start, app.flow_cookie)?;
         authorize.query_pairs_mut().append_pair("prompt", "none");
-        // Run the issuer's existing authorization path in-process. The core
-        // session cookie is never sent over an app service binding.
         let authorized = self
             .authorize_for_session(
                 &Request::new(authorize.as_str(), Method::Get)?,

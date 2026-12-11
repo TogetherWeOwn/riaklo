@@ -1,10 +1,3 @@
-//! Failed-renewal handling (Stripe test mode). Dormant unless `BILLING_DUNNING_ENABLED`
-//! is `true` on a synthetic test site.
-//!
-//! `invoice.payment_failed` opens a cycle and `invoice.paid` closes it. The policy in
-//! `suite_core::billing` turns the cycle's age into full, read-only or suspended
-//! access. Exports stay available in every phase.
-
 use serde::Deserialize;
 use suite_core::billing::{Access, AccountId, Catalog, Cycle, CycleState, DunningPolicy, Notice};
 use suite_core::billing::{Phase, Transition};
@@ -20,16 +13,10 @@ use super::{
 const MAX_ATTEMPTS: u64 = 100;
 const CLOCK_SKEW: u64 = 300;
 const WRITE_RETRIES: usize = 3;
-/// Stripe redelivers for 3 days. Receipts older than this are pruned.
 const RECEIPT_RETENTION: u64 = 14 * 86_400;
 
-/// A start time further ahead than this reads as a mistake (a millisecond value, a
-/// future date) and leaves dunning off rather than making every cycle stale.
 const MAX_ENABLED_AT_SKEW: u64 = 86_400;
 
-/// When dunning was last switched on, in Unix seconds (`BILLING_DUNNING_ENABLED_AT`).
-/// Dunning stays off without it, so enabling always sets this clock. Cycles last
-/// touched before it are stale: the flag was off while they were open.
 pub(super) fn enabled_at(env: &Env) -> Option<u64> {
     let flag = env
         .var("BILLING_DUNNING_ENABLED")
@@ -90,8 +77,6 @@ fn rank(access: Access) -> u8 {
     }
 }
 
-/// The strictest access among the account's open cycles. A lapsed cycle has already
-/// withdrawn its own plan, so it restricts the account only when no other plan is paid.
 pub(super) fn access(rows: &[EntitlementRow]) -> Option<Access> {
     let healthy = other_plan_paid(rows);
     rows.iter()
@@ -105,13 +90,10 @@ fn other_plan_paid(rows: &[EntitlementRow]) -> bool {
     rows.iter().any(|row| row.active_plan.is_some())
 }
 
-/// A lapsed cycle counts, in the access and in the notice alike, only when no other
-/// plan is paid.
 fn counts(dunning: &Dunning, healthy: bool) -> bool {
     dunning.phase.access() != Access::Suspended || !healthy
 }
 
-/// The notice for the strictest open cycle, oldest first on a tie.
 fn notice_for(rows: &[EntitlementRow], now: u64, request_id: &str) -> Option<Notice> {
     let healthy = other_plan_paid(rows);
     rows.iter()
@@ -126,7 +108,6 @@ fn notice_for(rows: &[EntitlementRow], now: u64, request_id: &str) -> Option<Not
         .and_then(|dunning| DunningPolicy::default().notice(&dunning.cycle, now, request_id))
 }
 
-/// What an invoice event says about its invoice.
 struct Failure<'a> {
     invoice: &'a str,
     invoice_created: u64,
@@ -144,7 +125,6 @@ impl Billing<'_> {
         enabled(self.env)
     }
 
-    /// Build the entitlement view with the member's failed-renewal notice, if any.
     pub(super) fn entitlement_view<'a>(
         &self,
         account: &'a AccountId,
@@ -160,7 +140,6 @@ impl Billing<'_> {
         notice_for(rows, super::now(), self.request_id)
     }
 
-    /// Mark open cycles on the account and withdraw plans whose cycle has lapsed.
     pub(super) async fn apply_dunning(
         &self,
         sub: &str,
@@ -203,10 +182,6 @@ impl Billing<'_> {
         Ok(rows)
     }
 
-    /// Whether a past-due subscription keeps its plan: only until its cycle lapses. A
-    /// subscription that is past due with no open cycle (the failure event is late or
-    /// was missed) opens one now, so full access always has a deadline, but only when
-    /// its latest invoice is a renewal: a failed plan change keeps no grace.
     pub(super) async fn dunning_keeps_plan(
         &self,
         row: &EntitlementRow,
@@ -266,8 +241,6 @@ impl Billing<'_> {
         Err(unavailable())
     }
 
-    /// The subscription is active again or has ended, whatever order Stripe's events
-    /// arrived in. Close its cycle so a stale one cannot restrict the account.
     pub(super) async fn dunning_close(&self, checkout: &str) -> Result<()> {
         if !self.dunning_enabled() {
             return Ok(());
@@ -330,8 +303,6 @@ impl Billing<'_> {
         ])
     }
 
-    /// The stored cycle. One that was last touched before dunning was switched on is
-    /// stale and reads as closed at that time, so it can never restrict the account.
     async fn cycle(&self, checkout: &str) -> Result<Option<(Cycle, u64)>> {
         let enabled_at = enabled_at(self.env).unwrap_or(0);
         Ok(self
@@ -362,8 +333,6 @@ impl Billing<'_> {
             }))
     }
 
-    /// Handle `invoice.payment_failed` and `invoice.paid`. Returns an error response, or
-    /// `None` when the event was recorded or does not concern a linked subscription.
     pub(super) async fn dunning_event(&self, event: &Event) -> Result<Option<Response>> {
         let kind = match event.kind.as_str() {
             "invoice.payment_failed" => Kind::Failed,
@@ -392,9 +361,6 @@ impl Billing<'_> {
         else {
             return self.error("invalid_event", 400).map(Some);
         };
-        // Only a failed renewal takes access away: not a first charge, a plan change or a
-        // one-off invoice.
-        // Payment of anything else, such as a plan change, says nothing about the renewal.
         if object["billing_reason"] != "subscription_cycle" {
             return Ok(None);
         }
@@ -488,8 +454,6 @@ impl Billing<'_> {
                 number(version),
             ])?);
             let results = self.db.0.batch(statements).await?;
-            // The event row is only written when its cycle write won, so a lost race
-            // leaves no receipt and the next pass reads the newer cycle.
             let recorded = results
                 .last()
                 .ok_or_else(unavailable)?
@@ -500,7 +464,6 @@ impl Billing<'_> {
                 return Ok(());
             }
         }
-        // Leave the delivery unrecorded so Stripe retries it.
         Err(unavailable())
     }
 }

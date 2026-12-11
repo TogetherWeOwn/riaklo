@@ -12,7 +12,6 @@ from unittest import mock
 
 import wasm_cold_start as w
 
-# What `wrangler deploy` prints for a Worker with D1, a rate limiter and vars.
 DEPLOY_OUTPUT = """
  \x1b[32m⛅️ wrangler 4.171.0\x1b[0m
 -------------------
@@ -325,7 +324,6 @@ class ReportTests(unittest.TestCase):
 
 
 class FakeCloudflare:
-    """Records account API calls; a deleted resource answers 404 afterwards."""
 
     def __init__(self, worker_exists=False, db_exists=False):
         self.calls = []

@@ -29,13 +29,9 @@ command = "worker-build --release"
 name = "riaklo-core-api"
 workers_dev = false
 preview_urls = false
-# The release gate attaches this Custom Domain. Sign-in stays off below until the
-# member-data check clears; the release script accepts only this one hostname.
 routes = [{ pattern = "account.riaklo.com", custom_domain = true }]
 
 [env.production.vars]
-# Closed beta: only addresses in the AUTH_INVITE_ALLOWLIST Worker secret can
-# sign in. Opening sign-up belongs to the public launch gate.
 SIGNUP_OPEN = "false"
 AUTH_ENABLED = "false"
 MAIL_OIDC_ENABLED = "false"
@@ -46,7 +42,6 @@ PAID_BILLING_ENABLED = "false"
 [[env.production.d1_databases]]
 binding = "ACCOUNTS_DB"
 database_name = "riaklo-core-accounts"
-# The protected workflow substitutes the ID of this existing database.
 database_id = "00000000-0000-0000-0000-000000000000"
 migrations_dir = "migrations"
 

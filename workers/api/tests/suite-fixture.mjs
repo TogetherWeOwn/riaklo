@@ -11,8 +11,6 @@ const destinations = Object.fromEntries(["drive", "docs", "sheets"].map((app) =>
   app, { launch: `https://${app}.example.test/`, export: `https://${app}.example.test/export` },
 ]));
 
-// Dunning counts only cycles touched after it was switched on. Synthetic journeys backdate
-// their failures by weeks, so the switch-on time sits further back than any of them.
 export const dunningEnabledAt = Math.floor(Date.now() / 1000) - 60 * 86_400;
 
 export const suiteVars = {
@@ -188,8 +186,6 @@ export async function assertSuite(request, issuer, fixture, execute, rumToken) {
     }
   }
 
-  // Failed renewal: full access while retrying, read-only after grace, suspended after
-  // the read-only window, and everything back once the invoice is paid. Exports stay.
   const dunning = async (daysAgo, state) => {
     await execute(fixture.failedRenewal(daysAgo, state));
     const response = await api(endpoint, memberToken);
@@ -287,7 +283,6 @@ export async function assertSuite(request, issuer, fixture, execute, rumToken) {
   assert.equal((await submit(confirmation)).status(), 303);
   assert.deepEqual((await readSuite(otherToken)).storage, active.storage);
 
-  // Break this ephemeral D1 fixture to exercise the real Worker error renderers.
   execute("DROP TABLE billing_checkouts");
   await html(await get("/account/plan", member), 503);
   const unavailable = await api(endpoint, memberToken);

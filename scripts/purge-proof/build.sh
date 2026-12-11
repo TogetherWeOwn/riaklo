@@ -1,14 +1,10 @@
 #!/usr/bin/env bash
-# Build the Core API and the Drive, Docs and Sheets artifacts that the purge
-# proof runs. App checkouts are fresh clones of each repo's main branch unless
-# PURGE_PROOF_<APP>_DIR points at an existing checkout.
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 work="${PURGE_PROOF_WORK:-$root/.purge-proof}"
 mkdir -p "$work/apps"
 
-# Private dependencies resolve through the signed-in GitHub CLI.
 git_env=(
   GIT_TERMINAL_PROMPT=0
   GIT_CONFIG_COUNT=3
@@ -58,7 +54,6 @@ build_wasm "$sheets/workers/api"
 )
 
 sha() { git -C "$1" rev-parse HEAD; }
-# Evidence names the exact commits. Local edits mark the run as not current.
 clean() { [[ -z "$(git -C "$1" status --porcelain --untracked-files=no)" ]] && echo true || echo false; }
 cat >"$work/artifacts.json" <<JSON
 {

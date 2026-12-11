@@ -41,7 +41,6 @@ fn a_clean_account_has_no_dunning_access_or_notice() {
 
 #[test]
 fn the_strictest_open_cycle_decides_access_and_the_notice() {
-    // Failed 10 days before `now`: read-only. Failed 1 day before: still retrying.
     let rows = [row("a", Some(T + 9 * DAY)), row("b", Some(T))];
     assert_eq!(access(&rows), Some(Access::ReadOnly));
     let now = T + 10 * DAY;
@@ -62,7 +61,6 @@ fn the_notice_serializes_without_account_or_stripe_identifiers() {
 }
 
 fn lapsed() -> EntitlementRow {
-    // Failed 30 days before `now`: lapsed, so its own plan is already withdrawn.
     let mut row = row("a", Some(T - 20 * DAY));
     row.active_plan = None;
     row.dunning.as_mut().unwrap().phase = Phase::Lapsed;
@@ -81,7 +79,6 @@ fn a_lapsed_plan_restricts_the_account_only_when_no_other_plan_is_paid() {
 
 #[test]
 fn a_lapsed_plan_with_another_plan_paid_gives_no_notice_either() {
-    // The notice and the access must agree: the healthy plan's account is not restricted.
     assert_eq!(notice_for(&[lapsed(), row("b", None)], T, "req"), None);
     let notice = notice_for(
         &[lapsed(), row("c", Some(T + 9 * DAY))],

@@ -17,13 +17,11 @@ PATH = "workers/api/build/index_bg.wasm"
 
 
 def wasm_of_gzip_size(target):
-    """A wasm-looking blob whose gzip -9 size is exactly `target` bytes."""
     header = b"\x00asm\x01\x00\x00\x00"
     state, noise = 12345, bytearray()
     while len(noise) < target + 100:
         state = (state * 1103515245 + 12345) & 0x7FFFFFFF
         noise.append((state >> 16) & 0xFF)
-    # Pseudo-random bytes barely compress, so the size grows with every byte.
     for length in range(max(0, target - 80), len(noise)):
         data = header + bytes(noise[:length])
         size = len(gzip.compress(data, compresslevel=9, mtime=0))
@@ -83,7 +81,6 @@ class WasmBudgetTests(unittest.TestCase):
         self.assertIn("python3 -B .github/scripts/wasm_budget.py update", err)
 
     def test_limit_uses_integer_math_for_fractional_percent_bytes(self):
-        # 5% of 1001 is 50.05, so 1051 passes and 1052 fails.
         self.write_budget(artifacts={"core-api": {"path": PATH, "gzip_bytes": 1001}})
         self.write_wasm(1051)
         self.assertEqual(self.run_cli("check")[0], 0)
@@ -104,7 +101,6 @@ class WasmBudgetTests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertIn("below budget", out)
         self.assertIn("python3 -B .github/scripts/wasm_budget.py update", out)
-        # Exactly 5% below is still inside the tolerance and prints no hint.
         self.write_wasm(950)
         code, out, _ = self.run_cli("check")
         self.assertEqual(code, 0)
@@ -260,11 +256,6 @@ class WasmBudgetTests(unittest.TestCase):
 
 @unittest.skipUnless(shutil.which("node"), "needs node")
 class ChangedAreasTests(unittest.TestCase):
-    """Anything that changes the shipped wasm must select the Worker sign-in job.
-
-    ci.yml runs that job (auth) whenever .github/scripts/ci-changes.cjs leaves the
-    build or test gate on.
-    """
 
     def gates(self, *paths):
         script = (

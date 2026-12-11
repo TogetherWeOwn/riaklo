@@ -105,7 +105,6 @@ impl Auth<'_> {
         }
 
         if !self.settings.invites.allows(&address) {
-            // No link is created and no account row can exist for this address.
             return self.page_error(
                 "Sign-up is closed while the private beta is invite-only. This email address has not been invited.",
                 403,
@@ -164,20 +163,17 @@ impl Auth<'_> {
             return self.api_error("terms_acceptance_required", 400);
         }
         let sub = match &flow {
-            Some(flow) => {
-                // A revoked invitation must not redeem a link sent before the revocation.
-                match self.db.magic_email(flow, token).await? {
-                    Some(address) if !self.settings.invites.allows(&address) => {
-                        return self.api_error("invalid_link", 400);
-                    }
-                    Some(address) => {
-                        self.db
-                            .redeem_magic(flow, token, &address, &version)
-                            .await?
-                    }
-                    None => None,
+            Some(flow) => match self.db.magic_email(flow, token).await? {
+                Some(address) if !self.settings.invites.allows(&address) => {
+                    return self.api_error("invalid_link", 400);
                 }
-            }
+                Some(address) => {
+                    self.db
+                        .redeem_magic(flow, token, &address, &version)
+                        .await?
+                }
+                None => None,
+            },
             None => None,
         };
         let Some(sub) = sub else {
@@ -343,8 +339,6 @@ impl Auth<'_> {
     }
 }
 
-/// The failure body every sign-in step shares: what failed, where, the request
-/// ID to quote, and a way to start again.
 fn failure_content(message: &str, step: &str, request_id: &str) -> String {
     format!(
         r#"<h1>{}</h1><p>Step: <strong data-failure-step>{}</strong></p><p>Request ID {request_id}</p><a href="/signin" data-retry>Start sign-in again</a>"#,
@@ -353,8 +347,6 @@ fn failure_content(message: &str, step: &str, request_id: &str) -> String {
     )
 }
 
-/// A failure page for requests that could not load the account settings or the
-/// database, so even those show their step, a retry and the request ID.
 pub(super) fn unavailable_page(env: &Env, step: &str, request_id: &str) -> Result<Response> {
     let name = env
         .var("APP_NAME")

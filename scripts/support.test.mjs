@@ -230,8 +230,6 @@ test('only the four report fields reach staff, and case operations are audited a
   assert.equal(await db.prepare('SELECT count(*) AS total FROM support_cases').first('total'), 0);
   assert.equal(await db.prepare("SELECT result_count FROM support_access_log WHERE operation = 'delete'").first('result_count'), 1);
 
-  // Inspect the spans collected by workerd for the report flow. The Cloudflare
-  // ingress configuration test above covers query redaction on legacy URLs.
   let spans = '';
   for (let attempt = 0; attempt < 20; ++attempt) {
     const response = await fetch('/cdn-cgi/local/explorer/api/local/observability/query', {
@@ -250,7 +248,6 @@ test('only the four report fields reach staff, and case operations are audited a
     assert.ok(!spans.includes(value), 'Report data must be absent from trace attributes');
   }
 
-  // A failure in the isolated database exercises the real staff endpoint's 5xx response.
   await db.prepare('DROP TABLE support_access_log').run();
   const unavailable = await staff({ operation: 'find', query: report.requestId }, jwt);
   assert.equal(unavailable.status, 503);

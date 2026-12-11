@@ -194,8 +194,6 @@ function driveEntry(entry, after) {
   }
 }
 
-// Drop the interrupted item's directory record. It is absent from the archive
-// listing even though the local header and bytes already sent are still there.
 function omitZipRecord(chunk, index) {
   const view = new DataView(chunk.buffer, chunk.byteOffset, chunk.byteLength);
   const end = chunk.length - 22;
@@ -331,16 +329,12 @@ async function* archive(apps, accountId, requestId, ctx, options) {
             file = undefined;
             total += bytes;
           }
-          // Stable archive paths keep the display name and hierarchy in the
-          // manifest without exposing signed download URLs.
           entries.push({ app: 'drive', id, parent, name, kind, path, bytes: size, modifiedAt, trashedAt });
           lastIncluded = id;
           firstOmitted = undefined;
         }
         if (!page.next) break;
         if (entries.length >= MAX_ITEMS) {
-          // Give the member the first omitted name at a page boundary if the
-          // next listing arrives promptly. The archive is already at its cap.
           const lookupSignal = AbortSignal.any([signal, AbortSignal.timeout(2000)]);
           try {
             const nextPage = await drivePage(drive, after, lookupSignal);
@@ -348,7 +342,6 @@ async function* archive(apps, accountId, requestId, ctx, options) {
             driveEntry(entry, after);
             firstOmitted = { id: entry.id, name: entry.name, kind: entry.kind };
           } catch {
-            // The previous page establishes that there are more entries.
           }
           throw new ExportLimit('entry_limit');
         }

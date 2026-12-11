@@ -40,8 +40,6 @@ routes = []
 
 [env.production.vars]
 NOINDEX = "true"
-# Closed beta: serve the draft legal pages (preview banner on) while public
-# sign-up is closed. The release gate refuses this once SIGNUP_OPEN is true.
 LEGAL_DRAFT = "true"
 PRICING_PAGE_ENABLED = "true"
 PAID_BILLING_ENABLED = "false"

@@ -1,8 +1,5 @@
 name: test-site-sweep
 
-# Owner rule 2026-12-04: parallel test sites live on *.workers.dev only and are
-# deleted after PR close or merge, 24 h idle, or 72 h total age. Deterministic, no AI.
-
 on:
   schedule:
     - cron: "17 * * * *"
@@ -24,7 +21,6 @@ jobs:
     environment:
       name: staging
       deployment: false
-    # Secrets reach the steps that use them, never the whole job.
     env:
       CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
     steps:

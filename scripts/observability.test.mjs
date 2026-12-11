@@ -192,7 +192,6 @@ test('every shell route and error renderer serves RUM and stays within its bundl
     ...accept, 'x-sveltekit-error': 'true'
   }), 404, 'Request failed'));
 
-  // The only fault injection is the invalid catalog binding inside this ephemeral runtime.
   const unavailable = await runtime.getWorker('unavailable-pricing');
   const failed = await unavailable.fetch(origin + '/pricing', { headers: accept });
   measured['@unavailable'] = await measure(await htmlPage(failed, 503, 'Request failed'));

@@ -204,7 +204,6 @@ test("K7-shaped client signs in, observes a verified email update and is invalid
   assert.equal(await check(token()), null);
   assert.equal((await core(`/checkMailSession?sid=${sid}`)).status, 404);
 
-  // The fixture uses a separate account lifecycle capability after synthetic verification.
   const update = async (email, key = env.updaterKey, version = 1) => (await rp("/update", {
     method: "POST", body: JSON.stringify({ key, sub: subject, email, version }),
   })).json();

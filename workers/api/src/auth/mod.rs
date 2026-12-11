@@ -64,9 +64,6 @@ impl Settings {
             return Err(config_error());
         }
         let sender = email(&env.var("AUTH_EMAIL_FROM")?.to_string()).ok_or_else(config_error)?;
-        // Sign-up is closed unless `SIGNUP_OPEN` is exactly "true". While closed,
-        // only invited addresses (the staging recipient and the allowlist secret)
-        // can receive a link or redeem one.
         let invites = Invites::parse(
             env.var("AUTH_STAGING_RECIPIENT")
                 .ok()
@@ -101,7 +98,6 @@ impl Settings {
     }
 }
 
-/// Who may start or finish an email sign-in. Closed unless `open` is set.
 struct Invites {
     open: bool,
     addresses: Vec<String>,
@@ -134,7 +130,6 @@ struct Auth<'a> {
     settings: Settings,
     db: Store,
     request_id: &'a str,
-    /// The sign-in step this request belongs to, shown on every failure page.
     step: &'static str,
 }
 
@@ -176,7 +171,6 @@ pub(super) async fn serve(
     }
 }
 
-/// Names the sign-in step a path belongs to, so a failure says where it happened.
 fn step_for(path: &str) -> &'static str {
     match path {
         "/signin" | "/authorize" => "Start sign-in",
@@ -190,14 +184,12 @@ fn step_for(path: &str) -> &'static str {
     }
 }
 
-/// Endpoints read by other programs, which expect JSON rather than a page.
 fn machine_endpoint(path: &str) -> bool {
     path.starts_with("/api/")
         || path.starts_with("/.well-known/")
         || matches!(path, "/userinfo" | "/jwks.json")
 }
 
-/// The endpoints the account page script calls with `fetch` and reads as JSON.
 fn json_endpoint(method: &Method, path: &str) -> bool {
     *method == Method::Post
         && (path == "/signin/confirm" || path == "/token" || path.starts_with("/passkeys/"))
@@ -214,7 +206,6 @@ pub(super) async fn prune(env: &Env) -> Result<()> {
         db.prune().await?;
         if enabled && mail::enabled(env) {
             let settings = Settings::load(env)?;
-            // Each batch has its own delivery timeout. Stop claiming work after 20 seconds.
             let deadline = now() + 20;
             while now() < deadline {
                 if !mail::deliver(&settings.issuer, &settings.signing, &db, true).await? {
@@ -353,8 +344,6 @@ impl Auth<'_> {
         }
     }
 
-    /// Count the outcome of a sign-in attempt that reached verification.
-    /// Rate-limited requests never get this far.
     fn count_signin(&self, result: &Result<Response>) {
         let metric = match result {
             Ok(response) if response.status_code() == 200 => Metric::SigninSucceeded,
@@ -600,14 +589,12 @@ mod edge_tests {
         for stranger in ["stranger@example.test", "owner@example.test.evil", ""] {
             assert!(!closed.allows(stranger), "{stranger}");
         }
-        // No configuration at all is closed, not open.
         assert!(!Invites::parse(None, None, false)
             .unwrap()
             .allows("owner@example.test"));
         assert!(Invites::parse(None, None, true)
             .unwrap()
             .allows("anyone@example.test"));
-        // A malformed entry is a configuration error, never a silent skip.
         assert!(Invites::parse(None, Some("owner@example.test,not-an-email"), false).is_none());
     }
 

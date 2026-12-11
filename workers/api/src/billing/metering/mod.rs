@@ -392,8 +392,6 @@ impl Billing<'_> {
         } else {
             (ledger.retained_bytes(sub, period).await?, None)
         };
-        // Read-only and suspended accounts cannot grow: the limit apps check is the
-        // bytes already retained.
         let limit = if restricted(view) {
             terms.storage_limit_bytes().min(retained_bytes.unwrap_or(0))
         } else {
@@ -429,7 +427,6 @@ impl Billing<'_> {
     }
 }
 
-/// A failed renewal has taken write access away. Exports stay available.
 fn restricted(view: &View<'_>) -> bool {
     matches!(view.access, Some(Access::ReadOnly | Access::Suspended))
 }
@@ -440,7 +437,6 @@ fn monthly_spend_cap(extra_gb: u64, rate_microusd: u64) -> Result<u64> {
 }
 
 fn cap_notice(retained: u64, included: u64, limit: u64) -> Option<u8> {
-    // At a fixed rate, the share of extra capacity is also the share of the monthly spend cap.
     if retained >= limit {
         Some(100)
     } else if u128::from(retained.saturating_sub(included)) * 100

@@ -3,10 +3,6 @@ members = ["crates/core", "crates/kofra-s3", "workers/api"]
 resolver = "2"
 
 [profile.release]
-# The Worker is built for size (WASM-SIZE-BUDGET). The crates on its hot paths keep
-# speed-tuned code: hashing and MACs get faster. P-256 signing stays level. SigV4 presign and JSON still measured
-# about 13% and 27% slower in a wasm microbenchmark (generic code compiles at the
-# Worker's "z"). Re-measure CPU and size before changing a setting.
 opt-level = "z"
 lto = "fat"
 codegen-units = 1

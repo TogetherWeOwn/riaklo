@@ -1,5 +1,3 @@
-"""Check the shell as served by the Worker, including its fallback error page."""
-
 import json
 import os
 import re

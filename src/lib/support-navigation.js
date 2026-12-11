@@ -7,8 +7,6 @@ function isSupportPath(pathname) {
   if (supportPath.test(pathname)) return true;
   if (!pathname.includes('%')) return false;
 
-  // Decode for matching only. Reduce each completed escape in place so
-  // nested encodings take linear work and malformed escapes stay literal.
   const decoded = [];
   for (const char of pathname) {
     decoded.push(char);
@@ -59,7 +57,6 @@ export function supportIntakeHref(flag, origin) {
       return new URL(supportReportPath, url).href;
     }
   } catch {
-    // Missing or malformed configuration leaves the intake link closed.
   }
   return null;
 }

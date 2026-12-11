@@ -112,7 +112,6 @@ pub(super) struct Authorization {
 }
 
 pub(super) fn callback(redirect: &str, pairs: &[(&str, &str)]) -> url::Url {
-    // All callers pass an exact URI from the validated client registry.
     let mut url = Url::parse(redirect).expect("registered callback URI");
     if !pairs.is_empty() {
         url.query_pairs_mut().extend_pairs(pairs);

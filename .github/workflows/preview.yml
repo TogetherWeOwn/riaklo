@@ -1,15 +1,9 @@
 name: Deploy preview
 
-# Labeling a same-repository PR `preview` deploys its web shell to the isolated
-# workers.dev test site `ts-riaklo-pr<n>`, and every later push redeploys it once
-# CI has built it. The PR's own code never runs here: CI (with no secrets) builds
-# the `web-test-site` bundle, and this workflow, which always comes from main,
-# deploys that bundle, as test-site.yml does. Teardown is in preview-cleanup.yml.
 on:
   workflow_run:
     workflows: [CI]
     types: [completed]
-  # The label can land after CI finished.
   pull_request_target:
     types: [labeled]
 
@@ -46,8 +40,6 @@ jobs:
       name: staging
       deployment: false
     steps:
-      # Finds the CI run to deploy and drops stale events: the PR must still be open,
-      # labeled and at the commit CI built, with a bundle that has not expired.
       - id: resolve
         name: Resolve the CI bundle
         env:

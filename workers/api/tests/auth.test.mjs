@@ -81,8 +81,6 @@ test("magic link and passkey issue the same OIDC subject, with one-time grants a
   assert.equal(new URL(page.url()).pathname, "/signin");
   assert.equal(await page.locator("[data-cf-beacon]").count(), 1);
   await assertAccessible(page);
-  // Sign-up is closed: an uninvited address is refused with a request ID and
-  // leaves no account, link or email behind.
   const uninvited = await page.request.post(`${issuer}/signin/email`, {
     headers: { Origin: issuer }, form: { email: "stranger@example.test" },
   });

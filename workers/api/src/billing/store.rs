@@ -48,8 +48,6 @@ impl Store {
         .results()
     }
 
-    /// True while the member's account closure is pending. A closing account
-    /// must not start or renew a paid plan.
     pub async fn closing(&self, sub: &str) -> Result<bool> {
         let rows = self
             .bind(
@@ -63,7 +61,6 @@ impl Store {
         Ok(!rows.is_empty())
     }
 
-    /// True when the account that owns this checkout is closing.
     pub async fn closing_checkout(&self, checkout: &str) -> Result<bool> {
         let rows = self
             .bind(
@@ -157,7 +154,6 @@ impl Store {
         conflicts: &str,
         expires_at: u64,
     ) -> Result<Option<Checkout>> {
-        // Test the pending slot and paid plan overlap in the same write transaction.
         self.bind(
             "INSERT INTO billing_checkouts (id, issuer, sub, plan, monthly_cents, expires_at)
              SELECT ?, ?, ?, ?, ?, ?
@@ -202,8 +198,6 @@ impl Store {
     }
 
     pub async fn fulfill(&self, id: &str, session: &str, subscription: &str) -> Result<bool> {
-        // The Checkout Session is the idempotency key across both repeat
-        // deliveries and distinct Stripe events for the same payment.
         Ok(self
             .bind(
                 include_str!("sql/fulfill.sql"),
@@ -220,8 +214,6 @@ impl Store {
     }
 
     pub async fn close(&self, checkout: &Checkout) -> Result<()> {
-        // Compare the observed IDs. A concurrent attachment or payment must win
-        // over cleanup based on an earlier state.
         self.bind(
             "UPDATE billing_checkouts SET state = 'closed'
              WHERE id = ? AND stripe_session IS ? AND stripe_subscription IS ?",
