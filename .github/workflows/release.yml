@@ -243,6 +243,9 @@ jobs:
           make_latest: ${{ needs.preflight.outputs.make_latest }}
           token: ${{ github.token }}
 
+      # The action keeps a stable release a draft until its assets finish uploading, but publishes a
+      # prerelease first. Consumers react as soon as they see a release, so a prerelease also goes
+      # public only once every asset is attached. Previews stay drafts, because a draft has no git tag.
       - name: Publish prerelease
         if: needs.preflight.outputs.is_prerelease == 'true' && needs.preflight.outputs.release_channel != 'preview'
         env:

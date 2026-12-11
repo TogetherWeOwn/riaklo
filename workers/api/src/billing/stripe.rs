@@ -399,6 +399,7 @@ impl Stripe {
         form: Option<(&str, &str)>,
     ) -> Result<T> {
         let mut init = RequestInit::new();
+        // The status check below rejects redirect responses without forwarding credentials.
         init.with_redirect(RequestRedirect::Manual);
         let headers = Headers::new();
         headers.set("Authorization", &format!("Bearer {}", self.0))?;
@@ -431,6 +432,8 @@ fn renewal_action(status: &str) -> RenewalAction {
     match status {
         "canceled" | "incomplete_expired" => RenewalAction::Skip,
         "active" | "trialing" => RenewalAction::EndAtPeriodEnd,
+        // Past due subscriptions are still retried, incomplete ones can still be paid within 23 hours,
+        // and unpaid and paused ones can still be paid or resumed, so they end now.
         _ => RenewalAction::CancelNow,
     }
 }

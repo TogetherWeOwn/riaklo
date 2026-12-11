@@ -105,6 +105,7 @@ impl ListOutput {
                 .map(|object| &mut object.key)
                 .chain(&mut common_prefixes)
             {
+                // Decode form-style spaces before percent escapes so %2B stays a plus.
                 let encoded = value.replace('+', " ");
                 *value = percent_decode_str(&encoded)
                     .decode_utf8()

@@ -13,6 +13,7 @@ use super::{
 const MAX_ATTEMPTS: u64 = 100;
 const CLOCK_SKEW: u64 = 300;
 const WRITE_RETRIES: usize = 3;
+/// Stripe redelivers an event for up to 3 days in live mode.
 const RECEIPT_RETENTION: u64 = 14 * 86_400;
 
 const MAX_ENABLED_AT_SKEW: u64 = 86_400;
