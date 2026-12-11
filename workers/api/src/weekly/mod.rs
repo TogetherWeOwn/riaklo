@@ -201,15 +201,16 @@ fn same(left: &str, right: &str) -> bool {
 
 fn authorized(req: &Request, env: &Env, secret: &str) -> Result<bool> {
     let expected = env.secret(secret)?.to_string();
+    bearer_matches(&expected, req.headers().get("authorization")?.as_deref())
+}
+
+fn bearer_matches(expected: &str, header: Option<&str>) -> Result<bool> {
     if expected.len() < MIN_TOKEN {
         return Err(worker::Error::RustError("weekly token".into()));
     }
-    Ok(req
-        .headers()
-        .get("authorization")?
-        .as_deref()
+    Ok(header
         .and_then(|value| value.strip_prefix("Bearer "))
-        .is_some_and(|token| same(token, &expected)))
+        .is_some_and(|token| same(token, expected)))
 }
 
 #[derive(Deserialize)]
@@ -321,10 +322,31 @@ mod tests {
     }
 
     #[test]
-    fn tokens_compare_exactly() {
-        assert!(same("a".repeat(40).as_str(), &"a".repeat(40)));
-        assert!(!same("a".repeat(40).as_str(), &"a".repeat(39)));
-        assert!(!same("", "a"));
+    fn tokens_compare_exactly_and_short_secrets_fail_closed() {
+        let secret = "a".repeat(48);
+        let bearer = |token: &str| format!("Bearer {token}");
+        assert!(matches!(
+            bearer_matches(&secret, Some(&bearer(&secret))),
+            Ok(true)
+        ));
+        for header in [
+            None,
+            Some(secret.clone()),
+            Some(bearer(&secret[1..])),
+            Some(bearer("")),
+        ] {
+            assert!(
+                matches!(bearer_matches(&secret, header.as_deref()), Ok(false)),
+                "{header:?}"
+            );
+        }
+        for short in [String::new(), "short".into(), "a".repeat(31)] {
+            assert!(
+                bearer_matches(&short, Some(&bearer(&short))).is_err(),
+                "{short:?}"
+            );
+            assert!(bearer_matches(&short, None).is_err(), "{short:?}");
+        }
     }
 
     #[test]
