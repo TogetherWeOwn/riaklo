@@ -1,4 +1,4 @@
-"""Deploy the built core API to production or its test site."""
+"""Deploy the built core API to production."""
 
 import argparse
 import json
@@ -32,18 +32,16 @@ def cloudflare(method, path, body=None, *, statuses=(200,)):
     return status, envelope.get("result")
 
 
-def config_for(target, sha):
+def config_for(sha):
     root = tomllib.loads((API / "wrangler.toml").read_text())
-    settings = root.pop("env")[target]
+    settings = root.pop("env")["production"]
     root.pop("build")
     app = root["vars"]["APP_NAME"]
     config = root | settings
     config["vars"].update(APP_NAME=app, GIT_SHA=sha)
-    if config["preview_urls"] or config["workers_dev"] != (target == "test"):
-        raise RuntimeError("The core API release config must keep previews off and workers.dev for the test site only")
-    if target == "test" and config["routes"]:
-        raise RuntimeError("The core API test site must not declare routes")
-    if target == "production" and config["routes"] and production_host(config) is None:
+    if config["preview_urls"] or config["workers_dev"]:
+        raise RuntimeError("The core API production config must keep previews and workers.dev off")
+    if config["routes"] and production_host(config) is None:
         raise RuntimeError("Production may declare only one exact Custom Domain hostname route")
     if config["vars"]["AUTH_ENABLED"] != "false":
         raise RuntimeError("Account sign-in requires the live launch release")
@@ -171,45 +169,13 @@ def smoke(url, sha, attempts=12):
     raise RuntimeError(f"{url} error response did not expose a matching request ID")
 
 
-def deploy_test(config, sha):
-    name = config["name"]
-    database = config["d1_databases"][0]
-    site = re.fullmatch(r"(ts-[a-z0-9]+-[a-z0-9]+)-api", name)
-    if not site or database["database_name"] != f"{site[1]}-db":
-        raise RuntimeError("The test Worker and D1 database must share an isolated test-site key")
-    _, host = cloudflare("GET", "workers/subdomain")
-    subdomain = host.get("subdomain", "")
-    if not re.fullmatch(r"[a-z0-9-]+", subdomain):
-        raise RuntimeError("The Cloudflare account needs a workers.dev subdomain")
-    script = f"workers/scripts/{name}"
-    status, _ = cloudflare("GET", f"{script}/settings", statuses=(200, 404))
-    if status != 404:
-        raise RuntimeError("The test Worker name is already in use")
-    database_id = None
-    try:
-        _, created = cloudflare("POST", "d1/database", {"name": database["database_name"]}, statuses=(200, 201))
-        database_id = str(uuid.UUID(created["uuid"]))
-        deploy(config, database_id)
-        smoke(f"https://{name}.{subdomain}.workers.dev", sha)
-    finally:
-        if database_id is not None:
-            try:
-                cloudflare("DELETE", script, statuses=(200, 204, 404))
-            finally:
-                cloudflare("DELETE", f"d1/database/{database_id}", statuses=(200, 204, 404))
-    print(f"Removed the test Worker and its D1 database ({site[1]}).", flush=True)
-
-
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("target", choices=("test", "production"))
     parser.add_argument("--dry-run", action="store_true", help="Validate the Worker bundle and config offline")
     args = parser.parse_args()
-    target = args.target
     sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
-    if target == "production":
-        check_production_flags(ROOT, sha, os.environ.get("RELEASE_RECORD", ""), os.environ)
-    config = config_for(target, sha)
+    check_production_flags(ROOT, sha, os.environ.get("RELEASE_RECORD", ""), os.environ)
+    config = config_for(sha)
     if not (API / config["main"]).is_file():
         raise RuntimeError("The built API Worker is missing")
     (API / ".wrangler").mkdir(exist_ok=True)
@@ -218,9 +184,6 @@ def main():
         return
     if not list((API / config["d1_databases"][0]["migrations_dir"]).glob("*.sql")):
         raise RuntimeError("The API D1 migration files are missing")
-    if target == "test":
-        deploy_test(config, sha)
-        return
     ref = os.environ.get("GITHUB_REF", "")
     if (ref != "refs/heads/main"
             or os.environ.get("GITHUB_SHA") != sha

@@ -29,17 +29,12 @@ class ProductionHostTest(unittest.TestCase):
 
 class ConfigTest(unittest.TestCase):
     def test_production_declares_its_custom_domain_and_keeps_the_pins(self):
-        config = release.config_for("production", SHA)
+        config = release.config_for(SHA)
         self.assertIsNotNone(release.production_host(config))
         self.assertFalse(config["workers_dev"])
         self.assertFalse(config["preview_urls"])
         self.assertEqual(config["vars"]["AUTH_ENABLED"], "false")
         self.assertEqual(config["vars"]["SIGNUP_OPEN"], "false")
-
-    def test_test_site_stays_on_workers_dev_without_routes(self):
-        config = release.config_for("test", SHA)
-        self.assertTrue(config["workers_dev"])
-        self.assertEqual(config["routes"], [])
 
 
 class ProductionDatabaseTest(unittest.TestCase):

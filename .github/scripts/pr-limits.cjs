@@ -328,4 +328,4 @@ async function enforceOpenLimit({ github, context, core, dryRun }) {
   core.info(`PR #${pr.number}: closed, ${author} has ${others} other open PRs.`);
 }
 
-module.exports = { decide, enforceOpenLimit, parseExemptions, sweep };
+module.exports = { enforceOpenLimit, sweep };

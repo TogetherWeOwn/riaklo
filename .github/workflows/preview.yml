@@ -24,7 +24,7 @@ jobs:
         github.event.label.name == 'preview' &&
         github.event.pull_request.head.repo.full_name == github.repository
       )
-    runs-on: ${{ vars.CI_HEAVY_RUNNER == 'boat' && 'boat' || 'ubuntu-24.04' }}
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     # Job-level so that events which skip the job never take the group's pending
     # slot, which would drop a queued teardown.

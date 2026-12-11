@@ -10,5 +10,5 @@ python3 -B .github/scripts/wasm_budget.py check
 npm run build
 
 CLOUDFLARE_API_TOKEN="${CORE_API_CLOUDFLARE_API_TOKEN:-$CLOUDFLARE_API_TOKEN}" \
-  python3 -B .github/scripts/deploy_core_api.py production
+  python3 -B .github/scripts/deploy_core_api.py
 bash scripts/deploy-web.sh production
