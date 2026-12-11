@@ -96,6 +96,15 @@ def production_database_id(name):
     return database_id
 
 
+def require_production_workflow(env, sha):
+    ref = env.get("GITHUB_REF", "")
+    if (ref != "refs/heads/main"
+            or env.get("GITHUB_SHA") != sha
+            or env.get("GITHUB_WORKFLOW_REF") !=
+            f"{env.get('GITHUB_REPOSITORY')}/.github/workflows/deploy-production.yml@{ref}"):
+        raise RuntimeError("Deploy production through the deploy-production workflow")
+
+
 def record_rollback_point(name):
     status, deployments = cloudflare("GET", f"workers/scripts/{name}/deployments", statuses=(200, 404))
     if status == 404:
@@ -184,12 +193,7 @@ def main():
         return
     if not list((API / config["d1_databases"][0]["migrations_dir"]).glob("*.sql")):
         raise RuntimeError("The API D1 migration files are missing")
-    ref = os.environ.get("GITHUB_REF", "")
-    if (ref != "refs/heads/main"
-            or os.environ.get("GITHUB_SHA") != sha
-            or os.environ.get("GITHUB_WORKFLOW_REF") !=
-            f"{os.environ.get('GITHUB_REPOSITORY')}/.github/workflows/deploy-production.yml@{ref}"):
-        raise RuntimeError("Deploy production through the deploy-production workflow")
+    require_production_workflow(os.environ, sha)
     database_id = production_database_id(config["d1_databases"][0]["database_name"])
     record_rollback_point(config["name"])
     deploy(config, database_id)

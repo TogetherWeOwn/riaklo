@@ -63,6 +63,14 @@ for (const { file, text } of workflows) {
     }
   });
 
+  test(`${file}: a job in the production environment runs only on main`, () => {
+    for (const [name, block] of Object.entries(jobs(text))) {
+      if (!/^ {4}environment:(?: *production| *\n {6}name: *production) *$/m.test(header(block))) continue;
+      const condition = /^ {4}if:(.*(?:\n {6}.*)*)/m.exec(header(block))?.[1] ?? "";
+      assert.match(condition, /github\.ref == 'refs\/heads\/main'/, `${name} could deploy another branch to production`);
+    }
+  });
+
   if (/^\s*pull_request_target:/m.test(text)) {
     test(`${file}: pull_request_target never checks out the pull request's code`, () => {
       assert.doesNotMatch(

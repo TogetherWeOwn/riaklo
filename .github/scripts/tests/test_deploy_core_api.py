@@ -37,6 +37,31 @@ class ConfigTest(unittest.TestCase):
         self.assertEqual(config["vars"]["SIGNUP_OPEN"], "false")
 
 
+class ProductionWorkflowTest(unittest.TestCase):
+    MAIN_RUN = {
+        "GITHUB_REF": "refs/heads/main",
+        "GITHUB_SHA": SHA,
+        "GITHUB_REPOSITORY": "owner/repo",
+        "GITHUB_WORKFLOW_REF": "owner/repo/.github/workflows/deploy-production.yml@refs/heads/main",
+    }
+
+    def test_accepts_the_production_workflow_on_mains_own_commit(self):
+        release.require_production_workflow(self.MAIN_RUN, SHA)
+
+    def test_refuses_any_other_branch_commit_or_workflow(self):
+        for overrides in (
+            {"GITHUB_REF": "refs/heads/feature",
+             "GITHUB_WORKFLOW_REF": "owner/repo/.github/workflows/deploy-production.yml@refs/heads/feature"},
+            {"GITHUB_SHA": "b" * 40},
+            {"GITHUB_WORKFLOW_REF": "owner/repo/.github/workflows/ci.yml@refs/heads/main"},
+            {"GITHUB_WORKFLOW_REF": "fork/repo/.github/workflows/deploy-production.yml@refs/heads/main"},
+        ):
+            with self.subTest(overrides=overrides), self.assertRaises(RuntimeError):
+                release.require_production_workflow({**self.MAIN_RUN, **overrides}, SHA)
+        with self.assertRaises(RuntimeError):
+            release.require_production_workflow({}, SHA)
+
+
 class ProductionDatabaseTest(unittest.TestCase):
     def run_with(self, replies, env_overrides=None):
         calls = []
