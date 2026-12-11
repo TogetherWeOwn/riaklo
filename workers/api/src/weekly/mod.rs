@@ -84,12 +84,11 @@ impl Recorder {
         if !metric.valid_dimension(dimension) {
             return Err(worker::Error::RustError("invalid counter".into()));
         }
-        let key = hex::encode(Sha256::digest(format!("{}:{event}", metric.key())));
         statement(
             &self.0,
             include_str!("sql/once.sql"),
             &[
-                key.into(),
+                once_key(metric, event).into(),
                 Week::containing(now_seconds()).key().into(),
                 metric.key().into(),
                 dimension.into(),
@@ -105,6 +104,10 @@ impl Recorder {
             let _ = self.add(metric, &dimension).await;
         });
     }
+}
+
+fn once_key(metric: Metric, event: &str) -> String {
+    hex::encode(Sha256::digest(format!("{}:{event}", metric.key())))
 }
 
 #[derive(Deserialize)]
@@ -306,6 +309,15 @@ mod tests {
         ] {
             assert_eq!(error_metric(status, route), None, "{status} {route}");
         }
+    }
+
+    #[test]
+    fn a_once_event_is_stored_only_as_a_digest() {
+        let event = "cs_test_a1";
+        let key = once_key(Metric::UpgradeCompleted, event);
+        assert_eq!(key.len(), 64);
+        assert!(key.bytes().all(|byte| byte.is_ascii_hexdigit()));
+        assert!(!key.contains(event));
     }
 
     #[test]
