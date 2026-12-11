@@ -49,6 +49,9 @@ jobs:
       - name: Require rollback-safe migrations
         run: node .github/scripts/check-migrations.cjs
 
+      - name: Keep test-site deletes in the sweep
+        run: bash .github/scripts/check-test-site-deletes.sh
+
   lint:
     name: Lint
     runs-on: ubuntu-24.04
