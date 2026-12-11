@@ -100,6 +100,18 @@ test("release.yml: a preview release stays a draft and is never announced", () =
   }
 });
 
+test("pr-limits.yml: nothing is written until PR_LIMITS_ENFORCE is true", () => {
+  const { text } = workflows.find((w) => w.file === "pr-limits.yml");
+  const callers = Object.values(jobs(text))
+    .flatMap(steps)
+    .filter((step) => step.includes("pr-limits.cjs"));
+  assert.ok(callers.length > 0, "pr-limits.yml no longer runs pr-limits.cjs");
+  for (const step of callers) {
+    assert.match(step, /DRY_RUN: \$\{\{ vars\.PR_LIMITS_ENFORCE != 'true' (?:\|\||\}\})/);
+    assert.match(step, /dryRun: process\.env\.DRY_RUN === "true"/);
+  }
+});
+
 test("every job that checks out code does not keep the token unless it pushes", () => {
   for (const { file, text } of workflows) {
     for (const [name, block] of Object.entries(jobs(text))) {
