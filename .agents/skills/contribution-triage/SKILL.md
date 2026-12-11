@@ -95,8 +95,6 @@ scope and behavioral claims; leave the full correctness, security, and performan
   as the guide requires them. Do not demand unrelated evidence or repo-wide tests. An unavailable local
   platform does not defeat adequate contributor evidence. Do not infer fabrication or AI authorship
   from writing style, suspicion, or a check you cannot reproduce.
-- Under [models](../../../CONTRIBUTING.md#models), use only the model and harness the PR names,
-  usually in its closing attribution line.
 
 Bans in the guide are a maintainer decision. Report suspected spam to maintainers; do not ban or
 threaten a ban.

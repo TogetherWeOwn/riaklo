@@ -11,7 +11,7 @@
 ## Working on Riaklo
 
 Start with the [development runbook](./operations/00_development.md),
-[contribution policy](../CONTRIBUTING.md), and [trademark policy](../TRADEMARK.md).
+[contribution policy](../CONTRIBUTING.md), and [trademark policy](../README.md#trademarks).
 
 Internal docs preserve architectural decisions, trust boundaries, conventions, and cross-cutting
 traps that the source alone does not explain. Most code changes do not need an internal
