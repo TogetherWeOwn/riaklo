@@ -112,6 +112,25 @@ test("pr-limits.yml: nothing is written until PR_LIMITS_ENFORCE is true", () => 
   }
 });
 
+test("a github-script step that retries makes only read calls", () => {
+  const writeCall =
+    /(?<!core)\.(?:create|update|delete|remove|add|merge|upload|set)[A-Z]\w*\(|mutation\s*[{(]|request\(\s*["'`](?:POST|PUT|PATCH|DELETE)\b/;
+  for (const { file, text } of workflows) {
+    for (const [name, block] of Object.entries(jobs(text))) {
+      for (const step of steps(block)) {
+        if (!/uses: actions\/github-script@/.test(step) || !/^ +retries:/m.test(step)) continue;
+        const sources = [["inline script", step]];
+        for (const [, path] of step.matchAll(/require\(["']\.\/(\.github\/scripts\/[\w.-]+)["']\)/g)) {
+          sources.push([path, readFileSync(join(__dirname, "..", "..", path), "utf8")]);
+        }
+        for (const [source, code] of sources) {
+          assert.doesNotMatch(code, writeCall, `${file} ${name}: ${source} writes, and retries would repeat the write`);
+        }
+      }
+    }
+  }
+});
+
 test("every job that checks out code does not keep the token unless it pushes", () => {
   for (const { file, text } of workflows) {
     for (const [name, block] of Object.entries(jobs(text))) {
