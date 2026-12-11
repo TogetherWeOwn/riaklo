@@ -257,7 +257,9 @@ export async function assertSuite(request, issuer, fixture, execute, rumToken) {
   await html(await submit({ action: "activate", quote_id: "missing" }), 409);
   const estimate = { action: "quote", extra_storage_gb: "20" };
   await html(await submit(estimate, stranger, "https://other.example.test"), 403);
-  await html(await submit(estimate, stranger, issuer, "bad-csrf"), 403);
+  // Miniflare's rate-limit windows align to the wall clock, so 121 posts
+  // within a minute put at least 61 into one 60-request window.
+  for (let i = 0; i <= 120; i++) await html(await submit(estimate, stranger, issuer, "bad-csrf"), 403);
   const quotePage = async () => html(await submit(estimate));
   const quotePageHtml = await quotePage();
   for (const text of ["Review metered storage", "100 GB", "$0.05", "$0.00", "$1.00", "Confirm and turn on metered storage"]) {
