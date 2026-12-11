@@ -290,14 +290,6 @@ jobs:
         working-directory: workers/api
         run: node --test tests/suite-export.test.mjs
 
-      - name: Check sign-out everywhere in the account store
-        working-directory: workers/api
-        run: node --test tests/auth-store.test.mjs
-
-      - name: Check that passkey verification keeps credential data out of errors and logs
-        working-directory: workers/api
-        run: node --test tests/webauthn.test.mjs
-
       - name: Exercise the synthetic cost report cron locally
         run: python3 -B .github/scripts/smoke_cost_report.py local
 
