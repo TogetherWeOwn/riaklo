@@ -196,6 +196,14 @@ test('only the four report fields reach staff, and case operations are audited a
   const notice = await fetch('/cdn-cgi/local/scheduled');
   assert.equal(notice.status, 200, await notice.text());
   assert.ok(await db.prepare('SELECT notified_at FROM support_cases WHERE id = ?').bind(id).first('notified_at'));
+  const outbox = await (await fetch('/cdn-cgi/local/explorer/api/local/email/sending')).json();
+  assert.equal(outbox.result.length, 1);
+  const email = await fetch('/cdn-cgi/local/explorer/api/local/email/sending?email_id=' + encodeURIComponent(outbox.result[0].messageId));
+  const { result: staffNotice } = await email.json();
+  assert.ok(staffNotice.text);
+  for (const value of Object.values(report)) {
+    assert.ok(!JSON.stringify(staffNotice).includes(value), 'The staff notice carries no report content');
+  }
 
   const exported = await staff({ operation: 'export', id: id.toUpperCase() }, jwt);
   assert.equal(exported.headers.get('content-disposition'), 'attachment; filename="support-report.json"');
