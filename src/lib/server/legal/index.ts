@@ -3,7 +3,7 @@ import configSource from './config.json?raw';
 import previewSource from './preview.json?raw';
 import privacy from './privacy.md?raw';
 import terms from './terms.md?raw';
-import { versionOfTerms } from './acceptance';
+import { termsDigest } from './acceptance';
 import { isLegalDraft, isLegalPreview, renderLegal } from './render';
 
 const config = JSON.parse(configSource);
@@ -11,7 +11,7 @@ const previewConfig = JSON.parse(previewSource);
 const documents = { privacy, terms };
 
 export function termsRevision(appName: string, preview: boolean) {
-  return versionOfTerms([terms, preview ? previewSource : configSource, appName].join('\0'));
+  return termsDigest(terms, preview ? previewSource : configSource, appName);
 }
 
 export function legalDocument(

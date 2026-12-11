@@ -209,9 +209,11 @@ impl Auth<'_> {
             }
             _ => include_str!("../../../../src/lib/server/legal/config.json"),
         };
-        let terms = include_str!("../../../../src/lib/server/legal/terms.md");
-        let content = [terms, config, &self.settings.name].join("\0");
-        format!("{:x}", Sha256::digest(content))
+        terms_digest(
+            include_str!("../../../../src/lib/server/legal/terms.md"),
+            config,
+            &self.settings.name,
+        )
     }
 
     pub(super) async fn logout_page(&self, req: &Request) -> Result<Response> {
@@ -409,10 +411,27 @@ fn document(
     Ok(response)
 }
 
+fn terms_digest(terms: &str, config: &str, name: &str) -> String {
+    format!("{:x}", Sha256::digest([terms, config, name].join("\0")))
+}
+
 pub(super) fn escape(text: &str) -> String {
     text.replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;")
         .replace('"', "&quot;")
         .replace('\'', "&#39;")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn terms_revision_matches_the_web_shell_digest_in_scripts_legal_test() {
+        assert_eq!(
+            terms_digest("terms", "config", "name"),
+            "7b5c855ad22e833f68741ee996c3677ec9e1e54dce8633ba3363cfdb260e0295"
+        );
+    }
 }
