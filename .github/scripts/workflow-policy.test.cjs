@@ -71,12 +71,12 @@ for (const { file, text } of workflows) {
     }
   });
 
-  if (/^\s*pull_request_target:/m.test(text)) {
-    test(`${file}: pull_request_target never checks out the pull request's code`, () => {
+  if (/^\s*(?:pull_request_target|workflow_run):/m.test(text)) {
+    test(`${file}: a pull_request_target or workflow_run workflow never checks out the pull request's code`, () => {
       assert.doesNotMatch(
         text,
-        /ref:\s*\$\{\{\s*github\.event\.pull_request\.head\.(?:sha|ref)/,
-        "pull_request_target runs with secrets; checking out the PR head runs untrusted code with them",
+        /^ *ref:.*(?:github\.(?:head_ref|event\.(?:pull_request\.head\.(?:sha|ref)|workflow_run\.head_(?:sha|branch)))|refs\/pull\/)/m,
+        "this trigger runs with secrets; checking out the PR head runs untrusted code with them",
       );
     });
   }
