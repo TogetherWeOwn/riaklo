@@ -4,7 +4,7 @@ use sha2::{Digest, Sha256};
 use url::Url;
 use worker::{Env, Request, Response, Result, SendEmailBuilder};
 
-use super::protocol::{bounded, callback, parameters, token_shape, Params};
+use super::protocol::{bounded, callback, parameters, token_shape, Params, Registered};
 use super::store::FLOW_TTL;
 use super::{cookie_hash, email, form, redirect_to, set_cookie, Auth, FLOW_COOKIE, SESSION_COOKIE};
 
@@ -240,7 +240,7 @@ impl Auth<'_> {
             }
             params.insert("client_id".into(), hint.aud);
         }
-        if !self.valid_logout(&params) {
+        if self.valid_logout(&params).is_none() {
             return self.page_error("Invalid sign-out request.", 400);
         }
         let mut content = r#"<h1>Sign out</h1><form action="/logout" method="post">"#.to_string();
@@ -262,9 +262,9 @@ impl Auth<'_> {
         let Some(params) = form(req).await? else {
             return self.page_error("Invalid sign-out request.", 400);
         };
-        if !self.valid_logout(&params) {
+        let Some(redirect) = self.valid_logout(&params) else {
             return self.page_error("Invalid sign-out request.", 400);
-        }
+        };
         self.db
             .logout(
                 cookie_hash(req, SESSION_COOKIE)?.as_deref(),
@@ -272,7 +272,7 @@ impl Auth<'_> {
             )
             .await?;
         self.schedule_mail_logout();
-        let mut response = if let Some(redirect) = params.get("post_logout_redirect_uri") {
+        let mut response = if let Some(redirect) = redirect {
             let pairs = params.get("state").map(|state| [("state", state.as_str())]);
             redirect_to(callback(
                 redirect,
@@ -289,15 +289,16 @@ impl Auth<'_> {
         Ok(response)
     }
 
-    fn valid_logout(&self, params: &Params) -> bool {
-        if let Some(redirect) = params.get("post_logout_redirect_uri") {
-            return params
-                .get("client_id")
-                .and_then(|id| self.settings.client(id))
-                .is_some_and(|client| client.post_logout_redirect_uris.contains(redirect))
-                && params.get("state").is_none_or(|state| bounded(state));
-        }
-        !params.contains_key("state")
+    fn valid_logout(&self, params: &Params) -> Option<Option<Registered<'_>>> {
+        let Some(redirect) = params.get("post_logout_redirect_uri") else {
+            return (!params.contains_key("state")).then_some(None);
+        };
+        params
+            .get("client_id")
+            .and_then(|id| self.settings.client(id))
+            .and_then(|client| client.post_logout_redirect(redirect))
+            .filter(|_| params.get("state").is_none_or(|state| bounded(state)))
+            .map(Some)
     }
 
     pub(super) fn page_error(&self, message: &str, status: u16) -> Result<Response> {

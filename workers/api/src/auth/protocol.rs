@@ -62,6 +62,25 @@ pub(super) struct Client {
     pub allow_refresh: bool,
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct Registered<'a>(&'a str);
+
+impl Client {
+    pub fn redirect(&self, uri: &str) -> Option<Registered<'_>> {
+        self.redirect_uris
+            .iter()
+            .find(|allowed| *allowed == uri)
+            .map(|allowed| Registered(allowed))
+    }
+
+    pub fn post_logout_redirect(&self, uri: &str) -> Option<Registered<'_>> {
+        self.post_logout_redirect_uris
+            .iter()
+            .find(|allowed| *allowed == uri)
+            .map(|allowed| Registered(allowed))
+    }
+}
+
 pub(super) fn issuer(value: &str) -> Option<Url> {
     let url = Url::parse(value).ok()?;
     (url.scheme() == "https" && url.origin().ascii_serialization() == value).then_some(url)
@@ -111,8 +130,8 @@ pub(super) struct Authorization {
     pub challenge: String,
 }
 
-pub(super) fn callback(redirect: &str, pairs: &[(&str, &str)]) -> url::Url {
-    let mut url = Url::parse(redirect).expect("registered callback URI");
+pub(super) fn callback(redirect: Registered<'_>, pairs: &[(&str, &str)]) -> url::Url {
+    let mut url = Url::parse(redirect.0).expect("registered callback URI");
     if !pairs.is_empty() {
         url.query_pairs_mut().extend_pairs(pairs);
     }
