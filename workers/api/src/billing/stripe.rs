@@ -6,7 +6,7 @@ use worker::{
     wasm_bindgen::JsValue, Fetch, Headers, Method, Request, RequestInit, RequestRedirect, Result,
 };
 
-use super::{unavailable, Checkout};
+use super::{store::Attached, unavailable, Checkout};
 
 const API: &str = "https://api.stripe.com/v1";
 pub(super) const VERSION: &str = "2025-02-24.acacia";
@@ -57,7 +57,7 @@ impl Session {
                 .is_none_or(|id| id == &self.id)
     }
 
-    pub fn open_url(&self) -> Option<Url> {
+    pub fn open_url(&self) -> Option<CheckoutUrl> {
         let url = Url::parse(self.url.as_deref()?).ok()?;
         (self.status == "open"
             && url.origin().ascii_serialization() == "https://checkout.stripe.com"
@@ -67,7 +67,15 @@ impl Session {
                 .path_segments()
                 .and_then(|mut segments| segments.next_back())
                 == Some(self.id.as_str()))
-        .then_some(url)
+        .then_some(CheckoutUrl(url))
+    }
+}
+
+pub(super) struct CheckoutUrl(Url);
+
+impl CheckoutUrl {
+    pub fn attached(self, _: Attached) -> Url {
+        self.0
     }
 }
 

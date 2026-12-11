@@ -33,6 +33,8 @@ pub(super) struct Dunning {
 
 pub(super) struct Store(pub D1Database);
 
+pub(super) struct Attached(());
+
 impl Store {
     fn bind(&self, sql: &str, values: &[JsValue]) -> Result<D1PreparedStatement> {
         self.0.prepare(sql).bind(values)
@@ -155,13 +157,7 @@ impl Store {
         expires_at: u64,
     ) -> Result<Option<Checkout>> {
         self.bind(
-            "INSERT INTO billing_checkouts (id, issuer, sub, plan, monthly_cents, expires_at)
-             SELECT ?, ?, ?, ?, ?, ?
-             WHERE NOT EXISTS (
-                 SELECT 1 FROM billing_checkouts WHERE issuer = ? AND sub = ?
-                   AND (state = 'pending' OR (state = 'paid'
-                     AND instr(?, '|' || COALESCE(active_plan, plan) || '|') > 0))
-             ) RETURNING id, plan, monthly_cents, expires_at, stripe_session, stripe_subscription",
+            include_str!("sql/reserve.sql"),
             &[
                 crate::auth::random_token()?.into(),
                 issuer.into(),
@@ -178,7 +174,7 @@ impl Store {
         .await
     }
 
-    pub async fn attach(&self, id: &str, session: &str, now: u64) -> Result<bool> {
+    pub async fn attach(&self, id: &str, session: &str, now: u64) -> Result<Option<Attached>> {
         Ok(self
             .bind(
                 "UPDATE billing_checkouts SET stripe_session = ?
@@ -194,7 +190,7 @@ impl Store {
             )?
             .first::<String>(Some("id"))
             .await?
-            .is_some())
+            .map(|_| Attached(())))
     }
 
     pub async fn fulfill(&self, id: &str, session: &str, subscription: &str) -> Result<bool> {
@@ -215,8 +211,7 @@ impl Store {
 
     pub async fn close(&self, checkout: &Checkout) -> Result<()> {
         self.bind(
-            "UPDATE billing_checkouts SET state = 'closed'
-             WHERE id = ? AND stripe_session IS ? AND stripe_subscription IS ?",
+            include_str!("sql/close_checkout.sql"),
             &[
                 checkout.id.as_str().into(),
                 nullable(checkout.stripe_session.as_deref()),

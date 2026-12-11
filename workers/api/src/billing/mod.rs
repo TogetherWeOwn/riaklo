@@ -355,11 +355,11 @@ impl<'a> Billing<'a> {
             return self.error("checkout_pending", 409);
         }
         let url = session.open_url().ok_or_else(unavailable)?;
-        if !self.db.attach(&checkout.id, &session.id, now()).await? {
+        let Some(attached) = self.db.attach(&checkout.id, &session.id, now()).await? else {
             return self.error("checkout_pending", 409);
-        }
+        };
         self.count_once(Metric::UpgradeStarted, &checkout.id).await;
-        Response::from_json(&json!({ "url": url.as_str() }))
+        Response::from_json(&json!({ "url": url.attached(attached).as_str() }))
     }
 
     async fn webhook(&self, req: &mut Request) -> Result<Response> {

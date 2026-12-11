@@ -37,6 +37,36 @@ test("a Checkout Session grants one subscription across deliveries and cancellat
     db.close();
 });
 
+test("a checkout takes the one pending slot and never overlaps a paid plan", () => {
+    const db = billingDatabase();
+    const issuer = "https://issuer.example.test";
+    const reserve = db.prepare(sql("../src/billing/sql/reserve.sql"));
+    const start = (id, plan, conflicts) =>
+        reserve.get(id, issuer, "subject", plan, 600, 3600, issuer, "subject", conflicts)?.id;
+    assert.equal(start("second", "docs", "|docs|"), undefined);
+    db.prepare(sql("../src/billing/sql/fulfill.sql"))
+        .get("sub_fixture", "checkout", "cs_test_fixture", "sub_fixture");
+    assert.equal(start("overlap", "drive", "|drive|bundle|"), undefined);
+    assert.equal(start("docs", "docs", "|docs|"), "docs");
+    db.close();
+});
+
+test("an expired checkout closes only in the state its caller observed", () => {
+    const db = billingDatabase();
+    const close = db.prepare(sql("../src/billing/sql/close_checkout.sql"));
+    const state = db.prepare("SELECT state FROM billing_checkouts WHERE id = ?");
+    assert.equal(close.run("checkout", null, null).changes, 0);
+    db.prepare(sql("../src/billing/sql/fulfill.sql"))
+        .get("sub_fixture", "checkout", "cs_test_fixture", "sub_fixture");
+    assert.equal(close.run("checkout", "cs_test_fixture", null).changes, 0);
+    assert.equal(state.get("checkout").state, "paid");
+    db.exec(`INSERT INTO billing_checkouts (id, issuer, sub, plan, monthly_cents, expires_at)
+        VALUES ('expired', 'https://issuer.example.test', 'subject', 'docs', 500, 0)`);
+    assert.equal(close.run("expired", null, null).changes, 1);
+    assert.equal(state.get("expired").state, "closed");
+    db.close();
+});
+
 test("duplicate events and racing snapshots leave one receipt and preserve export", () => {
     const db = billingDatabase();
     db.prepare(sql("../src/billing/sql/fulfill.sql"))
