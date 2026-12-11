@@ -86,3 +86,39 @@ test("every job that checks out code does not keep the token unless it pushes", 
     }
   }
 });
+
+const triggers = (text) =>
+  new Set([...(/^on:\s*\n((?:[ #].*\n|\n)*)/m.exec(text)?.[1] ?? "").matchAll(/^  ([a-z_]+):/gm)].map((m) => m[1]));
+const holdsCredentials = (block) => /^ {4}environment:/m.test(block) || /secrets[.[(]|toJSON\(secrets\)/.test(block);
+
+for (const { file, text } of workflows) {
+  const on = triggers(text);
+
+  if (on.has("pull_request")) {
+    test(`${file}: a pull_request workflow holds no credentials`, () => {
+      for (const [name, block] of Object.entries(jobs(text))) {
+        assert.ok(
+          !holdsCredentials(block),
+          `${name} runs on pull_request, where the PR controls this workflow file and every script it runs, ` +
+            `yet it uses an environment or secrets. Deploy from a workflow_run or main-only workflow that ` +
+            `downloads CI's artifact instead (see .github/workflows/preview.yml).`,
+        );
+      }
+    });
+  }
+
+  test(`${file}: only credential-free pull_request jobs may pick a runner by expression`, () => {
+    for (const [name, block] of Object.entries(jobs(text))) {
+      const runsOn = /^ {4}runs-on:\s*(.+)$/m.exec(header(block))?.[1] ?? "";
+      if (!runsOn.includes("${{")) continue;
+      const prOnly = /^\$\{\{\s*github\.event_name == 'pull_request' &&/.test(runsOn);
+      assert.ok(
+        prOnly && !holdsCredentials(block),
+        `${name}: runs-on picks a runner by expression, but the job ` +
+          (holdsCredentials(block) ? "holds credentials" : `also runs on ${[...on].join(", ")}`) +
+          `. A self-hosted pool also runs PR code, so use ubuntu-24.04 here; route only ` +
+          `"github.event_name == 'pull_request' && ..." jobs with no secrets to the pool.`,
+      );
+    }
+  });
+}
