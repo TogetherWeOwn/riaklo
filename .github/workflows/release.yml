@@ -65,38 +65,8 @@ jobs:
         with:
           retries: 3
           script: |
-            const {
-              assertCommitIsLive,
-              assertCommitOnDefaultBranch,
-              assertReleaseSource,
-              isCommitLive,
-              shouldReleaseNightly,
-              resolveLatestNightlyCommit,
-            } = require('./.github/scripts/check-nightly-release.cjs');
-
-            const dispatchChannel = process.env.DISPATCH_CHANNEL || 'preview';
-            const releaseChannel = context.eventName === 'schedule'
-              ? 'nightly'
-              : context.eventName === 'workflow_dispatch'
-                ? dispatchChannel
-                : 'stable';
-
-            await assertReleaseSource({ github, context, releaseChannel });
-
-            if (context.eventName === 'schedule') {
-              const live = await isCommitLive({ github, context, sha: context.sha });
-              core.setOutput('has_changes', live && await shouldReleaseNightly({ github, context, core }));
-              core.setOutput('ref', context.sha);
-            } else if (context.eventName === 'workflow_dispatch' && dispatchChannel === 'stable') {
-              const { tag, sha, version } = await resolveLatestNightlyCommit({ github, context, core });
-              await assertCommitOnDefaultBranch({ github, context, sha });
-              core.notice(`Stable release tags ${sha}, the commit of ${tag}.`);
-              core.setOutput('ref', sha);
-              core.setOutput('nightly_version', version);
-            } else {
-              if (releaseChannel !== 'preview') await assertCommitIsLive({ github, context, sha: context.sha });
-              core.setOutput('ref', context.sha);
-            }
+            const { resolveReleaseCommit } = require('./.github/scripts/check-nightly-release.cjs');
+            await resolveReleaseCommit({ github, context, core, dispatchChannel: process.env.DISPATCH_CHANNEL });
 
   preflight:
     name: Preflight

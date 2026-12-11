@@ -10,6 +10,7 @@ const {
   isCommitLive,
   isNightlyTag,
   resolveLatestNightlyCommit,
+  resolveReleaseCommit,
   shouldReleaseNightly,
 } = require("./check-nightly-release.cjs");
 
@@ -208,3 +209,51 @@ for (const statuses of [[], [{ context: DEPLOY_STATUS, state: "pending" }], [{ c
     await assert.rejects(assertCommitIsLive(fixture), /not live/);
   });
 }
+
+function releaseRunFixture({ eventName, ref = "refs/heads/main", deployState }) {
+  const outputs = {};
+  return {
+    outputs,
+    options: {
+      context: {
+        eventName,
+        payload: { repository: { default_branch: "main" } },
+        ref,
+        repo: { owner: "example", repo: "app" },
+        sha: "candidate",
+      },
+      core: { info() {}, notice() {}, setOutput: (name, value) => (outputs[name] = value) },
+      github: {
+        rest: {
+          repos: {
+            compareCommitsWithBasehead: async () => ({ data: { status: "ahead" } }),
+            getCombinedStatusForRef: async () => ({
+              data: { statuses: deployState ? [{ context: DEPLOY_STATUS, state: deployState }] : [] },
+            }),
+          },
+        },
+        graphql: async () => ({
+          repository: { releases: { nodes: [], pageInfo: { hasNextPage: false, endCursor: null } } },
+        }),
+      },
+    },
+  };
+}
+
+for (const [deployState, hasChanges] of [["pending", false], [null, false], ["success", true]]) {
+  test(`a scheduled nightly with deploy status ${deployState ?? "missing"} sets has_changes=${hasChanges}`, async () => {
+    const { options, outputs } = releaseRunFixture({ eventName: "schedule", deployState });
+    await resolveReleaseCommit(options);
+    assert.deepEqual(outputs, { has_changes: hasChanges, ref: "candidate" });
+  });
+}
+
+test("a stable tag push rejects a commit that is not live", async () => {
+  const { options, outputs } = releaseRunFixture({
+    eventName: "push",
+    ref: `refs/tags/${TAG_PREFIX}v1.0.0`,
+    deployState: "pending",
+  });
+  await assert.rejects(resolveReleaseCommit(options), /not live/);
+  assert.deepEqual(outputs, {});
+});

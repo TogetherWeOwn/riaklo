@@ -140,6 +140,29 @@ async function resolveLatestNightlyCommit({ github, context, core }) {
   return { tag, sha: commit.sha, version };
 }
 
+async function resolveReleaseCommit({ github, context, core, dispatchChannel }) {
+  const channel = dispatchChannel || "preview";
+  const releaseChannel =
+    context.eventName === "schedule" ? "nightly" : context.eventName === "workflow_dispatch" ? channel : "stable";
+
+  await assertReleaseSource({ github, context, releaseChannel });
+
+  if (context.eventName === "schedule") {
+    const live = await isCommitLive({ github, context, sha: context.sha });
+    core.setOutput("has_changes", live && (await shouldReleaseNightly({ github, context, core })));
+    core.setOutput("ref", context.sha);
+  } else if (context.eventName === "workflow_dispatch" && channel === "stable") {
+    const { tag, sha, version } = await resolveLatestNightlyCommit({ github, context, core });
+    await assertCommitOnDefaultBranch({ github, context, sha });
+    core.notice(`Stable release tags ${sha}, the commit of ${tag}.`);
+    core.setOutput("ref", sha);
+    core.setOutput("nightly_version", version);
+  } else {
+    if (releaseChannel !== "preview") await assertCommitIsLive({ github, context, sha: context.sha });
+    core.setOutput("ref", context.sha);
+  }
+}
+
 module.exports = {
   DEPLOY_STATUS,
   MINIMUM_RELEASE_GAP_HOURS,
@@ -149,6 +172,7 @@ module.exports = {
   assertReleaseSource,
   isCommitLive,
   isNightlyTag,
+  resolveReleaseCommit,
   shouldReleaseNightly,
   resolveLatestNightlyCommit,
 };
