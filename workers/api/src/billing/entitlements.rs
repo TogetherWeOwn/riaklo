@@ -162,17 +162,17 @@ impl Billing<'_> {
         event: Option<&str>,
         catalog: &Catalog,
     ) -> Result<()> {
-        for _ in 0..3 {
+        super::until_written(async || {
             if let Some(event) = event {
                 if self.db.received(event).await? {
-                    return Ok(());
+                    return Ok(Some(()));
                 }
             }
             let Some(row) = self.db.subscription(&self.issuer, subscription).await? else {
-                return Ok(());
+                return Ok(Some(()));
             };
             if event.is_none() && row.entitlement_revision != 0 {
-                return Ok(());
+                return Ok(Some(()));
             }
             let snapshot = self.stripe.subscription(subscription).await?;
             let plan = if let Some(price) = snapshot.active_price() {
@@ -207,11 +207,13 @@ impl Billing<'_> {
             let grant = Grant::new(&row, plan, snapshot.status(), catalog);
             // Stripe event payloads can arrive out of order. Fetch current
             // state and retry if another fetch committed after our read.
-            if self.db.apply_entitlement(&row, event, grant).await? {
-                return Ok(());
-            }
-        }
-        Err(unavailable())
+            Ok(self
+                .db
+                .apply_entitlement(&row, event, grant)
+                .await?
+                .then_some(()))
+        })
+        .await
     }
 }
 

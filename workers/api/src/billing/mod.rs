@@ -17,6 +17,7 @@ use stripe::{Event, Session, Stripe};
 use suite_core::weekly::Metric;
 
 const CHECKOUT_TTL: u64 = 3600;
+const WRITE_RETRIES: usize = 3;
 const ENTITLEMENTS_V1: &str = "/billing/v1/entitlements";
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, Eq, Ord, PartialEq, PartialOrd)]
@@ -502,6 +503,15 @@ fn now() -> u64 {
 
 fn unavailable() -> Error {
     Error::RustError("billing unavailable".into())
+}
+
+async fn until_written<T>(mut attempt: impl AsyncFnMut() -> Result<Option<T>>) -> Result<T> {
+    for _ in 0..WRITE_RETRIES {
+        if let Some(done) = attempt().await? {
+            return Ok(done);
+        }
+    }
+    Err(unavailable())
 }
 
 fn api_error(code: &str, status: u16, request_id: &str) -> Result<Response> {

@@ -1,3 +1,4 @@
+use futures_util::FutureExt;
 use suite_core::billing::{BillingPeriod, StorageEvent, StorageMeter};
 
 use super::*;
@@ -50,6 +51,28 @@ fn billing_test_routes_open_only_on_a_test_site_or_localhost() {
     ] {
         assert!(!origin(other), "{other}");
     }
+}
+
+#[test]
+fn a_write_that_keeps_losing_its_race_fails_so_stripe_redelivers() {
+    let mut attempts = 0;
+    let lost = until_written(async || {
+        attempts += 1;
+        Ok(None::<()>)
+    })
+    .now_or_never()
+    .unwrap();
+    assert!(lost.is_err());
+    assert_eq!(attempts, WRITE_RETRIES);
+
+    let mut attempts = 0;
+    let won = until_written(async || {
+        attempts += 1;
+        Ok((attempts == WRITE_RETRIES).then_some("written"))
+    })
+    .now_or_never()
+    .unwrap();
+    assert_eq!(won.ok(), Some("written"));
 }
 
 #[test]

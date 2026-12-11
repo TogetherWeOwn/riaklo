@@ -12,7 +12,6 @@ use super::{
 
 const MAX_ATTEMPTS: u64 = 100;
 const CLOCK_SKEW: u64 = 300;
-const WRITE_RETRIES: usize = 3;
 /// Stripe redelivers an event for up to 3 days in live mode.
 const RECEIPT_RETENTION: u64 = 14 * 86_400;
 
@@ -216,7 +215,7 @@ impl Billing<'_> {
             return Ok(false);
         }
         let mut renewal = None;
-        for _ in 0..WRITE_RETRIES {
+        super::until_written(async || {
             let previous = self.cycle(&row.checkout.id).await?;
             let current = super::now();
             let stored = previous.as_ref().map(|(cycle, _)| cycle);
@@ -227,8 +226,8 @@ impl Billing<'_> {
                 });
             }
             match past_due_grace(stored, renewal == Some(true), current) {
-                Grace::Keep => return Ok(true),
-                Grace::Withdraw => return Ok(false),
+                Grace::Keep => return Ok(Some(true)),
+                Grace::Withdraw => return Ok(Some(false)),
                 Grace::OpenCycle => {}
             }
             let Transition::Apply(cycle) =
@@ -252,23 +251,21 @@ impl Billing<'_> {
                 .ok_or_else(unavailable)?
                 .meta()?
                 .and_then(|meta| meta.changes);
-            if changed == Some(1) {
-                return Ok(true);
-            }
-        }
-        Err(unavailable())
+            Ok((changed == Some(1)).then_some(true))
+        })
+        .await
     }
 
     pub(super) async fn dunning_close(&self, checkout: &str) -> Result<()> {
         if !self.dunning_enabled() {
             return Ok(());
         }
-        for _ in 0..WRITE_RETRIES {
+        super::until_written(async || {
             let previous = self.cycle(checkout).await?;
             let Transition::Apply(cycle) =
                 Cycle::closed(previous.as_ref().map(|(cycle, _)| cycle), super::now())
             else {
-                return Ok(());
+                return Ok(Some(()));
             };
             let version = previous.as_ref().map_or(0, |(_, version)| *version);
             let results = self
@@ -286,11 +283,9 @@ impl Billing<'_> {
                 .ok_or_else(unavailable)?
                 .meta()?
                 .and_then(|meta| meta.changes);
-            if changed == Some(1) {
-                return Ok(());
-            }
-        }
-        Err(unavailable())
+            Ok((changed == Some(1)).then_some(()))
+        })
+        .await
     }
 
     fn upsert_statement(
@@ -420,7 +415,7 @@ impl Billing<'_> {
             attempts,
         }: Failure<'_>,
     ) -> Result<()> {
-        for _ in 0..WRITE_RETRIES {
+        super::until_written(async || {
             let seen = self
                 .db
                 .0
@@ -429,7 +424,7 @@ impl Billing<'_> {
                 .first::<String>(Some("id"))
                 .await?;
             if seen.is_some() {
-                return Ok(());
+                return Ok(Some(()));
             }
             let previous = self.cycle(checkout).await?;
             let transition = match kind {
@@ -478,11 +473,9 @@ impl Billing<'_> {
                 .meta()?
                 .and_then(|meta| meta.changes)
                 == Some(1);
-            if recorded {
-                return Ok(());
-            }
-        }
-        Err(unavailable())
+            Ok(recorded.then_some(()))
+        })
+        .await
     }
 }
 
