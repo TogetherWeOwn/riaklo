@@ -491,7 +491,7 @@ impl<'a> Billing<'a> {
 
     async fn count_once(&self, metric: Metric, checkout: &str) {
         if let Some(recorder) = weekly::Recorder::new(self.env) {
-            let _ = recorder.add_once(metric, "", checkout).await;
+            recorder.add_once(metric, "", checkout).await;
         }
     }
 }

@@ -57,7 +57,7 @@ impl Recorder {
         env.d1("ACCOUNTS_DB").ok().map(Self)
     }
 
-    pub(crate) async fn add(&self, metric: Metric, dimension: &str) -> Result<()> {
+    async fn add(&self, metric: Metric, dimension: &str) -> Result<()> {
         if !metric.valid_dimension(dimension) {
             return Err(worker::Error::RustError("invalid counter".into()));
         }
@@ -75,28 +75,19 @@ impl Recorder {
         Ok(())
     }
 
-    pub(crate) async fn add_once(
-        &self,
-        metric: Metric,
-        dimension: &str,
-        event: &str,
-    ) -> Result<()> {
+    pub(crate) async fn add_once(&self, metric: Metric, dimension: &str, event: &str) {
         if !metric.valid_dimension(dimension) {
-            return Err(worker::Error::RustError("invalid counter".into()));
+            return;
         }
-        statement(
-            &self.0,
-            include_str!("sql/once.sql"),
-            &[
-                once_key(metric, event).into(),
-                Week::containing(now_seconds()).key().into(),
-                metric.key().into(),
-                dimension.into(),
-            ],
-        )?
-        .run()
-        .await?;
-        Ok(())
+        let values: [JsValue; 4] = [
+            once_key(metric, event).into(),
+            Week::containing(now_seconds()).key().into(),
+            metric.key().into(),
+            dimension.into(),
+        ];
+        if let Ok(once) = statement(&self.0, include_str!("sql/once.sql"), &values) {
+            let _ = once.run().await;
+        }
     }
 
     pub(crate) fn spawn(self, ctx: &Context, metric: Metric, dimension: String) {
