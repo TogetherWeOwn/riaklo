@@ -131,6 +131,11 @@ test("a github-script step that retries makes only read calls", () => {
   }
 });
 
+test("ci.yml never reruns a failed step", () => {
+  const { text } = workflows.find((w) => w.file === "ci.yml");
+  assert.doesNotMatch(text, /retr(?:y|ies)|rerun|--test-retries/i, "ci.yml reruns a step. Fix a flaky test instead of retrying it.");
+});
+
 test("every job that checks out code does not keep the token unless it pushes", () => {
   for (const { file, text } of workflows) {
     for (const [name, block] of Object.entries(jobs(text))) {
