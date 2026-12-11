@@ -109,7 +109,7 @@ test('every shell route and error renderer serves RUM and stays within its bundl
   const requestErrors = [];
   const runtime = new Miniflare(convertV4MiniflareOptions({ workers: [
     { ...app, name: 'shell' },
-    { ...app, name: 'free-pricing', bindings: { ...app.bindings, PAID_BILLING_ENABLED: 'false', ACCOUNT_SIGNUP_URL: '' } },
+    { ...app, name: 'free-pricing', bindings: { ...app.bindings, PAID_BILLING_ENABLED: 'false', ACCOUNT_SIGNUP_URL: '', NOINDEX: 'true' } },
     { ...app, name: 'unavailable-pricing', bindings: { ...app.bindings, BILLING_CATALOG: '{' } },
     {
       name: 'account-fixture',
@@ -134,12 +134,14 @@ test('every shell route and error renderer serves RUM and stays within its bundl
   for (const [path, title] of Object.entries(publicRoutes)) {
     const response = await get(path);
     assert.equal(response.headers.get('x-app-revision'), revision);
+    assert.equal(response.headers.get('x-robots-tag'), path.startsWith('/support/') ? 'noindex, nofollow' : null, path);
     requestId(response);
     measured[path] = await measure(await htmlPage(response, 200, title));
   }
   const freePricing = await runtime.getWorker('free-pricing');
   const free = await freePricing.fetch(origin + '/pricing', { headers: accept });
   requestId(free);
+  assert.equal(free.headers.get('x-robots-tag'), 'noindex, nofollow');
   assert.match(free.headers.get('cache-control'), /\bno-store\b/);
   const freeHtml = await htmlPage(free, 200, 'Pricing · Shell fixture');
   assert.match(freeHtml, /Free beta/);
