@@ -1,5 +1,7 @@
 import os
+import tomllib
 import unittest
+import urllib.parse
 from unittest import mock
 
 import deploy_core_api as release
@@ -35,6 +37,13 @@ class ConfigTest(unittest.TestCase):
         self.assertFalse(config["preview_urls"])
         self.assertEqual(config["vars"]["AUTH_ENABLED"], "false")
         self.assertEqual(config["vars"]["SIGNUP_OPEN"], "false")
+
+    def test_auth_staging_keeps_local_defaults_until_a_lane_supplies_its_own(self):
+        staging = tomllib.loads((release.API / "wrangler.auth-staging.toml").read_text())
+        self.assertEqual(urllib.parse.urlsplit(staging["vars"]["AUTH_ISSUER"]).hostname, "localhost")
+        self.assertTrue(staging["d1_databases"])
+        for database in staging["d1_databases"]:
+            self.assertEqual(database["database_id"], "00000000-0000-0000-0000-000000000000")
 
 
 class ProductionWorkflowTest(unittest.TestCase):
