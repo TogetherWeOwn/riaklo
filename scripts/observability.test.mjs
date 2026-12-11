@@ -105,7 +105,8 @@ test('every shell route and error renderer serves RUM and stays within its bundl
       CF_WEB_ANALYTICS_TOKEN: token
     }
   };
-  const canary = 'private-name@example.test';
+  // V8 quotes a JSON source shorter than 21 characters whole in its parse error.
+  const canary = 'private@example.test';
   const requestErrors = [];
   const runtime = new Miniflare(convertV4MiniflareOptions({ workers: [
     { ...app, name: 'shell' },
@@ -117,7 +118,7 @@ test('every shell route and error renderer serves RUM and stays within its bundl
       modules: true,
       script: `export default { async fetch(request, env) {
         if (new URL(request.url).pathname !== '/test-log') return env.SHELL.fetch(request);
-        await env.LOG.write('private-name@example.test', 404);
+        await env.LOG.write('private@example.test', 404);
         return new Response(null, { status: 204 });
       } };`,
       serviceBindings: {
@@ -154,8 +155,12 @@ test('every shell route and error renderer serves RUM and stays within its bundl
   assert.match(freeData.headers.get('cache-control'), /\bno-store\b/);
   assert.doesNotMatch(await freeData.text(), /storageRate|otherApps|\$12\.00/);
   const account = await runtime.getWorker('account-fixture');
-  for (const [path, status] of [['/missing', 404], ['/account/sessions', 503]]) {
-    const response = await account.fetch(origin + path, { method: 'POST', body: '{}' });
+  for (const [path, status, body] of [
+    ['/missing', 404, '{}'],
+    ['/account/sessions', 503, JSON.stringify({ view: { sessions: canary }, appName: canary })],
+    ['/account/sessions', 503, canary]
+  ]) {
+    const response = await account.fetch(origin + path, { method: 'POST', body });
     assert.equal(response.status, status);
     assert.equal((await response.json()).requestId, requestId(response, /^[0-9a-f]{32}$/));
   }
