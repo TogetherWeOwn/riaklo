@@ -44,7 +44,6 @@ Most code changes need no doc change. Agents can read the code.
 
 - `docs/internals/` holds architectural decisions and their reasons, constraints that span components, and traps the source does not reveal. Before you add a paragraph, ask what a maintainer would get wrong without it. If reading the code answers the question, leave it out.
 - Do not document every feature, enumerate fields, methods, constants, timeouts or migration numbers, narrate control flow, keep file catalogs or append PR summaries. Anything that can drift will drift. The glossary defines shared words and is not a feature index.
-- A local reason that the code can't show goes in a short comment beside that code.
 - When a documented decision changes, rewrite or remove the old text. Do not append a second account. A new internal page needs a distinct, durable reason to exist.
 - `docs/user/` helps members do things, in the product's voice, with no implementation details or contributor tooling. Say what a feature does, how to start, and what is unintuitive.
 - `docs/operations/` holds maintainer setup, release and debugging runbooks.

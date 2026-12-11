@@ -42,7 +42,6 @@ Every merge to `main` deploys production at once, with no approval or staging st
 - A cost improvement worth doing is done now, even when today's saving is small.
 - Before you call user-facing work done, say which of these applied: a new API field with its migration and contract doc, a member-data change with `docs/privacy/` and the legal pages, a crate change with a new tag, or a doc that the change made inaccurate.
 - Most code changes need no doc change. Before you write one, read [Writing docs](docs/README.md#writing-docs).
-- Default to no comment. Write one only for a constraint, an external quirk or an invariant that the code can't show.
 - Read [SECURITY.md](SECURITY.md) before you audit or triage reports. Do not over-index on dev-mode or maintainer-only features.
 - Open a PR only when the developer asks. One request is one PR. Follow [the PR template](.github/pull_request_template.md).
 - When you babysit a PR, watch it with your forge tooling and end your turn. Verify each bot finding against the source, fix the real ones, and dismiss the rest with a written reason.
