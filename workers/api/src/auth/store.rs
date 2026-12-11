@@ -1,6 +1,7 @@
 use serde::{Deserialize, Serialize};
 use worker::{wasm_bindgen::JsValue, D1Database, D1PreparedStatement, Result};
 
+use super::invites::Invited;
 use super::mail::MailSession;
 use super::protocol::{digest, Authorization, CODE_TTL, TOKEN_TTL};
 use super::{now, random_token};
@@ -281,7 +282,7 @@ impl Store {
         .await
     }
 
-    pub async fn create_magic(&self, flow: &str, email: &str) -> Result<Option<String>> {
+    pub async fn create_magic(&self, flow: &str, email: Invited<'_>) -> Result<Option<String>> {
         let time = now();
         let quota = self
             .scalar::<u32>(
@@ -301,7 +302,7 @@ impl Store {
             &[
                 digest(&token).into(),
                 flow.into(),
-                email.into(),
+                email.as_str().into(),
                 epoch(time + MAGIC_TTL),
             ],
         )?
@@ -323,7 +324,7 @@ impl Store {
         &self,
         flow: &str,
         token: &str,
-        email: &str,
+        email: Invited<'_>,
         terms_version: &str,
     ) -> Result<Option<String>> {
         let valid_link = "token_hash = ?1 AND flow_hash = ?2 AND email = ?3 AND expires_at > ?4
@@ -332,7 +333,7 @@ impl Store {
         let link = [
             digest(token).into(),
             flow.into(),
-            email.into(),
+            email.as_str().into(),
             epoch(now()),
         ];
         let mut create = link.to_vec();

@@ -104,13 +104,13 @@ impl Auth<'_> {
             return self.page_error("This sign-in has expired. Start again.", 400);
         }
 
-        if !self.settings.invites.allows(&address) {
+        let Some(invited) = self.settings.invites.admit(&address) else {
             return self.page_error(
                 "Sign-up is closed while the private beta is invite-only. This email address has not been invited.",
                 403,
             );
-        }
-        let Some(token) = self.db.create_magic(&flow, &address).await? else {
+        };
+        let Some(token) = self.db.create_magic(&flow, invited).await? else {
             return self.page_error("Too many sign-in emails. Try again in a few minutes.", 429);
         };
         let url = format!("{}/signin/confirm#{token}", self.settings.issuer);
@@ -164,13 +164,11 @@ impl Auth<'_> {
         }
         let sub = match &flow {
             Some(flow) => match self.db.magic_email(flow, token).await? {
-                Some(address) if !self.settings.invites.allows(&address) => {
-                    return self.api_error("invalid_link", 400);
-                }
                 Some(address) => {
-                    self.db
-                        .redeem_magic(flow, token, &address, &version)
-                        .await?
+                    let Some(invited) = self.settings.invites.admit(&address) else {
+                        return self.api_error("invalid_link", 400);
+                    };
+                    self.db.redeem_magic(flow, token, invited, &version).await?
                 }
                 None => None,
             },

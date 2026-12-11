@@ -1,6 +1,7 @@
 mod browser;
 mod closures;
 mod export;
+mod invites;
 mod mail;
 mod oidc;
 mod passkeys;
@@ -17,6 +18,7 @@ use url::Url;
 use worker::{Context, Env, Error, Method, Request, Response, Result};
 
 use crate::weekly;
+use invites::Invites;
 use protocol::{digest, token_shape, Client, Params, Signing};
 use store::{Store, SESSION_TTL};
 use suite_core::weekly::Metric;
@@ -97,33 +99,6 @@ impl Settings {
 
     fn rp_id(&self) -> &str {
         self.origin.host_str().expect("validated issuer hostname")
-    }
-}
-
-struct Invites {
-    open: bool,
-    addresses: Vec<String>,
-}
-
-impl Invites {
-    fn parse(staging: Option<&str>, allowlist: Option<&str>, open: Option<&str>) -> Option<Self> {
-        let open = open == Some("true");
-        let mut addresses = Vec::new();
-        let entries = staging
-            .into_iter()
-            .chain(allowlist.into_iter().flat_map(|list| {
-                list.split(|c: char| c == ',' || c.is_whitespace())
-                    .filter(|entry| !entry.is_empty())
-            }))
-            .filter(|entry| !entry.trim().is_empty());
-        for entry in entries {
-            addresses.push(email(entry)?);
-        }
-        Some(Self { open, addresses })
-    }
-
-    fn allows(&self, address: &str) -> bool {
-        self.open || self.addresses.iter().any(|invited| invited == address)
     }
 }
 
@@ -571,39 +546,6 @@ mod edge_tests {
         ] {
             assert_eq!(json_endpoint(&method, path), json, "{method:?} {path}");
         }
-    }
-
-    #[test]
-    fn sign_up_is_closed_unless_explicitly_opened() {
-        let closed = Invites::parse(
-            Some("fixture@EXAMPLE.test"),
-            Some("owner@example.test, tester@example.test\nsecond@example.test"),
-            None,
-        )
-        .unwrap();
-        for invited in [
-            "fixture@example.test",
-            "owner@example.test",
-            "tester@example.test",
-            "second@example.test",
-        ] {
-            assert!(closed.allows(invited), "{invited}");
-        }
-        for stranger in ["stranger@example.test", "owner@example.test.evil", ""] {
-            assert!(!closed.allows(stranger), "{stranger}");
-        }
-        for open in [None, Some("false"), Some("TRUE"), Some("1"), Some("true ")] {
-            assert!(
-                !Invites::parse(None, None, open)
-                    .unwrap()
-                    .allows("owner@example.test"),
-                "{open:?}"
-            );
-        }
-        assert!(Invites::parse(None, None, Some("true"))
-            .unwrap()
-            .allows("anyone@example.test"));
-        assert!(Invites::parse(None, Some("owner@example.test,not-an-email"), None).is_none());
     }
 
     #[test]
