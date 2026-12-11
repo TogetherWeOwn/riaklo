@@ -116,6 +116,22 @@ fn notice_for(rows: &[EntitlementRow], now: u64, request_id: &str) -> Option<Not
         .and_then(|dunning| DunningPolicy::default().notice(&dunning.cycle, now, request_id))
 }
 
+#[derive(Debug, PartialEq)]
+enum Grace {
+    Keep,
+    Withdraw,
+    OpenCycle,
+}
+
+fn past_due_grace(stored: Option<&Cycle>, renewal: bool, now: u64) -> Grace {
+    match stored.and_then(|cycle| cycle.phase(&DunningPolicy::default(), now)) {
+        Some(Phase::Lapsed) => Grace::Withdraw,
+        Some(_) => Grace::Keep,
+        None if renewal => Grace::OpenCycle,
+        None => Grace::Withdraw,
+    }
+}
+
 struct Failure<'a> {
     invoice: &'a str,
     invoice_created: u64,
@@ -199,31 +215,25 @@ impl Billing<'_> {
         if !self.dunning_enabled() || row.active_plan.is_none() {
             return Ok(false);
         }
-        let policy = DunningPolicy::default();
         let mut renewal = None;
         for _ in 0..WRITE_RETRIES {
             let previous = self.cycle(&row.checkout.id).await?;
             let current = super::now();
-            if let Some((cycle, _)) = previous
-                .as_ref()
-                .filter(|(cycle, _)| cycle.state == CycleState::Open)
-            {
-                return Ok(cycle.phase(&policy, current) != Some(Phase::Lapsed));
-            }
-            if renewal.is_none() {
+            let stored = previous.as_ref().map(|(cycle, _)| cycle);
+            if renewal.is_none() && stored.is_none_or(|cycle| cycle.state != CycleState::Open) {
                 renewal = Some(match latest_invoice {
                     Some(invoice) => self.stripe.is_renewal(invoice, subscription).await?,
                     None => false,
                 });
             }
-            if renewal != Some(true) {
-                return Ok(false);
+            match past_due_grace(stored, renewal == Some(true), current) {
+                Grace::Keep => return Ok(true),
+                Grace::Withdraw => return Ok(false),
+                Grace::OpenCycle => {}
             }
-            let Transition::Apply(cycle) = Cycle::status_only(
-                previous.as_ref().map(|(cycle, _)| cycle),
-                current,
-                enabled_at(self.env).unwrap_or(0),
-            ) else {
+            let Transition::Apply(cycle) =
+                Cycle::status_only(stored, current, enabled_at(self.env).unwrap_or(0))
+            else {
                 return Err(unavailable());
             };
             let version = previous.as_ref().map_or(0, |(_, version)| *version);

@@ -44,6 +44,30 @@ fn dunning_is_on_only_with_the_flag_and_a_plausible_switch_on_time() {
 }
 
 #[test]
+fn a_past_due_plan_keeps_grace_only_for_a_renewal_and_until_its_cycle_lapses() {
+    let open = row("a", Some(T)).dunning.unwrap().cycle;
+    for renewal in [true, false] {
+        assert_eq!(
+            past_due_grace(Some(&open), renewal, T + 10 * DAY),
+            Grace::Keep
+        );
+        assert_eq!(
+            past_due_grace(Some(&open), renewal, T + 21 * DAY),
+            Grace::Withdraw
+        );
+    }
+    let closed = Cycle {
+        state: CycleState::Recovered,
+        recovered_at: Some(T + DAY),
+        ..open
+    };
+    for stored in [None, Some(&closed)] {
+        assert_eq!(past_due_grace(stored, true, T + 30 * DAY), Grace::OpenCycle);
+        assert_eq!(past_due_grace(stored, false, T + 30 * DAY), Grace::Withdraw);
+    }
+}
+
+#[test]
 fn a_clean_account_has_no_dunning_access_or_notice() {
     let rows = [row("a", None)];
     assert_eq!(access(&rows), None);
