@@ -255,6 +255,29 @@ test('the scheduled SQL retains the cooldown until 24 hours and account deletion
   db.close();
 });
 
+test('the cooldown grants one export per member every 600 seconds', () => {
+  const db = new DatabaseSync(':memory:');
+  const migrations = new URL('../migrations/', import.meta.url);
+  for (const file of readdirSync(migrations).sort()) db.exec(readFileSync(new URL(file, migrations), 'utf8'));
+  let now = 100_000;
+  db.function('unixepoch', () => now);
+  db.exec(`
+    INSERT INTO accounts (sub, email, created_at) VALUES
+      ('first', 'first@example.test', 0), ('second', 'second@example.test', 0);
+  `);
+  const grant = db.prepare(readFileSync(new URL('../src/auth/grant_export.sql', import.meta.url), 'utf8'));
+  const granted = (sub) => grant.get(sub, 600)?.granted === 1;
+  assert.equal(granted('first'), true);
+  assert.equal(granted('first'), false);
+  assert.equal(granted('second'), true);
+  now += 599;
+  assert.equal(granted('first'), false);
+  now++;
+  assert.equal(granted('first'), true);
+  assert.equal(granted('first'), false);
+  db.close();
+});
+
 test('cancellation closes the Drive session without starting a file download', async () => {
   const f = fixture();
   const result = await f.start();
