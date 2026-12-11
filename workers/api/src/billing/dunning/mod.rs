@@ -22,10 +22,17 @@ pub(super) fn enabled_at(env: &Env) -> Option<u64> {
     let flag = env
         .var("BILLING_DUNNING_ENABLED")
         .is_ok_and(|value| value.to_string() == "true");
-    flag.then(|| env.var("BILLING_DUNNING_ENABLED_AT").ok())
-        .flatten()
-        .and_then(|value| value.to_string().parse::<u64>().ok())
-        .filter(|&at| at > 0 && at <= super::now() + MAX_ENABLED_AT_SKEW)
+    let at = env
+        .var("BILLING_DUNNING_ENABLED_AT")
+        .ok()
+        .map(|value| value.to_string());
+    switched_on_at(flag, at.as_deref(), super::now())
+}
+
+fn switched_on_at(flag: bool, at: Option<&str>, now: u64) -> Option<u64> {
+    at.filter(|_| flag)
+        .and_then(|at| at.parse::<u64>().ok())
+        .filter(|&at| at > 0 && at <= now + MAX_ENABLED_AT_SKEW)
 }
 
 pub(super) fn enabled(env: &Env) -> bool {

@@ -32,6 +32,18 @@ fn row(id: &str, failed_at: Option<u64>) -> EntitlementRow {
 }
 
 #[test]
+fn dunning_is_on_only_with_the_flag_and_a_plausible_switch_on_time() {
+    let at = |clock: u64| clock.to_string();
+    assert_eq!(switched_on_at(true, Some(&at(T - DAY)), T), Some(T - DAY));
+    assert_eq!(switched_on_at(true, Some(&at(T + 60)), T), Some(T + 60));
+    assert_eq!(switched_on_at(false, Some(&at(T - DAY)), T), None);
+    assert_eq!(switched_on_at(true, None, T), None);
+    for clock in ["", "0", "soon", &at(T + 30 * DAY), &at(T * 1000)] {
+        assert_eq!(switched_on_at(true, Some(clock), T), None, "{clock}");
+    }
+}
+
+#[test]
 fn a_clean_account_has_no_dunning_access_or_notice() {
     let rows = [row("a", None)];
     assert_eq!(access(&rows), None);
