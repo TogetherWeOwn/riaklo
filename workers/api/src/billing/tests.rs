@@ -37,6 +37,22 @@ fn signed_webhooks_use_original_bytes_and_bounded_timestamps() {
 }
 
 #[test]
+fn billing_test_routes_open_only_on_a_test_site_or_localhost() {
+    let origin = |url: &str| test_issuer_origin(&url::Url::parse(url).unwrap());
+    assert!(origin("https://ts-pr1-api.acct.workers.dev"));
+    assert!(origin("https://localhost:8787"));
+    for other in [
+        "https://account.riaklo.com",
+        "https://suite-core-api.acct.workers.dev",
+        "https://ts-pr1-api.acct.workers.dev:8443",
+        "https://ts-pr1-api.workers.dev.example.test",
+        "https://a.ts-pr1-api.acct.workers.dev",
+    ] {
+        assert!(!origin(other), "{other}");
+    }
+}
+
+#[test]
 fn checkout_takes_only_a_plan_and_uses_launched_offers() {
     let catalog = catalog();
     assert!(serde_json::from_str::<CheckoutRequest>(r#"{"plan":"drive","amount":1}"#).is_err());
