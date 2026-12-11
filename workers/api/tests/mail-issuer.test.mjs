@@ -3,6 +3,7 @@ import { execFileSync } from "node:child_process";
 import { createHash, generateKeyPairSync, randomBytes } from "node:crypto";
 import { readFile, readdir } from "node:fs/promises";
 import { resolve } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { createTestHarness, unstable_splitSqlQuery } from "wrangler";
@@ -288,4 +289,23 @@ test("Mail registration and private session checks require the flag", { timeout:
   assert.equal(await (await env.clientFetch(`${env.client}/check?sid=${"0".repeat(32)}&sub=${token()}`, {
     headers: { Authorization: `Bearer ${env.testKey}` },
   })).json(), null);
+});
+
+test("a logout delivery claim takes a due event once and retries it after the backoff", async (t) => {
+  const db = new DatabaseSync(":memory:");
+  t.after(() => db.close());
+  for (const migration of (await readdir("migrations")).filter((name) => name.endsWith(".sql")).sort()) {
+    db.exec(await readFile(`migrations/${migration}`, "utf8"));
+  }
+  let now = 1_000_000;
+  db.function("unixepoch", () => now);
+  db.prepare("INSERT INTO mail_logout_events (sid, sub, next_attempt_at, discard_at) VALUES (?, ?, ?, ?)")
+    .run("sid", "sub", now, now + 86_400);
+  const claim = db.prepare(await readFile("src/auth/claim_logout_events.sql", "utf8"));
+  const claimed = (retries) => claim.all(retries, 16).map(({ sid }) => sid);
+  assert.deepEqual(claimed(0), ["sid"]);
+  assert.deepEqual(claimed(1), []);
+  now += 3600;
+  assert.deepEqual(claimed(1), ["sid"]);
+  assert.equal(db.prepare("SELECT attempts FROM mail_logout_events").get().attempts, 2);
 });
