@@ -74,7 +74,9 @@ impl Settings {
                 .map(|v| v.to_string())
                 .as_deref(),
             env.var("SIGNUP_OPEN")
-                .is_ok_and(|v| v.to_string() == "true"),
+                .ok()
+                .map(|v| v.to_string())
+                .as_deref(),
         )
         .ok_or_else(config_error)?;
         Ok(Self {
@@ -104,7 +106,8 @@ struct Invites {
 }
 
 impl Invites {
-    fn parse(staging: Option<&str>, allowlist: Option<&str>, open: bool) -> Option<Self> {
+    fn parse(staging: Option<&str>, allowlist: Option<&str>, open: Option<&str>) -> Option<Self> {
+        let open = open == Some("true");
         let mut addresses = Vec::new();
         let entries = staging
             .into_iter()
@@ -575,7 +578,7 @@ mod edge_tests {
         let closed = Invites::parse(
             Some("fixture@EXAMPLE.test"),
             Some("owner@example.test, tester@example.test\nsecond@example.test"),
-            false,
+            None,
         )
         .unwrap();
         for invited in [
@@ -589,13 +592,18 @@ mod edge_tests {
         for stranger in ["stranger@example.test", "owner@example.test.evil", ""] {
             assert!(!closed.allows(stranger), "{stranger}");
         }
-        assert!(!Invites::parse(None, None, false)
-            .unwrap()
-            .allows("owner@example.test"));
-        assert!(Invites::parse(None, None, true)
+        for open in [None, Some("false"), Some("TRUE"), Some("1"), Some("true ")] {
+            assert!(
+                !Invites::parse(None, None, open)
+                    .unwrap()
+                    .allows("owner@example.test"),
+                "{open:?}"
+            );
+        }
+        assert!(Invites::parse(None, None, Some("true"))
             .unwrap()
             .allows("anyone@example.test"));
-        assert!(Invites::parse(None, Some("owner@example.test,not-an-email"), false).is_none());
+        assert!(Invites::parse(None, Some("owner@example.test,not-an-email"), None).is_none());
     }
 
     #[test]
