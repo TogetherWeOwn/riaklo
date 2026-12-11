@@ -2,6 +2,12 @@
 members = ["crates/core", "crates/kofra-s3", "workers/api"]
 resolver = "2"
 
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+unwrap_used = "deny"
+
 [profile.release]
 opt-level = "z"
 lto = "fat"

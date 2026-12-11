@@ -34,3 +34,6 @@ kofra-s3 = { path = "../../crates/kofra-s3", features = ["workers"] }
 [package.metadata.wasm-pack.profile.release]
 # Size-first, no name section (worker-build default keeps names with --debuginfo).
 wasm-opt = ["-Oz"]
+
+[lints]
+workspace = true
