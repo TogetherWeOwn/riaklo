@@ -58,10 +58,12 @@ if [[ "$target" == production ]]; then
     npm run check:legal-production
     deploy_args+=(--var "PRIVACY_EFFECTIVE_DATE:$PRIVACY_EFFECTIVE_DATE" --var "LEGAL_DRAFT:false")
   fi
-  if [[ "$(pricing_setting PRICING_PAGE_ENABLED)" == true ]]; then
+  pricing_page="$(pricing_setting PRICING_PAGE_ENABLED)"
+  paid_billing="$(pricing_setting PAID_BILLING_ENABLED)"
+  if [[ "$pricing_page" == true ]]; then
     ACCOUNT_SIGNUP_URL="$(pricing_setting ACCOUNT_SIGNUP_URL)"
     smoke_args+=(--free-pricing)
-    if [[ "$(pricing_setting PAID_BILLING_ENABLED)" == true ]]; then
+    if [[ "$paid_billing" == true ]]; then
       BILLING_CATALOG="$(pricing_setting BILLING_CATALOG)"
       export BILLING_CATALOG
       smoke_args=(--pricing)

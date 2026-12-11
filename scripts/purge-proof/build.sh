@@ -53,14 +53,23 @@ build_wasm "$sheets/workers/api"
     --outdir .svelte-kit/purge-proof-worker >&2
 )
 
-sha() { git -C "$1" rev-parse HEAD; }
-clean() { [[ -z "$(git -C "$1" status --porcelain --untracked-files=no)" ]] && echo true || echo false; }
+entry() {
+  local commit changes clean=false
+  commit="$(git -C "$1" rev-parse HEAD)" || return
+  changes="$(git -C "$1" status --porcelain --untracked-files=no)" || return
+  [[ -n "$changes" ]] || clean=true
+  printf '{"dir": "%s", "commit": "%s", "clean": %s}' "$1" "$commit" "$clean"
+}
+core_entry="$(entry "$root")"
+drive_entry="$(entry "$drive")"
+docs_entry="$(entry "$docs")"
+sheets_entry="$(entry "$sheets")"
 cat >"$work/artifacts.json" <<JSON
 {
-  "core": {"dir": "$root", "commit": "$(sha "$root")", "clean": $(clean "$root")},
-  "drive": {"dir": "$drive", "commit": "$(sha "$drive")", "clean": $(clean "$drive")},
-  "docs": {"dir": "$docs", "commit": "$(sha "$docs")", "clean": $(clean "$docs")},
-  "sheets": {"dir": "$sheets", "commit": "$(sha "$sheets")", "clean": $(clean "$sheets")}
+  "core": $core_entry,
+  "drive": $drive_entry,
+  "docs": $docs_entry,
+  "sheets": $sheets_entry
 }
 JSON
 printf 'Artifacts recorded in %s\n' "$work/artifacts.json"

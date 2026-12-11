@@ -33,15 +33,10 @@ cd "$worktree"
 git config core.hooksPath .githooks
 cargo fetch --locked && npm ci --no-audit --no-fund && npm ci --prefix workers/api --ignore-scripts --no-audit --no-fund 2>&1 | tee "$log"
 
-for file in .dev.vars; do
-  source_file="$T3CODE_PROJECT_ROOT/$file"
-  [ -e "$source_file" ] || [ -L "$source_file" ] || continue
-  if [ ! -f "$source_file" ]; then
-    echo "Skipping $file: $source_file is not a regular file." >&2
-    continue
-  fi
-  target="$worktree/$file"
-  if [ -e "$target" ] && [ ! -L "$target" ]; then continue; fi
-  mkdir -p "$(dirname "$target")"
-  ln -sfn "$source_file" "$target"
-done
+source_file="$T3CODE_PROJECT_ROOT/.dev.vars"
+target="$worktree/.dev.vars"
+if [ -f "$source_file" ]; then
+  if [ ! -e "$target" ] || [ -L "$target" ]; then ln -sfn "$source_file" "$target"; fi
+elif [ -e "$source_file" ] || [ -L "$source_file" ]; then
+  echo "Skipping .dev.vars: $source_file is not a regular file." >&2
+fi

@@ -65,6 +65,9 @@ jobs:
             exit 1
           fi
 
+      - name: Check shell scripts
+        run: git ls-files -z '*.sh' .githooks | xargs -0 shellcheck -o check-extra-masked-returns
+
       - name: Test workflow scripts
         run: |
           node --test .github/scripts/*.test.cjs
