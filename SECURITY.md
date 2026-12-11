@@ -7,12 +7,11 @@ Report vulnerabilities privately through GitHub:
 The rest of this file is for agents and maintainers auditing Riaklo or triaging
 reports. It defines who is trusted with what, which boundaries a real finding
 crosses, and what is intended. The reasoning behind each boundary lives in
-[architecture](docs/internals/01_architecture.md),
-in their area.
+[architecture](docs/internals/01_architecture.md).
 
 ## The model in one paragraph
 
-Riaklo's core API (`workers/api`) is the only place that decides who a member is and what their plan allows. It trusts a member session in the issuer's host-only `__Host-session` cookie, created after email or passkey sign-in; the registered apps in `OIDC_CLIENTS`, which are public clients with fixed redirect URIs (a `client_secret` is refused), and the tokens it signs for them with `OIDC_SIGNING_KEY`; the service keys `ACCOUNT_EMAIL_UPDATER_KEY`, `ACCOUNT_CLOSURE_KEYS`, `WEEKLY_INGEST_TOKEN` and `WEEKLY_READOUT_TOKEN`, each accepted only on its own route; Stripe events signed with `STRIPE_WEBHOOK_SECRET`; the Cloudflare account; and the GitHub environment secrets. Apps keep their tokens on their own server, recheck the session on each protected request and read entitlements from the core API instead of deciding them. Launch flags (`AUTH_ENABLED`, `SIGNUP_OPEN`, `PAID_BILLING_ENABLED` and the rest) stay off in production until their release approval exists for the exact commit, so no request can turn them on. Out of scope: the app repositories (Mail, Drive, Docs and Sheets), Kofra storage itself, Stripe's and Cloudflare's own platforms, and findings that need a stolen session cookie, passkey or service key.
+Riaklo's core API (`workers/api`) is the only place that decides who a member is and what their plan allows. It trusts a member session in the issuer's host-only `__Host-session` cookie, created after email or passkey sign-in; the registered apps in `OIDC_CLIENTS`, which are public clients with fixed redirect URIs (a `client_secret` is refused), and the tokens it signs for them with `OIDC_SIGNING_KEY`; the service keys `ACCOUNT_EMAIL_UPDATER_KEY`, `ACCOUNT_CLOSURE_KEYS`, `WEEKLY_INGEST_TOKEN` and `WEEKLY_READOUT_TOKEN`, each accepted only on its own route; Stripe events signed with `STRIPE_WEBHOOK_SECRET`; the Cloudflare account; and the GitHub environment secrets. Apps keep their tokens on their own server, recheck the session on each protected request and read entitlements from the core API instead of deciding them. Launch flags are deploy configuration, so no request can turn them on. `deploy_core_api.py` keeps sign-in, sign-up, Mail sign-in and member closure off in production, and `release_preflight.py` lets another gated flag on only with its release approval for the exact commit. Out of scope: the app repositories (Mail, Drive, Docs and Sheets), Kofra storage itself, Stripe's and Cloudflare's own platforms, and findings that need a stolen session cookie, passkey or service key.
 
 ## How to audit and triage
 
@@ -29,7 +28,7 @@ Riaklo's core API (`workers/api`) is the only place that decides who a member is
   high (7.0–8.9), moderate (4.0–6.9) or low (0.1–3.9).
 - Check the reported commit against `main`. Reports often trail fixes.
 - Prove a finding with a failing test at the lowest layer that shows it, as
-  [Verifying](AGENTS.md#verifying) describes. Do not run a PoC against
+  [Testing](docs/internals/15_testing.md) describes. Do not run a PoC against
   the production core D1 database or any live environment; use a dev server on seeded data.
 - Treat report attachments as untrusted. Extract them into an empty directory
   outside the worktree and read PoCs before running anything.

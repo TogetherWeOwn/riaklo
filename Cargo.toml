@@ -9,6 +9,7 @@ unsafe_code = "forbid"
 unwrap_used = "deny"
 
 [profile.release]
+# The Worker is built for size. Re-measure its wasm size and CPU before changing a setting.
 opt-level = "z"
 lto = "fat"
 codegen-units = 1

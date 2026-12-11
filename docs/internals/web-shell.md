@@ -29,7 +29,7 @@ The `/signup` preview uses synthetic configuration. The issuer records the Terms
 
 On a test-site lane, use `test_free_pricing` to verify that the free page omits paid offers even with the synthetic catalog configured. Use `test_pricing` to verify the paid preview with the same fixture.
 
-The production deploy checks the production Wrangler profiles of the core API and the web shell. To enable either switch, record the Privacy & Legal Officer's approval in the release record and set the GitHub production environment variable `RELEASE_RECORD` to the release record link and the matching variable, `PAID_BILLING_RELEASE_APPROVAL` or `REVISION_COMPACTION_RELEASE_APPROVAL`, to the full release commit SHA, one space and the same link. A different commit, link or switch requires its own approval. Docs and Sheets currently require revision compaction to stay off in their own release profiles. Live billing requires a separate Privacy & Legal Officer check before member use.
+The production deploy checks the production Wrangler profiles of the core API and the web shell. `PRICING_PAGE_ENABLED` needs no approval. To enable `PAID_BILLING_ENABLED` or another `*_ENABLED` flag, record the Privacy & Legal Officer's approval in the release record. Then set the GitHub production variable `RELEASE_RECORD` to the release record link, and set `<FLAG>_RELEASE_APPROVAL` to the full release commit SHA, one space and the same link. A different commit, link or flag requires its own approval. Docs and Sheets currently require revision compaction to stay off in their own release profiles. Live billing requires a separate Privacy & Legal Officer check before member use.
 
 ## Isolated test sites
 

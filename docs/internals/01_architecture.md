@@ -10,5 +10,5 @@ Riaklo is the shared core of the suite. Each app (Mail, Drive, Docs, Sheets) has
 
 - Session cookies are host-only on the issuer. Apps get identity through OIDC or a bearer token, keep tokens on their server, and recheck the session on each protected request; a revoked session stops working on the next request.
 - Apps never decide entitlements themselves; they read them from the core API.
-- Launch flags (`AUTH_ENABLED`, `SIGNUP_OPEN`, paid billing and the rest) stay off in production until their release approval exists for the exact commit.
+- Launch flags stay off in production. [deploy_core_api.py](../../.github/scripts/deploy_core_api.py) keeps sign-in, sign-up, Mail sign-in and member closure off, and [release_preflight.py](../../.github/scripts/release_preflight.py) lets another gated flag on only with a release approval for the exact commit.
 - Member data changes keep `docs/privacy/` and the legal pages true.
