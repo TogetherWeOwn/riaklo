@@ -23,6 +23,8 @@ function jobs(text) {
 
 const header = (block) => block.split(/^ {4}steps:\n/m)[0];
 const steps = (block) => block.split(/^ {6}- /m).slice(1);
+const condition = (text, indent) =>
+  new RegExp(`^ {${indent}}if:(.*(?:\\n {${indent + 2}}.*)*)`, "m").exec(text)?.[1] ?? "";
 const canWrite = (block) =>
   /contents: write|write-all|create-github-app-token|packages: write/.test(block);
 const runsProjectCode = (block) =>
@@ -66,8 +68,11 @@ for (const { file, text } of workflows) {
   test(`${file}: a job in the production environment runs only on main`, () => {
     for (const [name, block] of Object.entries(jobs(text))) {
       if (!/^ {4}environment:(?: *production| *\n {6}name: *production) *$/m.test(header(block))) continue;
-      const condition = /^ {4}if:(.*(?:\n {6}.*)*)/m.exec(header(block))?.[1] ?? "";
-      assert.match(condition, /github\.ref == 'refs\/heads\/main'/, `${name} could deploy another branch to production`);
+      assert.match(
+        condition(header(block), 4),
+        /github\.ref == 'refs\/heads\/main'/,
+        `${name} could deploy another branch to production`,
+      );
     }
   });
 
@@ -81,6 +86,19 @@ for (const { file, text } of workflows) {
     });
   }
 }
+
+test("release.yml: a preview release stays a draft and is never announced", () => {
+  const { text } = workflows.find((w) => w.file === "release.yml");
+  const publishing = Object.entries(jobs(text)).flatMap(([name, block]) =>
+    steps(block)
+      .filter((step) => /--draft=false|_WEBHOOK_URL/.test(step))
+      .map((step) => ({ name, guards: condition(header(block), 4) + condition(" ".repeat(8) + step, 8) })),
+  );
+  assert.ok(publishing.length > 0, "release.yml has no step that publishes or announces a release");
+  for (const { name, guards } of publishing) {
+    assert.match(guards, /release_channel != 'preview'/, `${name} publishes or announces a preview release`);
+  }
+});
 
 test("every job that checks out code does not keep the token unless it pushes", () => {
   for (const { file, text } of workflows) {
