@@ -292,4 +292,11 @@ export async function assertSuite(request, issuer, fixture, execute, rumToken) {
   const id = unavailable.headers()["x-request-id"];
   assert.match(id, /^[0-9a-f]{32}$/);
   assert.equal((await unavailable.json()).request_id, id);
+
+  const closeForm = await html(await get("/account/close", member));
+  const closeCsrf = closeForm.match(/name="csrf_token" value="([^"]+)"/)[1];
+  const renewing = { confirm: "close", csrf_token: closeCsrf };
+  const kept = await html(await post(member, issuer, renewing, "/account/close"), 503);
+  assert.ok(kept.includes("your account is still open"));
+  assert.ok((await html(await get("/account/close", member))).includes('action="/account/close"'));
 }

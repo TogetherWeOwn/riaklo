@@ -52,11 +52,7 @@ impl Store {
 
     pub async fn closing(&self, sub: &str) -> Result<bool> {
         let rows = self
-            .bind(
-                "SELECT 1 AS closing WHERE EXISTS (SELECT 1 FROM account_closure_windows WHERE sub = ?1)
-                    OR EXISTS (SELECT 1 FROM account_closures WHERE sub = ?1)",
-                &[sub.into()],
-            )?
+            .bind(include_str!("sql/closing.sql"), &[sub.into()])?
             .all()
             .await?
             .results::<serde_json::Value>()?;
@@ -65,12 +61,7 @@ impl Store {
 
     pub async fn closing_checkout(&self, checkout: &str) -> Result<bool> {
         let rows = self
-            .bind(
-                "SELECT 1 AS closing FROM billing_checkouts b WHERE b.id = ?1 AND (
-                    EXISTS (SELECT 1 FROM account_closure_windows w WHERE w.sub = b.sub)
-                    OR EXISTS (SELECT 1 FROM account_closures c WHERE c.sub = b.sub))",
-                &[checkout.into()],
-            )?
+            .bind(include_str!("sql/closing_checkout.sql"), &[checkout.into()])?
             .all()
             .await?
             .results::<serde_json::Value>()?;

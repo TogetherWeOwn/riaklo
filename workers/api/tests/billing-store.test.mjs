@@ -67,6 +67,22 @@ test("an expired checkout closes only in the state its caller observed", () => {
     db.close();
 });
 
+test("a closing or closed account starts no checkout and renews no paid checkout", () => {
+    const db = billingDatabase();
+    const closing = db.prepare(sql("../src/billing/sql/closing.sql"));
+    const checkoutClosing = db.prepare(sql("../src/billing/sql/closing_checkout.sql"));
+    const blocked = () => [closing.all("subject").length, checkoutClosing.all("checkout").length];
+    db.exec(`INSERT INTO accounts VALUES ('other', 'other@example.test', 0);
+        INSERT INTO account_closure_windows VALUES ('other-window', 'other', 0);`);
+    assert.deepEqual(blocked(), [0, 0]);
+    db.exec("INSERT INTO account_closure_windows VALUES ('window', 'subject', 0)");
+    assert.deepEqual(blocked(), [1, 1]);
+    db.exec(`DELETE FROM account_closure_windows WHERE sub = 'subject';
+        INSERT INTO account_closures VALUES ('closure', 'subject', 0);`);
+    assert.deepEqual(blocked(), [1, 1]);
+    db.close();
+});
+
 test("duplicate events and racing snapshots leave one receipt and preserve export", () => {
     const db = billingDatabase();
     db.prepare(sql("../src/billing/sql/fulfill.sql"))
