@@ -354,6 +354,7 @@ jobs:
     needs:
       [
         changes,
+        secret-scan,
         migrations,
         lint,
         build,
