@@ -127,7 +127,6 @@ export async function supportOperation(db: D1Database, actor: string, value: unk
     if (queue) {
       order = `${urgencyRank}, id`;
       if (after && !rankedCursor) {
-        // Existing staff tools pass a case ID. New cursors carry the rank even if the case is deleted.
         boundary = `(${order}) > (COALESCE((SELECT ${urgencyRank} FROM support_cases WHERE id = ?), 1), ?)`;
         args.push(cursorId);
       } else {

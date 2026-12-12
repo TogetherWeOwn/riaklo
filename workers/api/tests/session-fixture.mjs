@@ -37,7 +37,7 @@ export function sessionFixture() {
       const owner = index === 3 ? otherSub : sub;
       const hash = digest(cookie);
       const session = `INSERT INTO auth_sessions VALUES ('${hash}', '${owner}', ${time - 300}, ${expiration});`;
-      if (index === 2) return session; // Sign-in on the previous Worker during a rollout.
+      if (index === 2) return session;
       return `${session}
         INSERT INTO session_details VALUES ('${hash}', lower(hex(randomblob(16))),
           'Browser ${index + 1}', ${time - 300});`;

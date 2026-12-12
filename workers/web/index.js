@@ -113,7 +113,6 @@ export class SessionPage extends WorkerEntrypoint {
       }
       await response.body?.cancel();
     } catch {
-      // Report only the reference. The render input contains member data.
     }
     return fail(503, 'Page unavailable');
   }
@@ -156,7 +155,6 @@ export default {
       result.headers.set('referrer-policy', 'same-origin');
       result.headers.set('x-robots-tag', 'noindex, nofollow');
     }
-    // Production stays out of search results until the public launch gate opens.
     if (env.NOINDEX === 'true') result.headers.set('x-robots-tag', 'noindex, nofollow');
     if (failed) {
       result.headers.set('cache-control', 'no-store');

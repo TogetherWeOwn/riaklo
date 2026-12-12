@@ -7,8 +7,6 @@ export async function maintainSupport(env) {
   ]);
   if (!env.SUPPORT_EMAIL_ROUTE || !env.SUPPORT_EMAIL_FROM || !env.SUPPORT_EMAIL) return;
 
-  // The notice goes to the existing staff inbox. Staff read reports through
-  // the authenticated and audited endpoint.
   const pending = await db.prepare(`SELECT id FROM support_cases
     WHERE notified_at IS NULL AND closed_at IS NULL ORDER BY id LIMIT 100`).all();
   if (pending.results.length === 0) return;

@@ -1,11 +1,5 @@
 //! Path-style Kofra S3 client for Workers and other HTTP transports.
 //!
-//! Workers apps can pin this crate in `Cargo.toml` and enable the Fetch adapter.
-//!
-//! ```toml
-//! kofra-s3 = { git = "https://github.com/TogetherWeOwn/riaklo.git", tag = "kofra-s3-v0.1.0", features = ["workers"] }
-//! ```
-//!
 //! Pass the tenant's HTTPS endpoint, signing region, and credentials from Worker
 //! secrets to [`Client::new`]. Keep presigned URLs private until sharing them
 //! with the intended recipient. Object bodies are buffered. Use multipart for
@@ -33,7 +27,6 @@ const QUERY_ENCODING: &AsciiSet = &NON_ALPHANUMERIC
     .remove(b'~');
 const KEY_ENCODING: &AsciiSet = &QUERY_ENCODING.remove(b'/');
 
-/// A tenant access key and secret key.
 #[derive(Clone)]
 pub struct Credentials(Identity);
 
@@ -107,7 +100,6 @@ impl fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
-/// Object response headers, including S3 metadata and the request ID.
 pub type ObjectMetadata = HeaderMap;
 
 pub struct Object {
@@ -243,7 +235,6 @@ impl<T: Transport> Client<T> {
         Ok(())
     }
 
-    /// Fetches one ListObjectsV2 page.
     pub async fn list(&self, bucket: &str, options: ListOptions<'_>) -> Result<ListPage, Error> {
         if options.max_keys.is_some_and(|max| max > 1000) {
             return Err(Error::InvalidInput("max keys"));
@@ -297,7 +288,6 @@ impl<T: Transport> Client<T> {
         }
     }
 
-    /// Starts a multipart upload and returns its upload ID for subsequent calls.
     pub async fn initiate_multipart(
         &self,
         bucket: &str,

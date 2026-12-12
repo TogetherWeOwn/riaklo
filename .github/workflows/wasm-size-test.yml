@@ -1,13 +1,5 @@
 name: Core wasm size test sites
 
-# Proof for the wasm size and cold start loop. Builds two commits of the core
-# API, deploys 30 successive versions of each on its own isolated workers.dev
-# site and D1 database, reads the platform-reported Worker Startup Time, times
-# the first request to each new version, reads Cloudflare's Workers CPU time
-# analytics for warm requests, deletes both sites and prints one before/after
-# table in the job summary. Dispatch it after a change merges: before is the
-# main commit just before the merge, after is the merge commit. Synthetic data
-# only; each site writes a few hundred D1 rows, far below the 5,000-row cap.
 on:
   workflow_dispatch:
     inputs:
@@ -108,7 +100,6 @@ jobs:
           RUNS: ${{ inputs.runs }}
         run: |
           cd after
-          # Measure both sides even if one fails, then fail the job at the end.
           status=0
           for side in before after; do
             python3 -B .github/scripts/wasm_cold_start.py hosted --worker-dir "../$side/workers/api" \

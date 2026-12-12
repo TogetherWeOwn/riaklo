@@ -38,7 +38,6 @@
     "build": "vite build --mode staging",
     "worker:dev": "wrangler dev --config wrangler.toml",
     "worker:deploy": "wrangler deploy --config wrangler.toml",
-    "build:production": "npm run check:legal-production && vite build",
     "check:legal-production": "node scripts/check-legal-production.mjs"
   },
   "devDependencies": {

@@ -3,6 +3,7 @@ import { execFileSync } from "node:child_process";
 import { createHash, generateKeyPairSync, randomBytes } from "node:crypto";
 import { readFile, readdir } from "node:fs/promises";
 import { resolve } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { createTestHarness, unstable_splitSqlQuery } from "wrangler";
@@ -204,7 +205,6 @@ test("K7-shaped client signs in, observes a verified email update and is invalid
   assert.equal(await check(token()), null);
   assert.equal((await core(`/checkMailSession?sid=${sid}`)).status, 404);
 
-  // The fixture uses a separate account lifecycle capability after synthetic verification.
   const update = async (email, key = env.updaterKey, version = 1) => (await rp("/update", {
     method: "POST", body: JSON.stringify({ key, sub: subject, email, version }),
   })).json();
@@ -289,4 +289,45 @@ test("Mail registration and private session checks require the flag", { timeout:
   assert.equal(await (await env.clientFetch(`${env.client}/check?sid=${"0".repeat(32)}&sub=${token()}`, {
     headers: { Authorization: `Bearer ${env.testKey}` },
   })).json(), null);
+});
+
+test("a logout delivery claim takes a due event once and retries it after the backoff", async (t) => {
+  const db = new DatabaseSync(":memory:");
+  t.after(() => db.close());
+  for (const migration of (await readdir("migrations")).filter((name) => name.endsWith(".sql")).sort()) {
+    db.exec(await readFile(`migrations/${migration}`, "utf8"));
+  }
+  let now = 1_000_000;
+  db.function("unixepoch", () => now);
+  db.prepare("INSERT INTO mail_logout_events (sid, sub, next_attempt_at, discard_at) VALUES (?, ?, ?, ?)")
+    .run("sid", "sub", now, now + 86_400);
+  const claim = db.prepare(await readFile("src/auth/claim_logout_events.sql", "utf8"));
+  const claimed = (retries) => claim.all(retries, 16).map(({ sid }) => sid);
+  assert.deepEqual(claimed(0), ["sid"]);
+  assert.deepEqual(claimed(1), []);
+  now += 3600;
+  assert.deepEqual(claimed(1), ["sid"]);
+  assert.equal(db.prepare("SELECT attempts FROM mail_logout_events").get().attempts, 2);
+});
+
+test("signing out everywhere advances the credential epoch and ends only that member's sessions", async (t) => {
+  const db = new DatabaseSync(":memory:");
+  t.after(() => db.close());
+  for (const migration of (await readdir("migrations")).filter((name) => name.endsWith(".sql")).sort()) {
+    db.exec(await readFile(`migrations/${migration}`, "utf8"));
+  }
+  db.exec(`
+    INSERT INTO accounts (sub, email, created_at) VALUES
+      ('member', 'member@example.test', 0), ('other', 'other@example.test', 0);
+    INSERT INTO auth_sessions VALUES
+      ('caller', 'member', 0, 2000), ('laptop', 'member', 0, 2000), ('stranger', 'other', 0, 2000);
+  `);
+  for (const sql of (await readFile("src/auth/revoke_all_sessions.sql", "utf8")).split(";").filter((sql) => sql.trim())) {
+    db.prepare(sql).run("caller", 1000);
+  }
+  const epoch = (sub) =>
+    db.prepare("SELECT credential_epoch FROM account_profile_versions WHERE sub = ?").get(sub)?.credential_epoch;
+  assert.equal(epoch("member"), 2);
+  assert.equal(epoch("other"), undefined);
+  assert.deepEqual(db.prepare("SELECT token_hash FROM auth_sessions").all().map(({ token_hash }) => token_hash), ["stranger"]);
 });

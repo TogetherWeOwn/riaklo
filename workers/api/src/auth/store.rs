@@ -1,6 +1,7 @@
 use serde::{Deserialize, Serialize};
 use worker::{wasm_bindgen::JsValue, D1Database, D1PreparedStatement, Result};
 
+use super::invites::Invited;
 use super::mail::MailSession;
 use super::protocol::{digest, Authorization, CODE_TTL, TOKEN_TTL};
 use super::{now, random_token};
@@ -39,14 +40,10 @@ pub(super) struct Flow {
     pub ready_session_hash: Option<String>,
 }
 
-/// Why a sign-in link could not be redeemed.
 pub(super) enum LinkFailure {
-    /// The link is unknown: already used, replaced by cleanup, or never issued.
     Used,
     Expired,
-    /// The link exists, but this browser did not request it.
     OtherBrowser,
-    /// This browser requested it, but the sign-in page has expired or finished.
     SigninExpired,
 }
 
@@ -146,7 +143,6 @@ impl Store {
         let time = now();
         let results = self.0.batch(vec![
             self.touch_session(hash, time)?,
-            // The previous Worker can still sign in while the migration rolls out.
             self.statement(
                 "INSERT INTO session_details (session_hash, id, last_seen_at)
                  SELECT s.token_hash, lower(hex(randomblob(16))), s.auth_time
@@ -182,25 +178,13 @@ impl Store {
     }
 
     pub async fn revoke_all_sessions(&self, caller: &str) -> Result<bool> {
-        // Materialize the initiating account before deleting any row, including its calling session.
         let time = epoch(now());
-        let results = self
-            .0
-            .batch(vec![
-                self.statement(
-                    "INSERT INTO account_profile_versions (sub, credential_epoch)
-                 SELECT sub, 2 FROM auth_sessions WHERE token_hash = ? AND expires_at > ?
-                 ON CONFLICT(sub) DO UPDATE SET credential_epoch = credential_epoch + 1",
-                    &[caller.into(), time.clone()],
-                )?,
-                self.statement(
-                    "WITH member AS MATERIALIZED
-                 (SELECT sub FROM auth_sessions WHERE token_hash = ? AND expires_at > ?)
-                 DELETE FROM auth_sessions WHERE sub = (SELECT sub FROM member)",
-                    &[caller.into(), time],
-                )?,
-            ])
-            .await?;
+        let statements = include_str!("revoke_all_sessions.sql")
+            .split(';')
+            .filter(|sql| !sql.trim().is_empty())
+            .map(|sql| self.statement(sql, &[caller.into(), time.clone()]))
+            .collect::<Result<Vec<_>>>()?;
+        let results = self.0.batch(statements).await?;
         Ok(results[1]
             .meta()?
             .and_then(|meta| meta.changes)
@@ -217,8 +201,6 @@ impl Store {
         let session = random_token()?;
         let hash = digest(&session);
         let auth_time = now();
-        // Repoint the pending authorization before deleting the old session, which can
-        // cascade to other flows, challenges and bearer tokens held by that session.
         let results = self.0.batch(vec![
             self.statement(
                 "INSERT INTO auth_sessions
@@ -300,7 +282,7 @@ impl Store {
         .await
     }
 
-    pub async fn create_magic(&self, flow: &str, email: &str) -> Result<Option<String>> {
+    pub async fn create_magic(&self, flow: &str, email: Invited<'_>) -> Result<Option<String>> {
         let time = now();
         let quota = self
             .scalar::<u32>(
@@ -320,7 +302,7 @@ impl Store {
             &[
                 digest(&token).into(),
                 flow.into(),
-                email.into(),
+                email.as_str().into(),
                 epoch(time + MAGIC_TTL),
             ],
         )?
@@ -342,7 +324,7 @@ impl Store {
         &self,
         flow: &str,
         token: &str,
-        email: &str,
+        email: Invited<'_>,
         terms_version: &str,
     ) -> Result<Option<String>> {
         let valid_link = "token_hash = ?1 AND flow_hash = ?2 AND email = ?3 AND expires_at > ?4
@@ -351,15 +333,13 @@ impl Store {
         let link = [
             digest(token).into(),
             flow.into(),
-            email.into(),
+            email.as_str().into(),
             epoch(now()),
         ];
         let mut create = link.to_vec();
         create.push(random_token()?.into());
         let mut accept = link.to_vec();
         accept.push(terms_version.into());
-        // Consume the link in the same transaction that creates the identity and
-        // records assent. An erasure cannot interleave and revive a redeemed link.
         let results =
             self.0
                 .batch(vec![
@@ -397,8 +377,6 @@ impl Store {
             .map(|row| row.sub))
     }
 
-    /// Explains why a link did not redeem. Only a holder of the link's secret
-    /// can reach this, so naming the cause leaks nothing an attacker can use.
     pub async fn link_failure(&self, flow: Option<&str>, token: &str) -> Result<LinkFailure> {
         #[derive(Deserialize)]
         struct Link {
@@ -695,7 +673,6 @@ impl Store {
                         epoch(time),
                     ],
                 )?,
-                // Replay of a consumed token invalidates that client's entire refresh family.
                 self.statement(
                     "DELETE FROM refresh_tokens WHERE family = (
                     SELECT family FROM refresh_tokens
@@ -775,8 +752,6 @@ impl Store {
             .map(|row| row.sub))
     }
 
-    /// Resolve an app's bearer token and any account closure deadline in one D1 round trip.
-    /// The deadline may still lie in the future; the caller decides whether it has passed.
     pub async fn account_session(&self, token: &str) -> Result<Option<(String, Option<u64>)>> {
         let time = now();
         let hash = digest(token);

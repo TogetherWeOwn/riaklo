@@ -30,6 +30,7 @@ function write(db, event, { state = "open", at = 1000, previous = 0, applied = 1
                   "?1": "checkout", "?2": state, "?3": "in_fixture", "?4": 1000, "?5": at,
                   "?6": at, "?7": event, "?8": 1, "?9": state === "open" ? null : at,
                   "?10": "req-fixture", "?11": previous,
+                  "?12": 1000, "?13": 0,
               }).changes
             : 0;
         const receipt = record(db).run({
@@ -51,7 +52,6 @@ test("a failed payment opens one cycle and a replayed event changes nothing", ()
     const db = database();
     assert.deepEqual(write(db, "evt_1"), { cycle: 1, receipt: 1 });
     assert.deepEqual({ ...cycle(db) }, { state: "open", version: 1, last_event_id: "evt_1" });
-    // The Worker checks for the receipt first. The event primary key backs it up.
     assert.deepEqual(write(db, "evt_1", { previous: 1 }), { cycle: 1, receipt: 0 });
     assert.equal(events(db), 1);
     db.close();
@@ -79,7 +79,6 @@ test("a stale event is recorded without touching the cycle", () => {
 
 test("an ignored event decided on a stale read leaves no receipt", () => {
     const db = database();
-    // The decision was made when no cycle existed, then another delivery opened one.
     write(db, "evt_1");
     assert.deepEqual(write(db, "evt_paid", { applied: 0, previous: 0 }), { cycle: 0, receipt: 0 });
     assert.equal(events(db), 1);

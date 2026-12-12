@@ -1,5 +1,7 @@
 import os
+import tomllib
 import unittest
+import urllib.parse
 from unittest import mock
 
 import deploy_core_api as release
@@ -29,17 +31,44 @@ class ProductionHostTest(unittest.TestCase):
 
 class ConfigTest(unittest.TestCase):
     def test_production_declares_its_custom_domain_and_keeps_the_pins(self):
-        config = release.config_for("production", SHA)
+        config = release.config_for(SHA)
         self.assertIsNotNone(release.production_host(config))
         self.assertFalse(config["workers_dev"])
         self.assertFalse(config["preview_urls"])
         self.assertEqual(config["vars"]["AUTH_ENABLED"], "false")
         self.assertEqual(config["vars"]["SIGNUP_OPEN"], "false")
 
-    def test_test_site_stays_on_workers_dev_without_routes(self):
-        config = release.config_for("test", SHA)
-        self.assertTrue(config["workers_dev"])
-        self.assertEqual(config["routes"], [])
+    def test_auth_staging_keeps_local_defaults_until_a_lane_supplies_its_own(self):
+        staging = tomllib.loads((release.API / "wrangler.auth-staging.toml").read_text())
+        self.assertEqual(urllib.parse.urlsplit(staging["vars"]["AUTH_ISSUER"]).hostname, "localhost")
+        self.assertTrue(staging["d1_databases"])
+        for database in staging["d1_databases"]:
+            self.assertEqual(database["database_id"], "00000000-0000-0000-0000-000000000000")
+
+
+class ProductionWorkflowTest(unittest.TestCase):
+    MAIN_RUN = {
+        "GITHUB_REF": "refs/heads/main",
+        "GITHUB_SHA": SHA,
+        "GITHUB_REPOSITORY": "owner/repo",
+        "GITHUB_WORKFLOW_REF": "owner/repo/.github/workflows/deploy-production.yml@refs/heads/main",
+    }
+
+    def test_accepts_the_production_workflow_on_mains_own_commit(self):
+        release.require_production_workflow(self.MAIN_RUN, SHA)
+
+    def test_refuses_any_other_branch_commit_or_workflow(self):
+        for overrides in (
+            {"GITHUB_REF": "refs/heads/feature",
+             "GITHUB_WORKFLOW_REF": "owner/repo/.github/workflows/deploy-production.yml@refs/heads/feature"},
+            {"GITHUB_SHA": "b" * 40},
+            {"GITHUB_WORKFLOW_REF": "owner/repo/.github/workflows/ci.yml@refs/heads/main"},
+            {"GITHUB_WORKFLOW_REF": "fork/repo/.github/workflows/deploy-production.yml@refs/heads/main"},
+        ):
+            with self.subTest(overrides=overrides), self.assertRaises(RuntimeError):
+                release.require_production_workflow({**self.MAIN_RUN, **overrides}, SHA)
+        with self.assertRaises(RuntimeError):
+            release.require_production_workflow({}, SHA)
 
 
 class ProductionDatabaseTest(unittest.TestCase):

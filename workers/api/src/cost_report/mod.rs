@@ -60,7 +60,6 @@ pub(crate) async fn run(
         .checked_sub_days(Days::new(u64::from(end.weekday().num_days_from_monday())))
         .ok_or_else(invalid)?;
     let collected = capture_recent(&db, &source, Window::from_end(end, CAPTURE_DAYS)?).await;
-    // A provider error for a new day can coexist with a complete prior week.
     publish(&db, env, source, week_end, request_id)
         .await
         .and(collected)
@@ -88,7 +87,6 @@ async fn capture_recent(db: &D1Database, source: &Source<'_>, window: Window) ->
         .collect();
     let mut result = Ok(());
     for day in window.dates().filter(|day| !captured.contains(day)) {
-        // Keep collecting other days even if one provider read fails.
         result = result.and(capture(db, source, day).await);
     }
     result

@@ -105,8 +105,6 @@ def needs_purge(row, now):
 
 def replay(db, closures, clients, core_restored, now):
     if core_restored:
-        # A restore can resurrect previously revoked bearer credentials. Clear
-        # them before reopening and require a fresh sign-in.
         db.query("DELETE FROM auth_sessions")
         db.query("DELETE FROM signin_flows")
     for row in closures:
@@ -132,7 +130,6 @@ def replay(db, closures, clients, core_restored, now):
                 db.query("""INSERT INTO account_closure_deliveries (closure_id, client_id)
                             SELECT id, ? FROM account_closures WHERE sub = ?
                             ON CONFLICT(closure_id, client_id) DO NOTHING""", client, sub)
-        # Reuse the normal cascade and magic-link cleanup trigger.
         db.query("DELETE FROM accounts WHERE sub = ?", sub)
         db.query("INSERT INTO account_tombstones (sub) VALUES (?) ON CONFLICT(sub) DO NOTHING", sub)
 
@@ -195,7 +192,7 @@ def write_private(path, value):
         json.dump(value, stream, indent=2)
 
 
-def main():
+def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("command", choices=["capture", "replay", "verify", "verify-deleted"])
     parser.add_argument("--source-db", type=lambda s: str(UUID(s)))
@@ -204,7 +201,7 @@ def main():
     parser.add_argument("--replay-receipt", type=Path)
     parser.add_argument("--consumer", action="append", default=[])
     parser.add_argument("--core-restored", action="store_true")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     if not all(CLIENT.fullmatch(client) for client in args.consumer):
         parser.error("Provide configured Core closure consumer IDs")
     if args.command == "verify-deleted":
@@ -241,9 +238,12 @@ def main():
     return check(db, manifest["closures"], now, args.core_restored)
 
 
-if __name__ == "__main__":
+def run(argv=None):
     try:
-        sys.exit(0 if main() else 1)
+        return 0 if main(argv) else 1
     except (AttributeError, KeyError, OSError, TypeError, ValueError, URLError) as error:
-        # Do not publish IDs, SQL parameters, provider error bodies or secrets.
-        sys.exit(f"Recovery operation failed ({type(error).__name__}). Keep the affected services closed.")
+        return f"Recovery operation failed ({type(error).__name__}). Keep the affected services closed."
+
+
+if __name__ == "__main__":
+    sys.exit(run())

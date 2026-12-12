@@ -72,7 +72,6 @@ def strip_ansi(text):
 
 
 def percentile(values, q):
-    """Linear interpolation between the closest ranks, q from 0 to 100."""
     data = sorted(values)
     if not data:
         raise ValueError("no values")
@@ -82,7 +81,6 @@ def percentile(values, q):
 
 
 def stats(values):
-    """Sample count, p50, p95, min and max, or None without samples."""
     values = [v for v in values if v is not None]
     if not values:
         return None
@@ -103,7 +101,6 @@ def parse_startup_ms(text):
 
 
 def parse_upload_gzip_kib(text):
-    """The gzip size Wrangler reports for the upload, in KiB, or None."""
     found = UPLOAD_PATTERN.findall(strip_ansi(text))
     if not found:
         return None
@@ -116,7 +113,6 @@ def parse_upload_gzip_kib(text):
 
 
 def wasm_sizes(path):
-    """Raw bytes and deterministic gzip -9 bytes (mtime 0) of a built module."""
     data = Path(path).read_bytes()
     if not data:
         raise RuntimeError(f"{path} is empty")
@@ -124,13 +120,10 @@ def wasm_sizes(path):
 
 
 def planned_rows(members, refreshes):
-    """Upper bound on D1 rows written: about 3 seed rows, 14 code-grant rows and
-    15 per refresh for each member, plus the migrations (the footprint test's plan)."""
     return members * (3 + 14 + 15 * refreshes) + 200
 
 
 def wasm_site_config(worker_dir, key, origin, sha, marker=None):
-    """The auth test site for one build: workers.dev only, observability on."""
     if not re.fullmatch(KEY_PREFIX + r"[a-z0-9]{1,24}", key):
         raise RuntimeError(f"The site key must be {KEY_PREFIX} followed by lowercase letters or digits")
     config = site_config(worker_dir, key, origin, sha)
@@ -145,7 +138,6 @@ def wasm_site_config(worker_dir, key, origin, sha, marker=None):
 
 
 def http_get(url, context=None, timeout=20):
-    """One request on a fresh connection: (status or None, body text, seconds)."""
     request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT, "Cache-Control": "no-cache"})
     started = time.perf_counter()
     try:
@@ -159,7 +151,6 @@ def http_get(url, context=None, timeout=20):
 
 
 def serves_marker(status, body, marker):
-    """True when /health answers from the version deployed with this marker."""
     if status != 200:
         return False
     try:
@@ -187,7 +178,6 @@ def first_request_after_deploy(origin, marker, *, timeout=90, interval=0.5, cont
 
 
 def cold_run(origin, marker, warm_after, *, context=None, fetch=http_get, **poll):
-    """The first request time to a new version and the warm median after it, in ms."""
     first = first_request_after_deploy(origin, marker, context=context, fetch=fetch, **poll)
     if first is None:
         return {"first_ms": None, "warm_median_ms": None, "cold_extra_ms": None}
@@ -213,7 +203,6 @@ def summarize_cold(runs):
 
 
 def sequential_requests(origin, path, count, context=None, fetch=http_get):
-    """Sequential GETs of one route: counts and client wall time quantiles in ms."""
     seconds, failures = [], 0
     for _ in range(count):
         status, _, elapsed = fetch(f"{origin}{path}", context)
@@ -226,9 +215,6 @@ def sequential_requests(origin, path, count, context=None, fetch=http_get):
 
 def settle_stats(name, start, end, expected, *, deadline_s=600, interval=30, fetch=invocation_stats,
                  sleep=time.sleep, clock=time.monotonic):
-    """Cloudflare's Workers analytics for a window, once the request count is
-    complete and two readings in a row agree. Bounded: at the deadline the last
-    reading is returned with settled false."""
     deadline = clock() + deadline_s
     previous, reading = None, {"unavailable": "no reading taken"}
     while True:
@@ -247,12 +233,10 @@ def utc(seconds):
 
 
 def window(started, ended):
-    """Query window: the first minute bucket holding the phase to just after it."""
     return utc(started - started % 60), utc(ended + 1)
 
 
 def report_problems(report):
-    """Reasons the report is incomplete. A report with problems fails the run."""
     problems = []
     if report.get("error"):
         problems.append(f"run failed: {report['error']}")
@@ -269,8 +253,6 @@ def report_problems(report):
             problems.append(f"{phase} CPU analytics were not settled")
     return problems
 
-
-# ---- hosted site ---------------------------------------------------------
 
 def confirm_gone(path, *, attempts=6, wait=5, sleep=time.sleep):
     for attempt in range(attempts):
@@ -295,9 +277,6 @@ def delete_resource(path, *, attempts=3, wait=5, sleep=time.sleep):
 
 @contextmanager
 def hosted_site(args, sleep=time.sleep):
-    """One workers.dev Worker and D1 database. A name already in use is refused
-    before anything is created; what this run creates is always deleted on exit
-    and then checked for absence."""
     members = args.members
     planned = planned_rows(members, REFRESHES)
     if not 1 <= members <= 10 or planned > 1000 or not 1 <= args.cold_runs <= 40 or not 10 <= args.warm_requests <= 500:
@@ -357,7 +336,7 @@ def hosted_site(args, sleep=time.sleep):
             if path:
                 try:
                     delete_resource(path, sleep=sleep)
-                except Exception as error:  # keep deleting the rest, report at the end
+                except Exception as error:
                     problems.append(f"could not delete {path}: {error}")
         for path in (script + "/settings", db_path):
             if path:
@@ -376,8 +355,6 @@ def run_wrangler(worker_dir, config_path, *wrangler_args, **kwargs):
 
 
 def deploy_version(site, marker):
-    """Deploy the built Worker as a new version tagged with the marker and
-    return Wrangler's combined output (without ANSI colour)."""
     site["config"]["vars"]["GIT_SHA"] = marker
     site["config_path"].write_text(json.dumps(site["config"]))
     env = {**os.environ, "NO_COLOR": "1", "FORCE_COLOR": "0", "WRANGLER_SEND_METRICS": "false"}
@@ -392,7 +369,6 @@ def deploy_version(site, marker):
 
 
 def measure_site(site, report, args, context=None):
-    """All hosted phases. The report is filled in as each phase completes."""
     origin = site["origin"]
     report["wasm"] = wasm_sizes(site["wasm_path"])
     # A first deploy creates the Worker and its workers.dev name, which can take
@@ -475,8 +451,6 @@ def hosted(args):
         raise SystemExit(f"{args.label}: incomplete measurement: " + "; ".join(problems))
 
 
-# ---- local smoke ---------------------------------------------------------
-
 def stop(proc):
     if proc.poll() is None:
         os.killpg(proc.pid, signal.SIGTERM)
@@ -553,8 +527,6 @@ def local(args):
     note(f"Local wasm size harness passed: {json.dumps(report['cold']['summary'])} journey {report['warm_journey']['counts']}")
 
 
-# ---- compare -------------------------------------------------------------
-
 def fmt(value, digits=2):
     if value is None:
         return "n/a"
@@ -578,7 +550,6 @@ def pick(report, *path):
 
 
 def render(before, after):
-    """One before/after markdown table with deltas."""
     rows = []
 
     def add(label, path, digits=2, count=None):

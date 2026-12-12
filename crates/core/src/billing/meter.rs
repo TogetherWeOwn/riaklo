@@ -61,12 +61,10 @@ impl StorageTerms {
         })
     }
 
-    /// Maximum total retained bytes to admit for the account.
     pub fn storage_limit_bytes(self) -> u64 {
         self.included_bytes + self.extra_bytes
     }
 
-    /// Check the projected account-wide retained bytes at write admission.
     pub fn allows_write(self, projected_retained_bytes: u64) -> bool {
         projected_retained_bytes <= self.storage_limit_bytes()
     }
@@ -89,7 +87,6 @@ pub struct StorageUsage {
     pub charge_cents: u64,
 }
 
-/// In-memory ledger for one account and one billing period.
 pub struct StorageMeter {
     account: AccountId,
     period: BillingPeriod,
@@ -182,7 +179,6 @@ impl StorageMeter {
 
         let gb_month = self.period.gb_month_byte_seconds();
         let rate = u128::from(terms.rate_microusd);
-        // Divide before multiplying the whole portion to keep large valid inputs in range.
         let micros = billable / gb_month * rate + (billable % gb_month * rate) / gb_month;
         let cents = (micros + 5_000) / 10_000;
         Ok(StorageUsage {

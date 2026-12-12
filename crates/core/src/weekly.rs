@@ -1,14 +1,6 @@
-//! The no-PII weekly record: a closed set of aggregate counters, UTC week
-//! windows and a deterministic, no-AI readout.
-//!
-//! Counters hold only a week, a metric, a short dimension and a count. No
-//! member, session, file or request identifier ever reaches this module.
-
 use std::collections::BTreeMap;
 use std::fmt::Write;
 
-/// The Drive beta gate for transfer completion: at least 99% over at least
-/// 200 attempted, non-cancelled transfers.
 pub const TRANSFER_GATE_MIN_ATTEMPTS: u64 = 200;
 pub const TRANSFER_GATE_MIN_TENTHS: u64 = 990;
 
@@ -18,7 +10,6 @@ pub const RESPONSE_BUCKETS: [&str; 4] = ["le4h", "le24h", "le72h", "gt72h"];
 
 const SECONDS_PER_DAY: i64 = 86_400;
 
-/// Every counter the record knows. Anything else is rejected at the edge.
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub enum Metric {
     AccountCreated,
@@ -51,7 +42,6 @@ impl Metric {
         Self::SupportResolved,
     ];
 
-    /// Counters an app or sibling Worker may report over the ingest API.
     pub const INGESTABLE: [Self; 5] = [
         Self::FirstUpload,
         Self::TransferSucceeded,
@@ -85,8 +75,6 @@ impl Metric {
         Self::INGESTABLE.contains(&self)
     }
 
-    /// Error counters carry a route from the caller's allowlist, support
-    /// resolutions carry an age bucket and every other counter has no dimension.
     pub fn valid_dimension(self, dimension: &str) -> bool {
         match self {
             Self::SupportResolved => RESPONSE_BUCKETS.contains(&dimension),
@@ -111,7 +99,6 @@ pub struct Week(i64);
 impl Week {
     pub fn containing(epoch_seconds: i64) -> Self {
         let day = epoch_seconds.div_euclid(SECONDS_PER_DAY);
-        // 1970-01-01 was a Thursday, three days after Monday.
         Self((day - (day + 3).rem_euclid(7)) * SECONDS_PER_DAY)
     }
 
@@ -153,7 +140,6 @@ impl Week {
     }
 }
 
-// Howard Hinnant's civil-calendar conversions.
 fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
     let year = if month <= 2 { year - 1 } else { year };
     let era = year.div_euclid(400);
@@ -181,7 +167,6 @@ fn civil_from_days(days: i64) -> (i64, i64, i64) {
     (year_of_era + era * 400 + i64::from(month <= 2), month, day)
 }
 
-/// One stored counter row.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Count {
     pub metric: Metric,

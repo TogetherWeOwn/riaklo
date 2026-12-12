@@ -196,6 +196,14 @@ test('only the four report fields reach staff, and case operations are audited a
   const notice = await fetch('/cdn-cgi/local/scheduled');
   assert.equal(notice.status, 200, await notice.text());
   assert.ok(await db.prepare('SELECT notified_at FROM support_cases WHERE id = ?').bind(id).first('notified_at'));
+  const outbox = await (await fetch('/cdn-cgi/local/explorer/api/local/email/sending')).json();
+  assert.equal(outbox.result.length, 1);
+  const email = await fetch('/cdn-cgi/local/explorer/api/local/email/sending?email_id=' + encodeURIComponent(outbox.result[0].messageId));
+  const { result: staffNotice } = await email.json();
+  assert.ok(staffNotice.text);
+  for (const value of Object.values(report)) {
+    assert.ok(!JSON.stringify(staffNotice).includes(value), 'The staff notice carries no report content');
+  }
 
   const exported = await staff({ operation: 'export', id: id.toUpperCase() }, jwt);
   assert.equal(exported.headers.get('content-disposition'), 'attachment; filename="support-report.json"');
@@ -230,8 +238,6 @@ test('only the four report fields reach staff, and case operations are audited a
   assert.equal(await db.prepare('SELECT count(*) AS total FROM support_cases').first('total'), 0);
   assert.equal(await db.prepare("SELECT result_count FROM support_access_log WHERE operation = 'delete'").first('result_count'), 1);
 
-  // Inspect the spans collected by workerd for the report flow. The Cloudflare
-  // ingress configuration test above covers query redaction on legacy URLs.
   let spans = '';
   for (let attempt = 0; attempt < 20; ++attempt) {
     const response = await fetch('/cdn-cgi/local/explorer/api/local/observability/query', {
@@ -250,7 +256,6 @@ test('only the four report fields reach staff, and case operations are audited a
     assert.ok(!spans.includes(value), 'Report data must be absent from trace attributes');
   }
 
-  // A failure in the isolated database exercises the real staff endpoint's 5xx response.
   await db.prepare('DROP TABLE support_access_log').run();
   const unavailable = await staff({ operation: 'find', query: report.requestId }, jwt);
   assert.equal(unavailable.status, 503);

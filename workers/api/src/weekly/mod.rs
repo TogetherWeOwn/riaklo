@@ -1,9 +1,3 @@
-//! The no-PII weekly record. Dormant unless `WEEKLY_RECORD_ENABLED` is `true`.
-//!
-//! Counters live in `ACCOUNTS_DB` as aggregate rows. Nothing here stores a
-//! member, session, file or request identifier. Recording never changes a
-//! response: every failure is swallowed.
-
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use suite_core::weekly::{readout, Count, Metric, Week};
@@ -41,9 +35,6 @@ fn statement(db: &D1Database, sql: &str, values: &[JsValue]) -> Result<D1Prepare
     db.prepare(sql).bind(values)
 }
 
-/// The metric a response status feeds, if any. Not-found and rate-limited
-/// responses are scanner noise. Unlisted routes only count server errors. The
-/// weekly routes never count themselves.
 pub(crate) fn error_metric(status: u16, route: &str) -> Option<Metric> {
     if ROUTES.contains(&route) {
         return None;
@@ -56,7 +47,6 @@ pub(crate) fn error_metric(status: u16, route: &str) -> Option<Metric> {
     }
 }
 
-/// A handle to the counters, or nothing while the record is off.
 pub(crate) struct Recorder(D1Database);
 
 impl Recorder {
@@ -67,7 +57,7 @@ impl Recorder {
         env.d1("ACCOUNTS_DB").ok().map(Self)
     }
 
-    pub(crate) async fn add(&self, metric: Metric, dimension: &str) -> Result<()> {
+    async fn add(&self, metric: Metric, dimension: &str) -> Result<()> {
         if !metric.valid_dimension(dimension) {
             return Err(worker::Error::RustError("invalid counter".into()));
         }
@@ -85,39 +75,30 @@ impl Recorder {
         Ok(())
     }
 
-    /// Count an event once, however often the caller retries. `event` is an
-    /// opaque identifier that is stored only as a SHA-256 digest.
-    pub(crate) async fn add_once(
-        &self,
-        metric: Metric,
-        dimension: &str,
-        event: &str,
-    ) -> Result<()> {
+    pub(crate) async fn add_once(&self, metric: Metric, dimension: &str, event: &str) {
         if !metric.valid_dimension(dimension) {
-            return Err(worker::Error::RustError("invalid counter".into()));
+            return;
         }
-        let key = hex::encode(Sha256::digest(format!("{}:{event}", metric.key())));
-        statement(
-            &self.0,
-            include_str!("sql/once.sql"),
-            &[
-                key.into(),
-                Week::containing(now_seconds()).key().into(),
-                metric.key().into(),
-                dimension.into(),
-            ],
-        )?
-        .run()
-        .await?;
-        Ok(())
+        let values: [JsValue; 4] = [
+            once_key(metric, event).into(),
+            Week::containing(now_seconds()).key().into(),
+            metric.key().into(),
+            dimension.into(),
+        ];
+        if let Ok(once) = statement(&self.0, include_str!("sql/once.sql"), &values) {
+            let _ = once.run().await;
+        }
     }
 
-    /// Record after the response is on its way.
     pub(crate) fn spawn(self, ctx: &Context, metric: Metric, dimension: String) {
         ctx.wait_until(async move {
             let _ = self.add(metric, &dimension).await;
         });
     }
+}
+
+fn once_key(metric: Metric, event: &str) -> String {
+    hex::encode(Sha256::digest(format!("{}:{event}", metric.key())))
 }
 
 #[derive(Deserialize)]
@@ -132,7 +113,6 @@ async fn counts(db: &D1Database, week: Week) -> Result<Vec<Count>> {
         .all()
         .await?
         .results::<Stored>()?;
-    // The table's CHECK keeps stored metrics inside the closed list.
     Ok(rows
         .into_iter()
         .filter_map(|row| {
@@ -151,8 +131,6 @@ fn app_name(env: &Env) -> String {
         .unwrap_or_default()
 }
 
-/// Freeze the previous week's text once. A rerun, including a retried
-/// scheduled invocation, leaves the first readout untouched.
 pub(crate) async fn run_readout(env: &Env, now: i64) -> Result<()> {
     let db = env.d1("ACCOUNTS_DB")?;
     let week = Week::containing(now).previous();
@@ -165,8 +143,6 @@ pub(crate) async fn run_readout(env: &Env, now: i64) -> Result<()> {
     .first::<String>(Some("body"))
     .await?;
     if existing.is_none() {
-        // Sign-ups come from the accounts table at close, so a hook cannot miss one.
-        // A deployment without that table still records the other counters.
         let _ = statement(
             &db,
             include_str!("sql/signups.sql"),
@@ -214,19 +190,18 @@ fn same(left: &str, right: &str) -> bool {
         == 0
 }
 
-/// `Ok(false)` is a rejected caller. A missing or short secret is a
-/// configuration error, so the caller sees 503 rather than an open route.
 fn authorized(req: &Request, env: &Env, secret: &str) -> Result<bool> {
     let expected = env.secret(secret)?.to_string();
+    bearer_matches(&expected, req.headers().get("authorization")?.as_deref())
+}
+
+fn bearer_matches(expected: &str, header: Option<&str>) -> Result<bool> {
     if expected.len() < MIN_TOKEN {
         return Err(worker::Error::RustError("weekly token".into()));
     }
-    Ok(req
-        .headers()
-        .get("authorization")?
-        .as_deref()
+    Ok(header
         .and_then(|value| value.strip_prefix("Bearer "))
-        .is_some_and(|token| same(token, &expected)))
+        .is_some_and(|token| same(token, expected)))
 }
 
 #[derive(Deserialize)]
@@ -285,7 +260,6 @@ pub(super) async fn serve(mut req: Request, env: &Env, request_id: &str) -> Resu
                 )?
                 .first::<String>(Some("body"))
                 .await?;
-                // Without a frozen readout, show the counters so far.
                 let body = match stored {
                     Some(body) => body,
                     None => readout(&app_name(env), week, &counts(&db, week).await?),
@@ -330,10 +304,40 @@ mod tests {
     }
 
     #[test]
-    fn tokens_compare_exactly() {
-        assert!(same("a".repeat(40).as_str(), &"a".repeat(40)));
-        assert!(!same("a".repeat(40).as_str(), &"a".repeat(39)));
-        assert!(!same("", "a"));
+    fn a_once_event_is_stored_only_as_a_digest() {
+        let event = "cs_test_a1";
+        let key = once_key(Metric::UpgradeCompleted, event);
+        assert_eq!(key.len(), 64);
+        assert!(key.bytes().all(|byte| byte.is_ascii_hexdigit()));
+        assert!(!key.contains(event));
+    }
+
+    #[test]
+    fn tokens_compare_exactly_and_short_secrets_fail_closed() {
+        let secret = "a".repeat(48);
+        let bearer = |token: &str| format!("Bearer {token}");
+        assert!(matches!(
+            bearer_matches(&secret, Some(&bearer(&secret))),
+            Ok(true)
+        ));
+        for header in [
+            None,
+            Some(secret.clone()),
+            Some(bearer(&secret[1..])),
+            Some(bearer("")),
+        ] {
+            assert!(
+                matches!(bearer_matches(&secret, header.as_deref()), Ok(false)),
+                "{header:?}"
+            );
+        }
+        for short in [String::new(), "short".into(), "a".repeat(31)] {
+            assert!(
+                bearer_matches(&short, Some(&bearer(&short))).is_err(),
+                "{short:?}"
+            );
+            assert!(bearer_matches(&short, None).is_err(), "{short:?}");
+        }
     }
 
     #[test]

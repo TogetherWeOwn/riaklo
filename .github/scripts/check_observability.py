@@ -1,5 +1,3 @@
-"""Check the Workers Logs and Traces settings used by every Wrangler environment."""
-
 import subprocess
 import tomllib
 from pathlib import Path
@@ -26,7 +24,6 @@ def main():
             "workers/api/cost-report/wrangler.test.toml",
             "workers/api/weekly-readout/wrangler.test.toml",
         ):
-            # The smokes check the rendered config after copying API settings.
             continue
         config = tomllib.loads(Path(path).read_text())
         default = config.get("observability", {})

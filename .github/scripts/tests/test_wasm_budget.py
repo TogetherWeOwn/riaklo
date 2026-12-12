@@ -17,13 +17,11 @@ PATH = "workers/api/build/index_bg.wasm"
 
 
 def wasm_of_gzip_size(target):
-    """A wasm-looking blob whose gzip -9 size is exactly `target` bytes."""
     header = b"\x00asm\x01\x00\x00\x00"
     state, noise = 12345, bytearray()
     while len(noise) < target + 100:
         state = (state * 1103515245 + 12345) & 0x7FFFFFFF
         noise.append((state >> 16) & 0xFF)
-    # Pseudo-random bytes barely compress, so the size grows with every byte.
     for length in range(max(0, target - 80), len(noise)):
         data = header + bytes(noise[:length])
         size = len(gzip.compress(data, compresslevel=9, mtime=0))
@@ -83,7 +81,6 @@ class WasmBudgetTests(unittest.TestCase):
         self.assertIn("python3 -B .github/scripts/wasm_budget.py update", err)
 
     def test_limit_uses_integer_math_for_fractional_percent_bytes(self):
-        # 5% of 1001 is 50.05, so 1051 passes and 1052 fails.
         self.write_budget(artifacts={"core-api": {"path": PATH, "gzip_bytes": 1001}})
         self.write_wasm(1051)
         self.assertEqual(self.run_cli("check")[0], 0)
@@ -104,7 +101,6 @@ class WasmBudgetTests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertIn("below budget", out)
         self.assertIn("python3 -B .github/scripts/wasm_budget.py update", out)
-        # Exactly 5% below is still inside the tolerance and prints no hint.
         self.write_wasm(950)
         code, out, _ = self.run_cli("check")
         self.assertEqual(code, 0)
@@ -258,36 +254,19 @@ class WasmBudgetTests(unittest.TestCase):
         self.assertIn("core-api", artifacts)
 
 
-@unittest.skipUnless(shutil.which("git") and shutil.which("bash"), "needs git and bash")
+@unittest.skipUnless(shutil.which("node"), "needs node")
 class ChangedAreasTests(unittest.TestCase):
-    """Anything that changes the shipped wasm must select the Worker sign-in job."""
 
-    def areas(self, *paths):
-        repo = Path(tempfile.mkdtemp())
-        self.addCleanup(shutil.rmtree, repo, ignore_errors=True)
-        env = {**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_SYSTEM": os.devnull}
-
-        def git(*args):
-            subprocess.run(
-                ["git", "-c", "user.name=t", "-c", "user.email=t@example.test", "-c", "commit.gpgsign=false", *args],
-                cwd=repo, env=env, check=True, capture_output=True,
-            )
-
-        git("init", "-q")
-        (repo / "seed").write_text("seed")
-        git("add", "-A")
-        git("commit", "-qm", "base")
-        for path in paths:
-            target = repo / path
-            target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_text("changed")
-        git("add", "-A")
-        git("commit", "-qm", "change")
-        result = subprocess.run(
-            ["bash", str(SCRIPTS / "ci_changed_areas.sh"), "HEAD^1", "HEAD"],
-            cwd=repo, env=env, check=True, capture_output=True, text=True,
+    def gates(self, *paths):
+        script = (
+            "const { decide } = require(process.argv[1]);"
+            "process.stdout.write(JSON.stringify(decide(JSON.parse(process.argv[2]), false).outputs));"
         )
-        return dict(line.split("=") for line in result.stdout.split())
+        result = subprocess.run(
+            ["node", "-e", script, str(SCRIPTS / "ci-changes.cjs"), json.dumps(list(paths))],
+            check=True, capture_output=True, text=True,
+        )
+        return json.loads(result.stdout)
 
     def test_every_path_that_changes_the_wasm_selects_workers(self):
         for path in (
@@ -304,11 +283,11 @@ class ChangedAreasTests(unittest.TestCase):
             ".github/scripts/tests/test_wasm_budget.py",
         ):
             with self.subTest(path):
-                self.assertEqual(self.areas(path)["workers"], "true")
+                self.assertTrue(self.gates(path)["build"])
 
     def test_docs_only_changes_select_nothing(self):
-        self.assertEqual(set(self.areas("docs/notes.md").values()), {"false"})
-
+        gates = self.gates("docs/notes.md")
+        self.assertFalse(gates["typecheck"] or gates["build"] or gates["test"])
 
 if __name__ == "__main__":
     unittest.main()

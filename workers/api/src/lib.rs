@@ -6,8 +6,6 @@ mod multipart_retention;
 mod weekly;
 
 use suite_core::edge_security::{LOCKED_CSP, RESPONSE_HEADERS};
-// Present only to turn on tracing's `release_max_level_off` feature (see Cargo.toml).
-use tracing as _;
 use worker::{
     js_sys::{futures::JsFuture, Date, Promise},
     wasm_bindgen::{prelude::wasm_bindgen, JsValue},

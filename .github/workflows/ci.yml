@@ -3,168 +3,186 @@ name: CI
 on:
   pull_request:
   push:
-    branches: [main]
-  merge_group:
-    types: [checks_requested]
-  workflow_dispatch:
-    inputs:
-      staging_run:
-        description: Successful main CI run ID for the exact release commit
-        type: string
-      release_record:
-        description: T3 thread link recording §2 step 8 evidence and release approval
-        type: string
-      lane:
-        description: Test site key (pr<N> or a lowercase, hyphen-free row slug)
-        type: string
-      test_run:
-        description: Successful CI run ID for an open same-repository PR or the exact main commit
-        type: string
-      test_pricing:
-        description: Enable the paid catalog preview on this test site
-        type: boolean
-        default: false
-      test_free_pricing:
-        description: Verify free-only pricing against a synthetic paid catalog
-        type: boolean
-        default: false
+    branches:
+      - main
 
 permissions:
   contents: read
 
 concurrency:
-  # A retry requested during a push must not cancel the new head's CI.
-  group: >-
-    ${{ github.event_name == 'pull_request' && github.run_attempt > 1 && format('ci-retry-{0}', github.run_id)
-    || github.event_name == 'workflow_dispatch' && (inputs.lane != '' && format('deploy-ts-{0}', inputs.lane) || 'deploy-web-production')
-    || format('ci-{0}', github.event.pull_request.number || github.ref) }}
+  group: ci-${{ github.event.pull_request.number || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   changes:
-    name: Changed areas
-    if: github.event_name == 'pull_request'
-    runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && contains(fromJSON('["Rick7C2","two-ops-riaklo[bot]"]'), github.actor) && vars.CI_HEAVY_RUNNER || 'ubuntu-latest' }}
+    name: Changes
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
     outputs:
-      rust: ${{ steps.areas.outputs.rust }}
-      web: ${{ steps.areas.outputs.web }}
-      workers: ${{ steps.areas.outputs.workers }}
+      typecheck: ${{ steps.detect.outputs.typecheck }}
+      build: ${{ steps.detect.outputs.build }}
+      test: ${{ steps.detect.outputs.test }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
-          ref: ${{ github.sha }}
           fetch-depth: 2
-          persist-credentials: false
-      - name: Classify paths against the PR merge commit's first parent
-        id: areas
-        run: bash .github/scripts/ci_changed_areas.sh HEAD^1 HEAD >> "$GITHUB_OUTPUT"
-      - name: Test CI cancellation policy
-        run: PYTHONPATH=.github/scripts python3 -B -m unittest discover -s .github/scripts/tests -p 'test_retry_cancelled_ci.py'
-      - name: Test the footprint report
-        run: PYTHONPATH=.github/scripts python3 -B -m unittest discover -s .github/scripts/tests -p 'test_footprint.py'
-      - name: Test the load ceiling harness
-        run: |
-          PYTHONPATH=.github/scripts python3 -B -m unittest discover -s .github/scripts/tests -p 'test_load_ceiling.py'
-          node --test workers/api/tests/load-journey.test.mjs
-      - name: Test the production release script
-        run: PYTHONPATH=.github/scripts python3 -B -m unittest discover -s .github/scripts/tests -p 'test_deploy_core_api.py'
-      - name: Test the production inspect report
-        run: PYTHONPATH=.github/scripts python3 -B -m unittest discover -s .github/scripts/tests -p 'test_inspect_production.py'
-      - name: Test the wasm size budget check, path classification and cold start report
-        run: |
-          PYTHONPATH=.github/scripts python3 -B -m unittest discover -s .github/scripts/tests -p 'test_wasm_budget.py'
-          PYTHONPATH=.github/scripts python3 -B -m unittest discover -s .github/scripts/tests -p 'test_wasm_cold_start.py'
-      - name: Test the test-site sweeper
-        if: steps.areas.outputs.sweeper == 'true'
-        run: PYTHONPATH=.github/scripts python3 -B -m unittest discover -s .github/scripts/tests -p 'test_test_site_sweep.py'
+          sparse-checkout: |
+            /.github/scripts/ci-changes.cjs
+            /.github/actions/ci-changes/
+          sparse-checkout-cone-mode: false
 
-  rust:
-    name: Rust build and tests
-    needs: changes
-    if: >-
-      !cancelled() && (github.event_name == 'push' || github.event_name == 'merge_group' ||
-      (needs.changes.result == 'success' && needs.changes.outputs.rust == 'true'))
-    runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && contains(fromJSON('["Rick7C2","two-ops-riaklo[bot]"]'), github.actor) && vars.CI_HEAVY_RUNNER || 'ubuntu-latest' }}
+      - name: Detect affected jobs
+        id: detect
+        uses: ./.github/actions/ci-changes
+
+  migrations:
+    name: Migrations
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
-          persist-credentials: false
-      - name: Set up Rust
-        run: rustup toolchain install stable --profile minimal --component rustfmt,clippy --target wasm32-unknown-unknown
-      - name: Format
-        run: cargo +stable fmt --all --check
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          cache-bin: false
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-      - name: Lint
-        run: cargo +stable clippy --workspace --all-targets --locked -- -D warnings
+          fetch-depth: 2
+
+      - name: Require rollback-safe migrations
+        run: node .github/scripts/check-migrations.cjs
+
+      - name: Keep test-site deletes in the sweep
+        run: bash .github/scripts/check-test-site-deletes.sh
+
+  lint:
+    name: Lint
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+
+      - name: Reject repository-owned PR assets
+        run: |
+          files="$(git ls-files .github/pr-assets)"
+          if test -n "$files"; then
+            printf 'PR evidence must be uploaded to GitHub, not committed:\n%s\n' "$files" >&2
+            exit 1
+          fi
+
+      - name: Check Markdown links
+        run: node .github/scripts/check-doc-links.cjs
+
+      - name: Check shell scripts
+        run: git ls-files -z '*.sh' .githooks | xargs -0 shellcheck -o check-extra-masked-returns
+
+      - name: Test workflow scripts
+        run: |
+          node --test .github/scripts/*.test.cjs
+          PYTHONPATH=.github/scripts python3 -B -m unittest discover -s .github/scripts/tests -p 'test_*.py'
+          node --test workers/api/tests/load-journey.test.mjs
+
+      - name: Setup Rust
+        uses: ./.github/actions/setup-ci-deps
+
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+
+      - name: Check lints
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+  build:
+    name: Build and Typecheck
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.outputs.build != 'false' || needs.changes.outputs.typecheck != 'false') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+
+      - name: Setup Rust
+        uses: ./.github/actions/setup-ci-deps
+
+      - name: Typecheck
+        id: typecheck
+        if: ${{ !cancelled() && needs.changes.outputs.typecheck != 'false' }}
+        timeout-minutes: 10
+        run: cargo check --workspace --all-targets --locked
+
+      - name: Build
+        if: ${{ !cancelled() && needs.changes.outputs.build != 'false' }}
+        run: cargo build -p suite-api-worker -p kofra-s3 --features kofra-s3/workers --release --target wasm32-unknown-unknown --locked
+
+  test:
+    name: Test
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.test != 'false' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+
+      - name: Setup Rust
+        uses: ./.github/actions/setup-ci-deps
+
       - name: Test
-        run: cargo +stable test --workspace --locked
-      - name: Build Worker and S3 adapter for release CI
-        if: github.event_name != 'pull_request'
-        run: cargo +stable build -p suite-api-worker -p kofra-s3 --features kofra-s3/workers --release --target wasm32-unknown-unknown --locked
-      - name: Build the S3 adapter
-        # Worker sign-in builds the API Worker when its inputs change.
-        if: github.event_name == 'pull_request'
-        run: cargo +stable build -p kofra-s3 --features workers --release --target wasm32-unknown-unknown --locked
+        run: cargo test --workspace --locked
 
   web:
-    name: Web checks
+    name: Web
     needs: changes
-    if: >-
-      !cancelled() && (github.event_name == 'push' || github.event_name == 'merge_group' ||
-      (needs.changes.result == 'success' && needs.changes.outputs.web == 'true'))
-    runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && contains(fromJSON('["Rick7C2","two-ops-riaklo[bot]"]'), github.actor) && vars.CI_HEAVY_RUNNER || 'ubuntu-latest' }}
+    if: ${{ !cancelled() && (needs.changes.outputs.build != 'false' || needs.changes.outputs.test != 'false') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
     env:
-      WRANGLER_SEND_METRICS: 'false'
+      WRANGLER_SEND_METRICS: "false"
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+
+      - name: Setup the web shell
+        uses: ./.github/actions/setup-ci-deps
         with:
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
-          persist-credentials: false
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: '24'
-          cache: ${{ github.ref == 'refs/heads/main' && 'npm' || '' }}
-          package-manager-cache: false
-      - name: Locate the npm download cache
-        id: npm-cache
-        if: github.ref != 'refs/heads/main'
-        run: printf 'path=%s\n' "$(npm config get cache)" >> "$GITHUB_OUTPUT"
-      - name: Restore npm downloads
-        if: github.ref != 'refs/heads/main'
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ steps.npm-cache.outputs.path }}
-          key: node-cache-${{ runner.os }}-${{ runner.arch == 'X64' && 'x64' || 'arm64' }}-npm-${{ hashFiles('package-lock.json') }}
+          rust: "false"
+          web: "true"
+
       - name: Check Workers observability in every Wrangler environment
         run: python3 -B .github/scripts/check_observability.py
+
       - name: Test billing database idempotency
         run: node --test workers/api/tests/billing-store.test.mjs workers/api/tests/metering-store.test.mjs workers/api/tests/dunning-store.test.mjs
-      - name: Test the test-site sweeper
-        if: github.event_name != 'pull_request'
-        run: PYTHONPATH=.github/scripts python3 -B -m unittest discover -s .github/scripts/tests -p 'test_test_site_sweep.py'
-      - name: Test the production flag preflight
-        run: PYTHONPATH=.github/scripts python3 -B -m unittest discover -s .github/scripts/tests -p 'test_release_preflight.py'
-      - run: npm ci --no-audit --no-fund
-      - run: npm run check
-      - run: npm run build
+
+      - name: Prove the local Kofra stand-in allows only the documented grant
+        run: node --test scripts/purge-proof/s3.test.mjs
+
+      - name: Typecheck the web shell
+        run: npm run check
+
+      - name: Build the web shell
+        run: npm run build
+
       - name: Bundle the PR test-site Worker
         run: bash scripts/bundle-test-site.sh
-      - uses: ./.github/actions/playwright-chromium
+
+      - name: Install Chromium
+        uses: ./.github/actions/playwright-chromium
+
       - name: Check accessibility with axe
         run: npm run test:a11y
+
       - name: Prove synthetic support intake, access, retention and telemetry settings
         run: node --test scripts/support.test.mjs
+
       - name: Guard HTML routes, error references and client bundle budgets
         run: node --test scripts/observability.test.mjs
+
       - name: Enforce mobile Core Web Vitals budgets
         run: node scripts/mobile-vitals.mjs
+
       - name: Smoke-test the Worker locally
         env:
           APP_NAME: Shell test
-          CF_WEB_ANALYTICS_TOKEN: '00000000000000000000000000000000'
+          CF_WEB_ANALYTICS_TOKEN: "00000000000000000000000000000000"
           GIT_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
           node_modules/.bin/wrangler dev --config wrangler.toml --local --ip 127.0.0.1 --port 8787 --env staging \
@@ -177,10 +195,11 @@ jobs:
             tail -n 50 "$RUNNER_TEMP/web-worker.log"
             exit 1
           fi
+
       - name: Smoke-test catalog pricing locally
         env:
           APP_NAME: Shell test
-          CF_WEB_ANALYTICS_TOKEN: '00000000000000000000000000000000'
+          CF_WEB_ANALYTICS_TOKEN: "00000000000000000000000000000000"
           GIT_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
           BILLING_CATALOG="$(cat crates/core/tests/fixtures/billing-test-mode.json)"
@@ -197,18 +216,23 @@ jobs:
             tail -n 50 "$RUNNER_TEMP/pricing-worker.log"
             exit 1
           fi
+
       - name: Archive the deployable web build
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        if: ${{ github.event_name == 'push' }}
         run: tar -czf web-worker.tar.gz .svelte-kit/cloudflare
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+
+      - name: Upload the deployable web build
+        if: ${{ github.event_name == 'push' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: web-worker
           path: web-worker.tar.gz
           if-no-files-found: error
           retention-days: 14
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+
+      - name: Upload the test-site bundle
+        if: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: web-test-site
           path: .svelte-kit/test-site/
@@ -216,308 +240,112 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  staging:
-    name: Deploy web staging
-    needs: [rust, web]
-    # The PR-only changes job is skipped on main pushes.
-    if: >-
-      !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' &&
-      needs.rust.result == 'success' && needs.web.result == 'success'
-    runs-on: ubuntu-latest
-    environment:
-      name: staging
-      url: ${{ vars.WEB_URL }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: '24'
-          cache: npm
-      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
-        with:
-          name: web-worker
-      - run: npm ci --no-audit --no-fund
-      - run: tar -xzf web-worker.tar.gz
-      - name: Deploy and smoke-test staging
-        env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
-          CF_WEB_ANALYTICS_TOKEN: ${{ vars.CF_WEB_ANALYTICS_TOKEN }}
-          WEB_URL: ${{ vars.WEB_URL }}
-          WRANGLER_SEND_METRICS: 'false'
-        run: bash scripts/deploy-web.sh staging
-
-  test_site:
-    name: Deploy and verify a web test site
-    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.lane != ''
-    runs-on: ubuntu-latest
-    environment:
-      name: staging
-      deployment: false
-    permissions:
-      contents: read
-      actions: read
-      pull-requests: read
-    steps:
-      - name: Verify the test site inputs and build artifact
-        id: candidate
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-          LANE: ${{ inputs.lane }}
-          TEST_RUN: ${{ inputs.test_run }}
-          STAGING_RUN: ${{ inputs.staging_run }}
-          RELEASE_RECORD: ${{ inputs.release_record }}
-        run: |
-          [[ "$LANE" =~ ^[a-z0-9]{1,32}$ && "$TEST_RUN" =~ ^[0-9]+$ ]]
-          [[ -z "$STAGING_RUN" && -z "$RELEASE_RECORD" ]]
-          run="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$TEST_RUN")"
-          revision="$(jq -er --arg repo "$GITHUB_REPOSITORY" '
-            select(.path == ".github/workflows/ci.yml" and
-              .head_repository.full_name == $repo and .conclusion == "success") |
-            .head_sha | select(test("^[0-9a-f]{40}$"))' <<< "$run")"
-          case "$(jq -r '.event' <<< "$run")" in
-            push)
-              [[ "$revision" == "$GITHUB_SHA" && ! "$LANE" =~ ^pr[0-9]+$ ]]
-              jq -e '.head_branch == "main"' <<< "$run"
-              artifact=web-worker
-              ;;
-            pull_request)
-              pr="$(jq -er 'if (.pull_requests | length) == 1 then .pull_requests[0].number else empty end' <<< "$run")"
-              if [[ "$LANE" =~ ^pr[0-9]+$ ]]; then
-                [[ "$LANE" == "pr$pr" ]]
-              fi
-              gh api "repos/$GITHUB_REPOSITORY/pulls/$pr" |
-                jq -e --arg sha "$revision" '.state == "open" and .head.sha == $sha and .base.ref == "main"'
-              artifact=web-test-site
-              ;;
-            *) exit 2 ;;
-          esac
-          if ! gh api "repos/$GITHUB_REPOSITORY/actions/runs/$TEST_RUN/artifacts?name=$artifact" |
-            jq -e --arg name "$artifact" 'any(.artifacts[]; .name == $name and .expired == false)' > /dev/null; then
-            echo "::error::CI run $TEST_RUN has no available $artifact artifact. Use a successful run that built the web Worker."
-            exit 1
-          fi
-          printf 'revision=%s\nartifact=%s\n' "$revision" "$artifact" >> "$GITHUB_OUTPUT"
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: '24'
-          cache: npm
-      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
-        with:
-          name: ${{ steps.candidate.outputs.artifact }}
-          github-token: ${{ github.token }}
-          run-id: ${{ inputs.test_run }}
-          path: .svelte-kit/test-site
-      - run: npm ci --no-audit --no-fund
-      - name: Bundle the main web artifact with the test profile
-        if: steps.candidate.outputs.artifact == 'web-worker'
-        run: |
-          tar -xzf .svelte-kit/test-site/web-worker.tar.gz
-          bash scripts/bundle-test-site.sh
-      - name: Deploy, smoke-test, and delete the test site
-        env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
-          CF_WEB_ANALYTICS_TOKEN: ${{ vars.CF_WEB_ANALYTICS_TOKEN }}
-          GIT_SHA: ${{ steps.candidate.outputs.revision }}
-          LANE: ${{ inputs.lane }}
-          TEST_PRICING: ${{ inputs.test_pricing }}
-          TEST_FREE_PRICING: ${{ inputs.test_free_pricing }}
-          WEB_URL: ${{ vars.WEB_URL }}
-          WRANGLER_SEND_METRICS: 'false'
-        run: bash scripts/deploy-web.sh test "$LANE" .svelte-kit/test-site
-
-  production:
-    name: Deploy web production
-    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.lane == ''
-    runs-on: ubuntu-latest
-    environment:
-      name: production
-      url: ${{ vars.WEB_URL }}
-    permissions:
-      contents: read
-      actions: read
-    steps:
-      - name: Verify the approved staging run
-        env:
-          GH_TOKEN: ${{ github.token }}
-          STAGING_RUN: ${{ inputs.staging_run }}
-          RELEASE_RECORD: ${{ inputs.release_record }}
-          TEST_RUN: ${{ inputs.test_run }}
-        run: |
-          [[ -z "$TEST_RUN" ]]
-          [[ "$STAGING_RUN" =~ ^[0-9]+$ ]]
-          [[ "$RELEASE_RECORD" =~ ^(mcp:[0-9a-f-]{36}|https://[^[:space:]]+)$ ]]
-          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$STAGING_RUN" |
-            jq -e --arg sha "$GITHUB_SHA" '.path == ".github/workflows/ci.yml" and .event == "push" and .head_branch == "main" and .head_sha == $sha and .conclusion == "success"'
-          printf 'Release record %s\nStaged build %s at %s\n' "$RELEASE_RECORD" "$STAGING_RUN" "$GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: '24'
-          cache: npm
-      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
-        with:
-          name: web-worker
-          github-token: ${{ github.token }}
-          run-id: ${{ inputs.staging_run }}
-      - run: npm ci --no-audit --no-fund
-      - run: tar -xzf web-worker.tar.gz
-      - name: Deploy and smoke-test production
-        env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
-          CF_WEB_ANALYTICS_TOKEN: ${{ vars.CF_WEB_ANALYTICS_TOKEN }}
-          WEB_URL: ${{ vars.WEB_URL }}
-          PRIVACY_EFFECTIVE_DATE: ${{ vars.PRIVACY_EFFECTIVE_DATE }}
-          RELEASE_RECORD: ${{ inputs.release_record }}
-          PAID_BILLING_RELEASE_APPROVAL: ${{ vars.PAID_BILLING_RELEASE_APPROVAL }}
-          REVISION_COMPACTION_RELEASE_APPROVAL: ${{ vars.REVISION_COMPACTION_RELEASE_APPROVAL }}
-          WRANGLER_SEND_METRICS: 'false'
-        run: bash scripts/deploy-web.sh production
-
   auth:
     name: Worker sign-in
     needs: changes
-    if: >-
-      !cancelled() && (github.event_name == 'push' || github.event_name == 'merge_group' ||
-      (needs.changes.result == 'success' && needs.changes.outputs.workers == 'true'))
-    runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && contains(fromJSON('["Rick7C2","two-ops-riaklo[bot]"]'), github.actor) && vars.CI_HEAVY_RUNNER || 'ubuntu-latest' }}
+    if: ${{ !cancelled() && (needs.changes.outputs.build != 'false' || needs.changes.outputs.test != 'false') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      WRANGLER_SEND_METRICS: "false"
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+
+      - name: Setup Rust, the Worker build tool and the web shell
+        uses: ./.github/actions/setup-ci-deps
         with:
-          persist-credentials: false
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: "24"
-          cache: ${{ github.ref == 'refs/heads/main' && 'npm' || '' }}
-          package-manager-cache: false
-          cache-dependency-path: |
-            package-lock.json
-            workers/api/package-lock.json
-      - name: Locate the npm download cache
-        id: npm-cache
-        if: github.ref != 'refs/heads/main'
-        run: printf 'path=%s\n' "$(npm config get cache)" >> "$GITHUB_OUTPUT"
-      - name: Restore npm downloads
-        if: github.ref != 'refs/heads/main'
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ steps.npm-cache.outputs.path }}
-          key: node-cache-${{ runner.os }}-${{ runner.arch == 'X64' && 'x64' || 'arm64' }}-npm-${{ hashFiles('package-lock.json', 'workers/api/package-lock.json') }}
-      - name: Set up Rust
-        run: rustup toolchain install stable --profile minimal --target wasm32-unknown-unknown
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          key: worker-build-0.9.0
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-      - name: Install Worker build tool
-        run: |
-          if ! command -v worker-build >/dev/null || [[ "$(worker-build --version)" != 0.9.0 ]]; then
-            cargo +stable install worker-build --version 0.9.0 --locked
-          fi
-      - name: Install browser harness
-        working-directory: workers/api
-        run: npm ci --ignore-scripts
-      - uses: ./.github/actions/playwright-chromium
+          worker-build: "true"
+          web: "true"
+          api: "true"
+
+      - name: Install Chromium
+        uses: ./.github/actions/playwright-chromium
         with:
           directory: workers/api
-          only-shell: 'false'
+          only-shell: "false"
+
       - name: Build the account shell
-        run: |
-          npm ci --no-audit --no-fund
-          npm run build
+        run: npm run build
+
       - name: Verify the D1 erasure replay and restore checks
         run: python3 -B scripts/test-reapply-erasures.py
+
       - name: Exercise sign-in and sessions on the local Workers
         working-directory: workers/api
         run: npm run test:auth
+
       - name: Run the thirty-run sign-in matrix
         working-directory: workers/api
         run: npm run test:signin-matrix
+
       - name: Hold the shipped Worker to its gzip wasm budget
-        # The sign-in run above built workers/api/build/index_bg.wasm with the
-        # release profile (`worker-build --release . --locked` in
-        # wrangler.auth-staging.toml). A missing or empty build fails closed.
         run: python3 -B .github/scripts/wasm_budget.py check
+
       - name: Exercise the Mail issuer and a bound client
         working-directory: workers/api
         run: node --test tests/mail-issuer.test.mjs
+
       - name: Check suite export isolation and ZIP streams
         working-directory: workers/api
         run: node --test tests/suite-export.test.mjs
+
       - name: Exercise the synthetic cost report cron locally
-        env:
-          WRANGLER_SEND_METRICS: 'false'
         run: python3 -B .github/scripts/smoke_cost_report.py local
+
       - name: Check the weekly record counters
         working-directory: workers/api
         run: node --test tests/weekly-store.test.mjs
+
       - name: Exercise the weekly record and readout locally
-        env:
-          WRANGLER_SEND_METRICS: 'false'
         run: python3 -B .github/scripts/smoke_weekly_readout.py local
+
       - name: Check both deploy configurations
-        env:
-          WRANGLER_SEND_METRICS: 'false'
         run: |
-          python3 -B .github/scripts/deploy_core_api.py test --dry-run
-          python3 -B .github/scripts/deploy_core_api.py production --dry-run
+          python3 -B .github/scripts/deploy_core_api.py --dry-run
+
       - name: Archive the deployable API build
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        if: ${{ github.event_name == 'push' }}
         run: tar -czf core-api-worker.tar.gz workers/api/build/index.js workers/api/build/index_bg.wasm
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+
+      - name: Upload the deployable API build
+        if: ${{ github.event_name == 'push' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: core-api-worker
           path: core-api-worker.tar.gz
           if-no-files-found: error
           retention-days: 14
 
-  ci-ok:
-    # Keep the existing required check context during the workflow change.
-    name: Rust checks
-    needs: [changes, rust, web, auth]
-    if: always() && (github.event_name == 'pull_request' || github.event_name == 'merge_group')
-    runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && contains(fromJSON('["Rick7C2","two-ops-riaklo[bot]"]'), github.actor) && vars.CI_HEAVY_RUNNER || 'ubuntu-latest' }}
+  # Branch protection requires this job by its name, `Check`. It fails when any
+  # other job fails, is cancelled, or is skipped without a reason, so splitting
+  # or resharding jobs needs no ruleset change. Add every new job to `needs`.
+  # `always()` rather than `!cancelled()`: a skipped job reports success to
+  # branch protection, so a cancelled run must still produce a failing check.
+  check:
+    name: Check
+    if: ${{ always() }}
+    needs:
+      [
+        changes,
+        migrations,
+        lint,
+        build,
+        test,
+        web,
+        auth,
+      ]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
     steps:
-      - name: Verify the selected checks
+      - name: Require every job to pass
         env:
-          CHANGES_RESULT: ${{ needs.changes.result }}
-          RUST_SELECTED: ${{ needs.changes.outputs.rust }}
-          WEB_SELECTED: ${{ needs.changes.outputs.web }}
-          WORKERS_SELECTED: ${{ needs.changes.outputs.workers }}
-          RUST_RESULT: ${{ needs.rust.result }}
-          WEB_RESULT: ${{ needs.web.result }}
-          WORKERS_RESULT: ${{ needs.auth.result }}
+          RESULTS: ${{ toJSON(needs) }}
         run: |
-          if [[ "$GITHUB_EVENT_NAME" == merge_group ]]; then
-            RUST_SELECTED=true WEB_SELECTED=true WORKERS_SELECTED=true
-          elif [[ "$CHANGES_RESULT" != success ]]; then
-            echo "::error::Changed areas returned $CHANGES_RESULT"
-            exit 1
-          fi
-
-          check_result() {
-            local job=$1 selected=$2 result=$3
-            printf '%s: %s (selected: %s)\n' "$job" "$result" "$selected" >> "$GITHUB_STEP_SUMMARY"
-            case "$selected:$result" in
-              true:success|false:skipped) return 0 ;;
-            esac
-            echo "::error::$job returned $result (selected: $selected)"
-            return 1
-          }
-
-          failed=0
-          check_result 'Rust build and tests' "$RUST_SELECTED" "$RUST_RESULT" || failed=1
-          check_result 'Web checks' "$WEB_SELECTED" "$WEB_RESULT" || failed=1
-          check_result 'Worker sign-in' "$WORKERS_SELECTED" "$WORKERS_RESULT" || failed=1
-          exit "$failed"
+          echo "$RESULTS" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
+          echo "$RESULTS" | jq -e '.changes.outputs as $gates
+            | {build: ["build", "typecheck"], web: ["build", "test"], auth: ["build", "test"]} as $renamed
+            | all(to_entries[];
+                .value.result == "success"
+                or (.value.result == "skipped"
+                  and (($renamed[.key] // [.key]) | all(.[]; $gates[.] == "false"))))' > /dev/null

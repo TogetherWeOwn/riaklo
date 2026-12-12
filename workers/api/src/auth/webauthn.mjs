@@ -42,7 +42,6 @@ export async function verifyRegistration(origin, rpID, challenge, json) {
       return JSON.stringify({ id, public_key: isoBase64URL.fromBuffer(publicKey), counter });
     }
   } catch {
-    // Invalid credential data is never included in an error or log.
   }
   return null;
 }
@@ -60,7 +59,6 @@ export async function verifyAuthentication(origin, rpID, challenge, json, id, ke
     });
     if (result.verified) return String(result.authenticationInfo.newCounter);
   } catch {
-    // Invalid credential data is never included in an error or log.
   }
   return null;
 }

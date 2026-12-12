@@ -27,7 +27,8 @@ def deliver(core, kind, invoice, subscription, created):
     event = {
         "id": f"evt_{secrets.token_hex(12)}", "type": kind, "livemode": False, "created": created,
         "data": {"object": {"id": invoice, "livemode": False, "subscription": subscription,
-                            "attempt_count": 1, "billing_reason": "subscription_cycle"}},
+                            "attempt_count": 1, "billing_reason": "subscription_cycle",
+                            "created": created}},
     }
     body = json.dumps(event).encode()
     stamp = int(time.time())

@@ -14,6 +14,7 @@ import { suiteVars } from "./suite-fixture.mjs";
 export const wrangler = "./node_modules/.bin/wrangler";
 const config = "wrangler.auth-staging.toml";
 export const recipient = "fixture@example.test";
+export const webhookSecret = "whsec_fixturesecret0123456789";
 export const rumToken = "0123456789abcdef0123456789abcdef";
 
 export async function assertAccessible(page) {
@@ -41,7 +42,9 @@ export async function startWorker(t, clients, fixture) {
   const { privateKey } = generateKeyPairSync("ec", { namedCurve: "prime256v1" });
   const secrets = [`OIDC_SIGNING_KEY=${privateKey.export({ format: "jwk" }).d}`];
   if (fixture) secrets.push(`ACCOUNT_CLOSURE_KEYS=${JSON.stringify(fixture.keys)}`);
-  if (fixture?.seedSuite) secrets.push("STRIPE_TEST_SECRET_KEY=sk_test_fixture");
+  if (fixture?.seedSuite) {
+    secrets.push("STRIPE_TEST_SECRET_KEY=sk_test_fixture", `STRIPE_WEBHOOK_SECRET=${webhookSecret}`);
+  }
   await writeFile(secretFile, secrets.join("\n") + "\n", { mode: 0o600 });
   const env = {
     ...process.env,
@@ -69,7 +72,7 @@ export async function startWorker(t, clients, fixture) {
       .replace(/^migrations_dir = .*$/m, `migrations_dir = ${JSON.stringify(resolve("migrations"))}`)
       .replace('["OIDC_SIGNING_KEY"]', JSON.stringify([
         "OIDC_SIGNING_KEY", "ACCOUNT_CLOSURE_KEYS",
-        ...(fixture.seedSuite ? ["STRIPE_TEST_SECRET_KEY"] : []),
+        ...(fixture.seedSuite ? ["STRIPE_TEST_SECRET_KEY", "STRIPE_WEBHOOK_SECRET"] : []),
       ])) + `
 [[services]]
 binding = "ACCOUNT_SHELL"

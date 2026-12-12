@@ -28,8 +28,6 @@ async function verify(token, env, type) {
   }
 }
 
-// Test-only Worker. The durable state lets the proof exercise cached app sessions
-// across separate Workers.dev requests and observe invalidation before a recheck.
 export class MailSessionFixture extends DurableObject {
   async open(profile) {
     return this.ctx.storage.transaction(async (state) => {
