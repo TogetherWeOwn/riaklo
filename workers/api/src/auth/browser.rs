@@ -411,7 +411,7 @@ fn document(
 }
 
 fn terms_digest(terms: &str, config: &str, name: &str) -> String {
-    format!("{:x}", Sha256::digest([terms, config, name].join("\0")))
+    hex::encode(Sha256::digest([terms, config, name].join("\0")))
 }
 
 pub(super) fn escape(text: &str) -> String {

@@ -136,7 +136,10 @@ fn metering_uses_one_allowance_for_each_oidc_account() {
     let issuer = "https://issuer.example.test";
     let sub = "account-subject";
     let id = AccountId::from_oidc(issuer, sub);
-    assert!(id == AccountId::from_oidc(issuer, sub));
+    assert_eq!(
+        id.as_str(),
+        "c31ed1eb4966c113df3040ba1e2ccca31497af44a9c9dbf8cb10b5c60b668fe2"
+    );
     assert!(id != AccountId::from_oidc("https://other.example.test", sub));
     assert!(id != AccountId::from_oidc(issuer, "another-subject"));
 

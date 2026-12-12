@@ -33,7 +33,7 @@ impl AccountId {
         digest.update((issuer.len() as u64).to_be_bytes());
         digest.update(issuer.as_bytes());
         digest.update(subject.as_bytes());
-        Self(format!("{:x}", digest.finalize()))
+        Self(hex::encode(digest.finalize()))
     }
 }
 
