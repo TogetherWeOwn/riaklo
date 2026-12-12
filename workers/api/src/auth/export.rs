@@ -9,6 +9,7 @@ use worker::{
 };
 
 use super::{browser::escape, cookie_hash, digest, form, protocol, Auth, SESSION_COOKIE};
+use cookie::{response_cookie, AppCookie};
 
 pub(super) const PATH: &str = "/account/export";
 pub(super) const COOLDOWN_SECONDS: u32 = 600;
@@ -59,14 +60,14 @@ impl App {
         service: &worker::Fetcher,
         url: &Url,
         method: Method,
-        cookie: Option<&str>,
+        cookie: Option<&AppCookie>,
         deadline: f64,
     ) -> Result<Response> {
         let response = JsFuture::from(export_sign_in_request(
             service.as_ref(),
             url.as_str(),
             method.as_ref(),
-            cookie.map(str::to_owned),
+            cookie.map(|cookie| cookie.as_str().to_owned()),
             deadline,
         )?)
         .await?;
@@ -161,14 +162,10 @@ impl Auth<'_> {
             })
             .to_string(),
         )?;
-        // A D1 write acquires the per-member cooldown across locations and sessions.
         let granted = self
             .db
             .scalar::<u32>(
-                "INSERT INTO suite_export_limits (sub, retry_after) VALUES (?1, unixepoch() + ?2)
-             ON CONFLICT(sub) DO UPDATE SET retry_after = excluded.retry_after
-                 WHERE suite_export_limits.retry_after <= unixepoch()
-             RETURNING 1 AS granted",
+                include_str!("grant_export.sql"),
                 &[session.sub.as_str().into(), COOLDOWN_SECONDS.into()],
                 "granted",
             )
@@ -185,13 +182,16 @@ impl Auth<'_> {
         }
 
         let connections = Array::new();
-        // Authenticate Drive last so its server-side session only exists while downloading.
         for app in &apps {
             let connection = async {
                 let service = self.env.service(app.binding)?;
                 let cookie = self.export_sign_in(app, &service, &hash, deadline).await?;
                 let origin = JsValue::from_str(app.origin.as_str());
-                Ok::<_, worker::Error>(Array::of3(service.as_ref(), &origin, &cookie.into()))
+                Ok::<_, worker::Error>(Array::of3(
+                    service.as_ref(),
+                    &origin,
+                    &cookie.as_str().into(),
+                ))
             }
             .await;
             connections.push(&connection.map_or(JsValue::NULL, JsValue::from));
@@ -283,7 +283,7 @@ impl Auth<'_> {
         service: &worker::Fetcher,
         session_hash: &str,
         deadline: f64,
-    ) -> Result<String> {
+    ) -> Result<AppCookie> {
         let start = app
             .request(
                 service,
@@ -309,8 +309,6 @@ impl Auth<'_> {
         }
         let flow = response_cookie(&start, app.flow_cookie)?;
         authorize.query_pairs_mut().append_pair("prompt", "none");
-        // Run the issuer's existing authorization path in-process. The core
-        // session cookie is never sent over an app service binding.
         let authorized = self
             .authorize_for_session(
                 &Request::new(authorize.as_str(), Method::Get)?,
@@ -342,24 +340,36 @@ fn test_zone(url: &Url) -> Option<&str> {
         .then_some(zone)
 }
 
-fn response_cookie(response: &Response, name: &str) -> Result<String> {
-    let cookies = response.headers().get_all("Set-Cookie")?;
-    let mut matches = cookies.iter().filter_map(|header| {
-        let cookie = header.split(';').next()?;
-        let (key, value) = cookie.split_once('=')?;
-        (key == name
-            && !value.is_empty()
-            && value.len() <= 2048
-            && value
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b)))
-        .then_some(cookie)
-    });
-    let cookie = matches.next().ok_or_else(unavailable)?;
-    if matches.next().is_some() {
-        return Err(unavailable());
+mod cookie {
+    use worker::{Response, Result};
+
+    pub(super) struct AppCookie(String);
+
+    impl AppCookie {
+        pub(super) fn as_str(&self) -> &str {
+            &self.0
+        }
     }
-    Ok(cookie.into())
+
+    pub(super) fn response_cookie(response: &Response, name: &str) -> Result<AppCookie> {
+        let cookies = response.headers().get_all("Set-Cookie")?;
+        let mut matches = cookies.iter().filter_map(|header| {
+            let cookie = header.split(';').next()?;
+            let (key, value) = cookie.split_once('=')?;
+            (key == name
+                && !value.is_empty()
+                && value.len() <= 2048
+                && value
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b)))
+            .then_some(cookie)
+        });
+        let cookie = matches.next().ok_or_else(super::unavailable)?;
+        if matches.next().is_some() {
+            return Err(super::unavailable());
+        }
+        Ok(AppCookie(cookie.into()))
+    }
 }
 
 fn unavailable() -> worker::Error {

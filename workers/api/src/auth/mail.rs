@@ -96,8 +96,6 @@ pub async fn check_mail_session(sid: String, sub: String) -> std::result::Result
     .map_err(rpc_error)
 }
 
-// The account lifecycle service calls this after verifying the new address.
-// Its separate capability keeps Mail's session binding read-only.
 #[wasm_bindgen(js_name = recordVerifiedEmail)]
 pub async fn record_verified_email(
     key: String,
@@ -180,7 +178,6 @@ impl Auth<'_> {
             let ctx: &JsValue = self.ctx.as_ref().as_ref();
             let ctx = ctx.clone();
             let request_id = self.request_id.to_owned();
-            // The revocation is committed. A slow receiver cannot delay the response.
             self.ctx.wait_until(async move {
                 if deliver(&issuer, &signing, &db, false).await.is_err() {
                     if let Ok(log) = crate::log_request_id(ctx.unchecked_ref(), &request_id, true) {
@@ -206,16 +203,9 @@ pub(super) async fn deliver(
 ) -> Result<bool> {
     const BATCH_SIZE: u64 = 16;
     let time = now();
-    // Claim a bounded batch atomically. An interrupted attempt becomes eligible again.
     let events = db
         .statement(
-            "UPDATE mail_logout_events
-         SET next_attempt_at = unixepoch() + MIN(3600, 60 * (1 << MIN(attempts, 6))), attempts = attempts + 1
-         WHERE sid IN (
-           SELECT sid FROM mail_logout_events WHERE next_attempt_at <= unixepoch() AND discard_at > unixepoch()
-             AND (? OR attempts = 0)
-           ORDER BY next_attempt_at, sid LIMIT ?
-         ) RETURNING sid, sub",
+            include_str!("claim_logout_events.sql"),
             &[epoch(u64::from(retries)), epoch(BATCH_SIZE)],
         )?
         .all()

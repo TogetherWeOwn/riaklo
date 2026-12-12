@@ -1,10 +1,3 @@
-// Kofra purge proof for the Privacy & Legal go-live review.
-//
-// Runs the current Core API, Drive, Docs and Sheets Worker builds with two
-// synthetic members, then proves that account erasure, revision compaction and
-// incomplete-upload cleanup leave the closed member with no Kofra objects or
-// uploads, while the control member's data stays intact until teardown.
-// See docs/privacy/purge-proof.md.
 import assert from "node:assert/strict";
 import { createHash, generateKeyPairSync, randomBytes, randomUUID } from "node:crypto";
 import { execFileSync } from "node:child_process";
@@ -34,7 +27,6 @@ const log = (message) => console.log(`[purge-proof] ${message}`);
 const artifacts = JSON.parse(readFileSync(args.artifacts, "utf8"));
 const startedAt = new Date().toISOString();
 
-// ---- Kofra target ---------------------------------------------------------
 function readEnv(file) {
   return Object.fromEntries(readFileSync(file, "utf8").split("\n")
     .filter((line) => /^[A-Z0-9_]+=/.test(line))
@@ -63,7 +55,6 @@ if (args["kofra-env"]) {
     assert.fail("The Kofra grant expires within 45 minutes. Ask for a fresh grant.");
   }
 } else {
-  // Mirrors the documented grant: one credential per app, multipart for Drive only.
   const scope = (prefix, multipart) => ({
     bucket: "riaklo-purgeproof", prefix, multipart, accessKeyId: "local-" + randomUUID(), secretAccessKey: token(),
   });
@@ -80,7 +71,6 @@ const lanes = {
   docs: kofra.docs.prefix.match(/^lanes\/(docspurgeproof[a-z0-9]{0,18})\/docs\/$/)?.[1],
   sheets: kofra.sheets.prefix.match(/^lanes\/(sheetspurgeproof[a-z0-9]{0,16})\/sheets\/$/)?.[1],
 };
-// Teardown empties each whole lane, so only dedicated purge-proof lanes are accepted.
 for (const app of apps) assert.ok(lanes[app], `${app} prefix ${kofra[app].prefix} is not a dedicated purge-proof lane`);
 const kofraFetch = kofra.local?.fetch ?? globalThis.fetch;
 const s3 = Object.fromEntries(apps.map((app) => [app, client({
@@ -88,7 +78,6 @@ const s3 = Object.fromEntries(apps.map((app) => [app, client({
 })]));
 const kofraOutbound = kofra.local ? { outboundService: kofra.local.fetch } : {};
 
-// ---- Core target ----------------------------------------------------------
 const clients = ["drive", "docs", "sheets"].map((id) => ({
   id: `purgeproof-${id}`, name: `Synthetic ${id}`, redirect_uris: [`https://${id}.purge-proof.test/auth/callback`],
 }));
@@ -114,7 +103,6 @@ if (args["core-site"]) {
 }
 const consumerKey = (app) => core.keys.consumers[`purgeproof-${app}`];
 
-// ---- Workers --------------------------------------------------------------
 const dirs = Object.fromEntries(Object.entries(artifacts).map(([app, { dir }]) => [app, dir]));
 const wasm = (dir) => ({
   compatibilityDate,
@@ -145,7 +133,6 @@ const coreWorker = (name) => ({
   ratelimits: { AUTH_RATE: { namespace_id: "1001", simple: { limit: 60, period: 60 } } },
   ...kofraOutbound,
 });
-// App Workers reach Core either inside this runtime or on the workers.dev site.
 let mf;
 const toCore = async (request) => {
   const url = new URL(request.url);
@@ -153,7 +140,6 @@ const toCore = async (request) => {
   if (url.origin === core.issuer) {
     // Miniflare's Request class is not Node's, so forward its parts.
     const body = ["GET", "HEAD"].includes(request.method) ? undefined : await request.arrayBuffer();
-    // Closure feed reads and acks are idempotent, so retry transient network failures.
     let response;
     for (let attempt = 1; !response; attempt++) {
       response = await fetch(url, { method: request.method, headers: Object.fromEntries(request.headers), body })
@@ -260,7 +246,6 @@ try {
   ));
   const tick = (name, scheduledTime = Date.now()) => worker[name].scheduled({ cron: "*/5 * * * *", scheduledTime });
 
-  // ---- Preflight: every lane starts empty --------------------------------------
   const laneState = async () => Object.fromEntries(await Promise.all(apps.map(async (app) => [app, {
     objects: (await s3[app].listKeys(kofra[app].bucket, kofra[app].prefix)).length,
     ...(app === "drive" ? { incomplete_uploads: (await s3.drive.listUploads(kofra.drive.bucket, kofra.drive.prefix)).length } : {}),
@@ -270,7 +255,6 @@ try {
   assert.deepEqual(preflight, empty, "A granted lane already holds data; use fresh purge-proof lanes");
   step("preflight_prefixes_empty", preflight);
 
-  // ---- Synthetic members ---------------------------------------------------
   members = Object.fromEntries(["A", "B"].map((label) => {
     const sub = token();
     return [label, {
@@ -291,7 +275,6 @@ try {
   }
   step("core_accounts_created", { members: 2 });
 
-  // ---- Seed member data through the app Workers ------------------------------
   const storage = (key, init) => worker["drive-api"].fetch(`https://storage.internal/objects/${key}`, init);
   const json = async (response) => {
     if (!response.ok) assert.fail(`${response.url} returned ${response.status}: ${(await response.text()).slice(0, 200)}`);
@@ -312,7 +295,6 @@ try {
       member.drive.push(key);
     }
   }
-  // An upload whose initiation reply was lost: Kofra holds a part, Drive has no record.
   const abandoned = randomUUID();
   const abandonedId = await json(await storage(abandoned, { method: "POST" }));
   await json(await storage(`${abandoned}?uploadId=${encodeURIComponent(abandonedId)}&part=1`, { method: "PUT", body: randomBytes(2048) }));
@@ -357,7 +339,6 @@ try {
   assert.deepEqual(seeded.B, { drive_objects: 2, docs_objects: 2, sheets_objects: 2 });
   assert.equal(seeded.drive_incomplete_uploads, 1);
 
-  // ---- Revision compaction ---------------------------------------------------
   const marked = {};
   for (const app of ["docs", "sheets"]) {
     await tick(`${app}-api`);
@@ -378,19 +359,14 @@ try {
   }
   step("revision_compaction", { versions_marked: marked, after: compacted });
 
-  // ---- Incomplete multipart cleanup ----------------------------------------
   await tick("core-multipart");
   const freshUploads = (await s3.drive.listUploads(kofra.drive.bucket, kofra.drive.prefix)).length;
   assert.equal(freshUploads, 1, "Core aborted an upload younger than 36 hours");
-  // The cron judges age by the scheduled time, so a tick 37 hours ahead sees
-  // the upload exactly as the production cron would after 37 hours.
   await tick("core-multipart", Date.now() + 37 * 3600_000);
   const agedUploads = (await s3.drive.listUploads(kofra.drive.bucket, kofra.drive.prefix)).length;
   assert.equal(agedUploads, 0, "Core left an upload older than 36 hours");
   step("incomplete_upload_cleanup", { uploads_before: 1, after_current_tick: freshUploads, after_tick_at_plus_37h: agedUploads });
 
-  // ---- Account erasure -------------------------------------------------------
-  // The member asked to close 30 days ago and the export window has elapsed.
   const closureId = token();
   const elapsed = now() - 300;
   await core.sql(`INSERT INTO account_closure_windows (id, sub, delete_after) VALUES ('${closureId}', '${A.sub}', ${elapsed})`);
@@ -408,7 +384,7 @@ try {
   if (localCore) await tick("core");
   for (let wait = 0; (await coreState(A)).account; wait++) {
     assert.ok(wait < 30, "Core did not erase the account within 15 minutes");
-    await sleep(30_000); // The workers.dev Core cron runs every minute.
+    await sleep(30_000);
   }
   const erased = await coreState(A);
   assert.deepEqual(erased, { account: 0, sessions: 0, tombstone: 1, closures: 1, pending_deliveries: 3 });
@@ -425,7 +401,6 @@ try {
   assert.deepEqual(purged.B, compacted.B);
   assert.equal(purged.drive_incomplete_uploads, 0);
   assert.deepEqual(coreAfter, { account: 0, sessions: 0, tombstone: 1, closures: 0, pending_deliveries: 0 });
-  // The lanes started empty, so every remaining key must belong to member B.
   const otherKeys = {};
   for (const app of apps) {
     const keys = await s3[app].listKeys(kofra[app].bucket, kofra[app].prefix);
@@ -453,8 +428,6 @@ try {
     member_A_prefixes_listed: { docs: `${kofra.docs.prefix}<member-A>/`, sheets: `${kofra.sheets.prefix}<member-A>/`, drive: kofra.drive.prefix },
   });
 
-  // ---- Teardown --------------------------------------------------------------
-  // The lanes were empty at preflight, so this removes only the run's own objects.
   for (const app of apps) {
     for (const key of await s3[app].listKeys(kofra[app].bucket, kofra[app].prefix)) await s3[app].delete(kofra[app].bucket, key);
   }
@@ -470,16 +443,13 @@ try {
 } catch (error) {
   evidence.result = "fail";
   evidence.error = String(error.message);
-  // The terminal gets the stack and cause, while the evidence keeps the redacted message.
   console.error(error.stack, error.cause ?? "");
   process.exitCode = 1;
 } finally {
   evidence.finished_at = new Date().toISOString();
   await mf.dispose();
-  // Evidence must not link to a member or credential. Any hit is redacted and fails the run.
   const identifiers = [kofra.drive, kofra.docs, kofra.sheets].flatMap((s) => [s.accessKeyId, s.secretAccessKey])
     .concat(Object.values(members ?? {}).flatMap((m) => [m.sub, m.email, m.accountId, m.owner]));
-  // Redact inside string values so the serialized evidence always stays valid JSON.
   let hits = 0;
   const scrub = (value) => {
     if (typeof value === "string") {

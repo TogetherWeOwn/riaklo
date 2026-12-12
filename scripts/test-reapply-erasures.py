@@ -1,9 +1,14 @@
 import contextlib
 import importlib.util
 import io
+import json
+import os
 from pathlib import Path
 import sqlite3
+import tempfile
 import unittest
+from unittest import mock
+from urllib.error import URLError
 
 
 script = Path(__file__).with_name("reapply-erasures.py")
@@ -14,6 +19,7 @@ spec.loader.exec_module(recovery)
 SUB = "s" * 43
 WINDOW = "w" * 43
 ID = "i" * 42 + "A"
+TARGET = "00000000-0000-4000-8000-000000000000"
 
 
 class Database:
@@ -31,6 +37,7 @@ class Database:
         self.query("INSERT INTO signin_flows VALUES ('flow', NULL, NULL, 400)")
         self.query("INSERT INTO magic_links VALUES ('link', 'flow', 'closed@example.invalid', 100)")
         self.query("INSERT INTO accounts VALUES (?, 'window@example.invalid', 1)", WINDOW)
+        self.query("INSERT INTO auth_sessions VALUES ('revoked-before-restore', ?, 1, 300)", WINDOW)
 
     def query(self, sql, *params):
         return [dict(row) for row in self.conn.execute(sql, params)]
@@ -81,6 +88,19 @@ class ReapplyErasures(unittest.TestCase):
             row["key"] = {"misspelled_column": SUB}
             with self.assertRaises(sqlite3.OperationalError):
                 recovery.check_deleted_rows(db, receipt)
+
+    def test_failure_output_names_only_the_error_type(self):
+        provider_error = URLError(f"D1 rejected sub={SUB} id={ID} with token provider-secret")
+        with tempfile.TemporaryDirectory() as tmp:
+            receipts = Path(tmp, "receipts.json")
+            receipts.write_text(json.dumps({"target_database": TARGET,
+                                            "deletions": [{"table": "accounts", "key": {"sub": SUB}}]}))
+            env = {"CLOUDFLARE_ACCOUNT_ID": "a" * 32, "CLOUDFLARE_API_TOKEN": "provider-secret"}
+            with mock.patch.dict(os.environ, env), mock.patch.object(recovery, "urlopen", side_effect=provider_error):
+                message = recovery.run(["verify-deleted", "--target-db", TARGET, "--manifest", str(receipts)])
+        self.assertIn("URLError", message)
+        for private in (SUB, ID, "provider-secret"):
+            self.assertNotIn(private, message)
 
 
 if __name__ == "__main__":

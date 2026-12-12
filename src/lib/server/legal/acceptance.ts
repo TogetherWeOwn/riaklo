@@ -8,6 +8,10 @@ export async function versionOfTerms(terms: string) {
   return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('');
 }
 
+export function termsDigest(terms: string, config: string, appName: string) {
+  return versionOfTerms([terms, config, appName].join('\0'));
+}
+
 export function acceptTerms(form: FormData, currentVersion: string): TermsAcceptance | undefined {
   const accepted = form.getAll('acceptTerms');
   const versions = form.getAll('termsVersion');

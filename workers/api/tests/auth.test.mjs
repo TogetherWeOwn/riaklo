@@ -5,8 +5,10 @@ import { once } from "node:events";
 import { test } from "node:test";
 import { chromium, request as createRequest } from "playwright";
 import { assertPageSecurity, assertSessions, sessionFixture, sessionPageChecks } from "./session-fixture.mjs";
+import { assertDunningJourney } from "./dunning-journey.mjs";
 import { assertSuite, suiteFixture } from "./suite-fixture.mjs";
 import { assertAccessible, recipient, rumToken, startWorker } from "./worker-harness.mjs";
+import { verifyAuthentication, verifyRegistration } from "../src/auth/webauthn.mjs";
 
 test("magic link and passkey issue the same OIDC subject, with one-time grants and logout", { timeout: 240_000 }, async (t) => {
   const relyingParty = createServer((_request, response) => response.end("Synthetic client")).listen(0);
@@ -80,8 +82,6 @@ test("magic link and passkey issue the same OIDC subject, with one-time grants a
   assert.equal(new URL(page.url()).pathname, "/signin");
   assert.equal(await page.locator("[data-cf-beacon]").count(), 1);
   await assertAccessible(page);
-  // Sign-up is closed: an uninvited address is refused with a request ID and
-  // leaves no account, link or email behind.
   const uninvited = await page.request.post(`${issuer}/signin/email`, {
     headers: { Origin: issuer }, form: { email: "stranger@example.test" },
   });
@@ -253,4 +253,37 @@ test("the suite shell isolates and confirms member caps while preserving exports
   const request = await createRequest.newContext({ ignoreHTTPSErrors: true });
   t.after(() => request.dispose());
   await assertSuite(request, issuer, fixture, fixture.execute, rumToken);
+});
+
+test("the failed-renewal journey: retries, grace, read-only with exports kept, recovery and webhook replays", { timeout: 240_000 }, async (t) => {
+  const fixture = suiteFixture();
+  const { issuer, readRows } = await startWorker(t, fixture.clients, fixture);
+  const request = await createRequest.newContext({ ignoreHTTPSErrors: true });
+  t.after(() => request.dispose());
+  await assertDunningJourney(request, issuer, fixture, fixture.execute, readRows);
+});
+
+test("invalid passkey data is refused without an error or a log line", async (t) => {
+  const logged = [];
+  for (const method of ["debug", "error", "info", "log", "trace", "warn"]) {
+    t.mock.method(console, method, (...args) => logged.push(args));
+  }
+  const sentinel = "credential-sentinel";
+  const credential = JSON.stringify({
+    id: sentinel,
+    rawId: sentinel,
+    type: "public-key",
+    response: {
+      clientDataJSON: sentinel,
+      attestationObject: sentinel,
+      authenticatorData: sentinel,
+      signature: sentinel,
+      userHandle: sentinel,
+    },
+  });
+  const origin = "https://account.example.test";
+  const rpID = "account.example.test";
+  assert.equal(await verifyRegistration(origin, rpID, "challenge", credential), null);
+  assert.equal(await verifyAuthentication(origin, rpID, "challenge", credential, sentinel, sentinel, 0), null);
+  assert.deepEqual(logged, []);
 });

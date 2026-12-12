@@ -105,11 +105,12 @@ test('every shell route and error renderer serves RUM and stays within its bundl
       CF_WEB_ANALYTICS_TOKEN: token
     }
   };
-  const canary = 'private-name@example.test';
+  // V8 quotes a JSON source shorter than 21 characters whole in its parse error.
+  const canary = 'private@example.test';
   const requestErrors = [];
   const runtime = new Miniflare(convertV4MiniflareOptions({ workers: [
     { ...app, name: 'shell' },
-    { ...app, name: 'free-pricing', bindings: { ...app.bindings, PAID_BILLING_ENABLED: 'false', ACCOUNT_SIGNUP_URL: '' } },
+    { ...app, name: 'free-pricing', bindings: { ...app.bindings, PAID_BILLING_ENABLED: 'false', ACCOUNT_SIGNUP_URL: '', NOINDEX: 'true' } },
     { ...app, name: 'unavailable-pricing', bindings: { ...app.bindings, BILLING_CATALOG: '{' } },
     {
       name: 'account-fixture',
@@ -117,7 +118,7 @@ test('every shell route and error renderer serves RUM and stays within its bundl
       modules: true,
       script: `export default { async fetch(request, env) {
         if (new URL(request.url).pathname !== '/test-log') return env.SHELL.fetch(request);
-        await env.LOG.write('private-name@example.test', 404);
+        await env.LOG.write('private@example.test', 404);
         return new Response(null, { status: 204 });
       } };`,
       serviceBindings: {
@@ -134,12 +135,14 @@ test('every shell route and error renderer serves RUM and stays within its bundl
   for (const [path, title] of Object.entries(publicRoutes)) {
     const response = await get(path);
     assert.equal(response.headers.get('x-app-revision'), revision);
+    assert.equal(response.headers.get('x-robots-tag'), path.startsWith('/support/') ? 'noindex, nofollow' : null, path);
     requestId(response);
     measured[path] = await measure(await htmlPage(response, 200, title));
   }
   const freePricing = await runtime.getWorker('free-pricing');
   const free = await freePricing.fetch(origin + '/pricing', { headers: accept });
   requestId(free);
+  assert.equal(free.headers.get('x-robots-tag'), 'noindex, nofollow');
   assert.match(free.headers.get('cache-control'), /\bno-store\b/);
   const freeHtml = await htmlPage(free, 200, 'Pricing · Shell fixture');
   assert.match(freeHtml, /Free beta/);
@@ -152,8 +155,12 @@ test('every shell route and error renderer serves RUM and stays within its bundl
   assert.match(freeData.headers.get('cache-control'), /\bno-store\b/);
   assert.doesNotMatch(await freeData.text(), /storageRate|otherApps|\$12\.00/);
   const account = await runtime.getWorker('account-fixture');
-  for (const [path, status] of [['/missing', 404], ['/account/sessions', 503]]) {
-    const response = await account.fetch(origin + path, { method: 'POST', body: '{}' });
+  for (const [path, status, body] of [
+    ['/missing', 404, '{}'],
+    ['/account/sessions', 503, JSON.stringify({ view: { sessions: canary }, appName: canary })],
+    ['/account/sessions', 503, canary]
+  ]) {
+    const response = await account.fetch(origin + path, { method: 'POST', body });
     assert.equal(response.status, status);
     assert.equal((await response.json()).requestId, requestId(response, /^[0-9a-f]{32}$/));
   }
@@ -192,7 +199,6 @@ test('every shell route and error renderer serves RUM and stays within its bundl
     ...accept, 'x-sveltekit-error': 'true'
   }), 404, 'Request failed'));
 
-  // The only fault injection is the invalid catalog binding inside this ephemeral runtime.
   const unavailable = await runtime.getWorker('unavailable-pricing');
   const failed = await unavailable.fetch(origin + '/pricing', { headers: accept });
   measured['@unavailable'] = await measure(await htmlPage(failed, 503, 'Request failed'));

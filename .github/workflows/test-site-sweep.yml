@@ -1,9 +1,5 @@
 name: test-site-sweep
 
-# Owner rule 2026-12-04: parallel test sites live on *.workers.dev only and are
-# deleted after PR close or merge, 24 h idle, or 72 h total age. Deterministic, no AI. Canonical copy:
-# /home/ubuntu/t3-handoff/tools/test-site-sweep/.
-
 on:
   schedule:
     - cron: "17 * * * *"
@@ -26,9 +22,7 @@ jobs:
       name: staging
       deployment: false
     env:
-      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
       CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
-      GITHUB_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -37,11 +31,14 @@ jobs:
         run: PYTHONPATH=.github/scripts python3 -B -m unittest discover -s .github/scripts/tests -p 'test_test_site_sweep.py'
       - name: Sweep web test sites
         env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_RUM_SWEEP_TOKEN: ${{ secrets.CLOUDFLARE_RUM_SWEEP_TOKEN }}
+          GITHUB_TOKEN: ${{ github.token }}
         run: python3 .github/scripts/test_site_sweep.py --project riaklo --workers-only --with-web-analytics --apply
       - name: Sweep the account, billing, and Mail test Workers and databases
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_AUTH_SWEEP_TOKEN }}
+          GITHUB_TOKEN: ${{ github.token }}
         run: |
           if [[ -z "$CLOUDFLARE_API_TOKEN" ]]; then
             exit 0
@@ -52,18 +49,16 @@ jobs:
           done
           auth_site="$(python3 -c 'import tomllib; print(tomllib.load(open("workers/api/wrangler.auth-staging.toml", "rb"))["name"].removesuffix("-coreauth-api"))')"
           python3 .github/scripts/test_site_sweep.py --project riaklo --workers-and-d1 --only "${auth_site}-coremailissuer" --apply
-      - name: Sweep the core API release, scheduled report and suite export test sites
+      - name: Sweep the scheduled report and measurement test sites
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CORE_API_CLOUDFLARE_API_TOKEN || secrets.CLOUDFLARE_API_TOKEN }}
+          GITHUB_TOKEN: ${{ github.token }}
         run: |
-          site="$(python3 -c 'import tomllib; print(tomllib.load(open("workers/api/wrangler.toml", "rb"))["env"]["test"]["name"].rsplit("-", 1)[0])')"
-          project="${site#ts-}"
-          python3 .github/scripts/test_site_sweep.py --project "${project%%-*}" --workers-and-d1 --only "$site" --apply
-
           site="$(python3 -c 'import tomllib; print(tomllib.load(open("workers/api/cost-report/wrangler.test.toml", "rb"))["name"].rsplit("-", 1)[0])')"
           python3 .github/scripts/test_site_sweep.py --project riaklo --workers-and-d1 --only "$site" --apply
 
-          for site in ts-riaklo-suiteexport ts-riaklo-suiteexportfix ts-riaklo-footprintbefore ts-riaklo-footprintafter \
-            ts-riaklo-loadceilingbefore200 ts-riaklo-loadceilingbefore1000 ts-riaklo-loadceilingafter200 ts-riaklo-loadceilingafter1000; do
+          for site in ts-riaklo-footprintbefore ts-riaklo-footprintafter \
+            ts-riaklo-loadceilingbefore200 ts-riaklo-loadceilingbefore1000 ts-riaklo-loadceilingafter200 ts-riaklo-loadceilingafter1000 \
+            ts-riaklo-wasmsizebefore ts-riaklo-wasmsizeafter; do
             python3 .github/scripts/test_site_sweep.py --project riaklo --workers-and-d1 --only "$site" --apply
           done

@@ -42,7 +42,6 @@ impl Auth<'_> {
             {
                 return self.page_error("Reload Your plan and try again.", 403);
             }
-            // Only a valid session and CSRF token can use the member's quota.
             if !self
                 .env
                 .rate_limiter("AUTH_RATE")?

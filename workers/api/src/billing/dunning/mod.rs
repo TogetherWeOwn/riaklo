@@ -1,13 +1,6 @@
-//! Failed-renewal handling (Stripe test mode). Dormant unless `BILLING_DUNNING_ENABLED`
-//! is `true` on a synthetic test site.
-//!
-//! `invoice.payment_failed` opens a cycle and `invoice.paid` closes it. The policy in
-//! `suite_core::billing` turns the cycle's age into full, read-only or suspended
-//! access. Exports stay available in every phase.
-
 use serde::Deserialize;
 use suite_core::billing::{Access, AccountId, Catalog, Cycle, CycleState, DunningPolicy, Notice};
-use suite_core::billing::{Phase, Transition, UNKNOWN_INVOICE};
+use suite_core::billing::{Phase, Transition};
 use worker::{wasm_bindgen::JsValue, Env, Response, Result};
 
 use super::{
@@ -19,13 +12,30 @@ use super::{
 
 const MAX_ATTEMPTS: u64 = 100;
 const CLOCK_SKEW: u64 = 300;
-const WRITE_RETRIES: usize = 3;
-/// Stripe redelivers for 3 days. Receipts older than this are pruned.
+/// Stripe redelivers an event for up to 3 days in live mode.
 const RECEIPT_RETENTION: u64 = 14 * 86_400;
 
+const MAX_ENABLED_AT_SKEW: u64 = 86_400;
+
+pub(super) fn enabled_at(env: &Env) -> Option<u64> {
+    let flag = env
+        .var("BILLING_DUNNING_ENABLED")
+        .is_ok_and(|value| value.to_string() == "true");
+    let at = env
+        .var("BILLING_DUNNING_ENABLED_AT")
+        .ok()
+        .map(|value| value.to_string());
+    switched_on_at(flag, at.as_deref(), super::now())
+}
+
+fn switched_on_at(flag: bool, at: Option<&str>, now: u64) -> Option<u64> {
+    at.filter(|_| flag)
+        .and_then(|at| at.parse::<u64>().ok())
+        .filter(|&at| at > 0 && at <= now + MAX_ENABLED_AT_SKEW)
+}
+
 pub(super) fn enabled(env: &Env) -> bool {
-    env.var("BILLING_DUNNING_ENABLED")
-        .is_ok_and(|value| value.to_string() == "true")
+    enabled_at(env).is_some()
 }
 
 #[derive(Deserialize)]
@@ -39,6 +49,8 @@ struct CycleRow {
     attempts: u32,
     recovered_at: Option<u64>,
     version: u64,
+    invoice_created_at: u64,
+    floor_at: u64,
 }
 
 impl CycleRow {
@@ -47,6 +59,8 @@ impl CycleRow {
             Cycle {
                 state: self.state,
                 invoice: self.invoice_id,
+                invoice_created_at: self.invoice_created_at,
+                floor_at: self.floor_at,
                 first_failed_at: self.first_failed_at,
                 last_failed_at: self.last_failed_at,
                 last_event_at: self.last_event_at,
@@ -70,21 +84,28 @@ fn rank(access: Access) -> u8 {
     }
 }
 
-/// The strictest access among the account's open cycles. A lapsed cycle has already
-/// withdrawn its own plan, so it restricts the account only when no other plan is paid.
 pub(super) fn access(rows: &[EntitlementRow]) -> Option<Access> {
-    let healthy = rows.iter().any(|row| row.active_plan.is_some());
+    let healthy = other_plan_paid(rows);
     rows.iter()
         .filter_map(|row| row.dunning.as_ref())
+        .filter(|dunning| counts(dunning, healthy))
         .map(|dunning| dunning.phase.access())
-        .filter(|&access| access != Access::Suspended || !healthy)
         .max_by_key(|&access| rank(access))
 }
 
-/// The notice for the strictest open cycle, oldest first on a tie.
+fn other_plan_paid(rows: &[EntitlementRow]) -> bool {
+    rows.iter().any(|row| row.active_plan.is_some())
+}
+
+fn counts(dunning: &Dunning, healthy: bool) -> bool {
+    dunning.phase.access() != Access::Suspended || !healthy
+}
+
 fn notice_for(rows: &[EntitlementRow], now: u64, request_id: &str) -> Option<Notice> {
+    let healthy = other_plan_paid(rows);
     rows.iter()
         .filter_map(|row| row.dunning.as_ref())
+        .filter(|dunning| counts(dunning, healthy))
         .max_by_key(|dunning| {
             (
                 rank(dunning.phase.access()),
@@ -92,6 +113,29 @@ fn notice_for(rows: &[EntitlementRow], now: u64, request_id: &str) -> Option<Not
             )
         })
         .and_then(|dunning| DunningPolicy::default().notice(&dunning.cycle, now, request_id))
+}
+
+#[derive(Debug, PartialEq)]
+enum Grace {
+    Keep,
+    Withdraw,
+    OpenCycle,
+}
+
+fn past_due_grace(stored: Option<&Cycle>, renewal: bool, now: u64) -> Grace {
+    match stored.and_then(|cycle| cycle.phase(&DunningPolicy::default(), now)) {
+        Some(Phase::Lapsed) => Grace::Withdraw,
+        Some(_) => Grace::Keep,
+        None if renewal => Grace::OpenCycle,
+        None => Grace::Withdraw,
+    }
+}
+
+struct Failure<'a> {
+    invoice: &'a str,
+    invoice_created: u64,
+    created: u64,
+    attempts: u32,
 }
 
 enum Kind {
@@ -104,7 +148,6 @@ impl Billing<'_> {
         enabled(self.env)
     }
 
-    /// Build the entitlement view with the member's failed-renewal notice, if any.
     pub(super) fn entitlement_view<'a>(
         &self,
         account: &'a AccountId,
@@ -120,7 +163,6 @@ impl Billing<'_> {
         notice_for(rows, super::now(), self.request_id)
     }
 
-    /// Mark open cycles on the account and withdraw plans whose cycle has lapsed.
     pub(super) async fn apply_dunning(
         &self,
         sub: &str,
@@ -129,16 +171,20 @@ impl Billing<'_> {
         if !self.dunning_enabled() || rows.is_empty() {
             return Ok(rows);
         }
+        let Some(enabled_at) = enabled_at(self.env) else {
+            return Ok(rows);
+        };
         let open = self
             .db
             .0
             .prepare(
                 "SELECT d.checkout_id, d.state, d.invoice_id, d.first_failed_at, d.last_failed_at,
-                        d.last_event_at, d.attempts, d.recovered_at, d.version
+                        d.last_event_at, d.attempts, d.recovered_at, d.version,
+                        d.invoice_created_at, d.floor_at
                  FROM billing_dunning d JOIN billing_checkouts c ON c.id = d.checkout_id
-                 WHERE c.issuer = ?1 AND c.sub = ?2 AND d.state = 'open'",
+                 WHERE c.issuer = ?1 AND c.sub = ?2 AND d.state = 'open' AND d.last_event_at >= ?3",
             )
-            .bind(&[self.issuer.as_str().into(), sub.into()])?
+            .bind(&[self.issuer.as_str().into(), sub.into(), number(enabled_at)])?
             .all()
             .await?
             .results::<CycleRow>()?;
@@ -159,35 +205,34 @@ impl Billing<'_> {
         Ok(rows)
     }
 
-    /// Whether a past-due subscription keeps its plan: only until its cycle lapses. A
-    /// subscription that is past due with no open cycle (the failure event is late or
-    /// was missed) opens one now, so full access always has a deadline.
-    pub(super) async fn dunning_keeps_plan(&self, row: &EntitlementRow) -> Result<bool> {
+    pub(super) async fn dunning_keeps_plan(
+        &self,
+        row: &EntitlementRow,
+        subscription: &str,
+        latest_invoice: Option<&str>,
+    ) -> Result<bool> {
         if !self.dunning_enabled() || row.active_plan.is_none() {
             return Ok(false);
         }
-        let policy = DunningPolicy::default();
-        for _ in 0..WRITE_RETRIES {
+        let mut renewal = None;
+        super::until_written(async || {
             let previous = self.cycle(&row.checkout.id).await?;
             let current = super::now();
-            if let Some((cycle, _)) = previous
-                .as_ref()
-                .filter(|(cycle, _)| cycle.state == CycleState::Open)
-            {
-                return Ok(cycle.phase(&policy, current) != Some(Phase::Lapsed));
+            let stored = previous.as_ref().map(|(cycle, _)| cycle);
+            if renewal.is_none() && stored.is_none_or(|cycle| cycle.state != CycleState::Open) {
+                renewal = Some(match latest_invoice {
+                    Some(invoice) => self.stripe.is_renewal(invoice, subscription).await?,
+                    None => false,
+                });
             }
-            // Never earlier than the stored cycle's clock, so the open always applies.
-            let opened = current.max(
-                previous
-                    .as_ref()
-                    .map_or(0, |(cycle, _)| cycle.last_event_at),
-            );
-            let Transition::Apply(cycle) = Cycle::failed(
-                previous.as_ref().map(|(cycle, _)| cycle),
-                UNKNOWN_INVOICE,
-                opened,
-                1,
-            ) else {
+            match past_due_grace(stored, renewal == Some(true), current) {
+                Grace::Keep => return Ok(Some(true)),
+                Grace::Withdraw => return Ok(Some(false)),
+                Grace::OpenCycle => {}
+            }
+            let Transition::Apply(cycle) =
+                Cycle::status_only(stored, current, enabled_at(self.env).unwrap_or(0))
+            else {
                 return Err(unavailable());
             };
             let version = previous.as_ref().map_or(0, |(_, version)| *version);
@@ -206,25 +251,21 @@ impl Billing<'_> {
                 .ok_or_else(unavailable)?
                 .meta()?
                 .and_then(|meta| meta.changes);
-            if changed == Some(1) {
-                return Ok(true);
-            }
-        }
-        Err(unavailable())
+            Ok((changed == Some(1)).then_some(true))
+        })
+        .await
     }
 
-    /// The subscription is active again or has ended, whatever order Stripe's events
-    /// arrived in. Close its cycle so a stale one cannot restrict the account.
     pub(super) async fn dunning_close(&self, checkout: &str) -> Result<()> {
         if !self.dunning_enabled() {
             return Ok(());
         }
-        for _ in 0..WRITE_RETRIES {
+        super::until_written(async || {
             let previous = self.cycle(checkout).await?;
             let Transition::Apply(cycle) =
                 Cycle::closed(previous.as_ref().map(|(cycle, _)| cycle), super::now())
             else {
-                return Ok(());
+                return Ok(Some(()));
             };
             let version = previous.as_ref().map_or(0, |(_, version)| *version);
             let results = self
@@ -242,11 +283,9 @@ impl Billing<'_> {
                 .ok_or_else(unavailable)?
                 .meta()?
                 .and_then(|meta| meta.changes);
-            if changed == Some(1) {
-                return Ok(());
-            }
-        }
-        Err(unavailable())
+            Ok((changed == Some(1)).then_some(()))
+        })
+        .await
     }
 
     fn upsert_statement(
@@ -272,26 +311,41 @@ impl Billing<'_> {
             cycle.recovered_at.map_or(JsValue::NULL, number),
             self.request_id.into(),
             number(version),
+            number(cycle.invoice_created_at),
+            number(cycle.floor_at),
         ])
     }
 
     async fn cycle(&self, checkout: &str) -> Result<Option<(Cycle, u64)>> {
+        let enabled_at = enabled_at(self.env).unwrap_or(0);
         Ok(self
             .db
             .0
             .prepare(
                 "SELECT checkout_id, state, invoice_id, first_failed_at, last_failed_at,
-                        last_event_at, attempts, recovered_at, version
+                        last_event_at, attempts, recovered_at, version,
+                        invoice_created_at, floor_at
                  FROM billing_dunning WHERE checkout_id = ?",
             )
             .bind(&[checkout.into()])?
             .first::<CycleRow>(None)
             .await?
-            .map(CycleRow::cycle))
+            .map(CycleRow::cycle)
+            .map(|(cycle, version)| {
+                if cycle.state == CycleState::Open && cycle.last_event_at < enabled_at {
+                    let closed = Cycle {
+                        state: CycleState::Recovered,
+                        last_event_at: enabled_at,
+                        recovered_at: Some(enabled_at),
+                        ..cycle
+                    };
+                    (closed, version)
+                } else {
+                    (cycle, version)
+                }
+            }))
     }
 
-    /// Handle `invoice.payment_failed` and `invoice.paid`. Returns an error response, or
-    /// `None` when the event was recorded or does not concern a linked subscription.
     pub(super) async fn dunning_event(&self, event: &Event) -> Result<Option<Response>> {
         let kind = match event.kind.as_str() {
             "invoice.payment_failed" => Kind::Failed,
@@ -320,11 +374,13 @@ impl Billing<'_> {
         else {
             return self.error("invalid_event", 400).map(Some);
         };
-        // Only a failed renewal takes access away: not a first charge, a plan change or a
-        // one-off invoice.
-        if matches!(kind, Kind::Failed) && object["billing_reason"] != "subscription_cycle" {
+        if object["billing_reason"] != "subscription_cycle" {
             return Ok(None);
         }
+        let invoice_created = object["created"]
+            .as_u64()
+            .filter(|&at| at > 0 && at <= super::now() + CLOCK_SKEW)
+            .unwrap_or(created);
         let attempts = object["attempt_count"].as_u64().unwrap_or(1);
         if attempts > MAX_ATTEMPTS {
             return self.error("invalid_invoice_event", 400).map(Some);
@@ -336,9 +392,12 @@ impl Billing<'_> {
             &row.checkout.id,
             event,
             &kind,
-            invoice,
-            created,
-            attempts as u32,
+            Failure {
+                invoice,
+                invoice_created,
+                created,
+                attempts: attempts as u32,
+            },
         )
         .await?;
         Ok(None)
@@ -349,11 +408,14 @@ impl Billing<'_> {
         checkout: &str,
         event: &Event,
         kind: &Kind,
-        invoice: &str,
-        created: u64,
-        attempts: u32,
+        Failure {
+            invoice,
+            invoice_created,
+            created,
+            attempts,
+        }: Failure<'_>,
     ) -> Result<()> {
-        for _ in 0..WRITE_RETRIES {
+        super::until_written(async || {
             let seen = self
                 .db
                 .0
@@ -362,13 +424,14 @@ impl Billing<'_> {
                 .first::<String>(Some("id"))
                 .await?;
             if seen.is_some() {
-                return Ok(());
+                return Ok(Some(()));
             }
             let previous = self.cycle(checkout).await?;
             let transition = match kind {
                 Kind::Failed => Cycle::failed(
                     previous.as_ref().map(|(cycle, _)| cycle),
                     invoice,
+                    invoice_created,
                     created,
                     attempts,
                 ),
@@ -404,20 +467,15 @@ impl Billing<'_> {
                 number(version),
             ])?);
             let results = self.db.0.batch(statements).await?;
-            // The event row is only written when its cycle write won, so a lost race
-            // leaves no receipt and the next pass reads the newer cycle.
             let recorded = results
                 .last()
                 .ok_or_else(unavailable)?
                 .meta()?
                 .and_then(|meta| meta.changes)
                 == Some(1);
-            if recorded {
-                return Ok(());
-            }
-        }
-        // Leave the delivery unrecorded so Stripe retries it.
-        Err(unavailable())
+            Ok(recorded.then_some(()))
+        })
+        .await
     }
 }
 

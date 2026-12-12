@@ -20,6 +20,9 @@ p256 = { version = "0.13", default-features = false, features = ["ecdsa"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
+# Feature unification only: no tracing subscriber is installed, so release builds drop every
+# tracing callsite (kofra-s3 signing already runs under NoSubscriber).
+tracing = { version = "0.1", features = ["release_max_level_off"] }
 url = "2"
 wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4"
@@ -27,3 +30,10 @@ worker = { version = "0.9", features = ["d1"] }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 kofra-s3 = { path = "../../crates/kofra-s3", features = ["workers"] }
+
+[package.metadata.wasm-pack.profile.release]
+# Size-first, no name section (worker-build default keeps names with --debuginfo).
+wasm-opt = ["-Oz"]
+
+[lints]
+workspace = true

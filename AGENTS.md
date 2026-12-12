@@ -1,58 +1,70 @@
-# Engineering Guidelines
+# Riaklo
 
-## Production facts
+Riaklo is the shared core of the Riaklo suite. `workers/api/` is the Rust account issuer and core API Worker with its D1 migrations. `src/` and `workers/web/` are the SvelteKit web shell with the legal and pricing pages. `crates/core/` is the `suite-core` crate and `crates/kofra-s3/` is the S3 storage adapter. Docs, Drive and Sheets consume this repo by tag (`suite-core-v*`, `kofra-s3-v*`) and by commit (`suite-web-shell`).
 
-> Ground truth for measuring, optimizing or changing infra in this repo. Read this before any climb, cost/perf work or deploy change. Each fact cites the file and line on `main` it comes from; `t3-prodfacts` (server, hourly + before every climb/codepass) fails when a cited snippet no longer matches. If you change a cited config, update the fact in the same PR.
+[docs/README.md](docs/README.md) lists every doc. The [glossary](docs/internals/00_glossary.md) defines the domain terms. Say member for a signed-in account holder and operator for staff who use operator endpoints.
 
-- **Hosting/runtime** uses a Rust Cloudflare API Worker (workers-rs, wasm32) built with worker-build and a SvelteKit Cloudflare web Worker. [`wrangler.toml:2`] `main = "workers/web/index.js"` [`workers/api/wrangler.toml:2`] `main = "build/index.js"` [`workers/api/wrangler.toml:26`] `command = "worker-build --release"`
-- **Runtime and account storage** use Workers and D1. The test Worker has its own D1 database. [`workers/api/wrangler.toml`] !`containers` [`workers/api/wrangler.toml:46`] `[[env.production.d1_databases]]` [`workers/api/wrangler.toml:73`] `[[env.test.d1_databases]]`
-- **Branding** comes from the APP_NAME var. [`workers/api/wrangler.toml:22`] `APP_NAME = "Riaklo"`
-- **API environments** give the default config its own local Worker name with workers.dev off. Production declares one Custom Domain for the account host, keeps workers.dev, preview URLs, and sign-in off until the live sign-in release, and binds the core web shell to render the account sessions page on the issuer origin. The release script accepts only that single hostname. The test site runs on workers.dev. [`workers/api/wrangler.toml:1`] `name = "riaklo-core-api-local"` [`workers/api/wrangler.toml:4`] `workers_dev = false` [`workers/api/wrangler.toml:28`] `[env.production]` [`workers/api/wrangler.toml:30`] `workers_dev = false` [`workers/api/wrangler.toml:31`] `preview_urls = false` [`workers/api/wrangler.toml:34`] `routes = [{ pattern = "account.riaklo.com", custom_domain = true }]` [`workers/api/wrangler.toml:40`] `AUTH_ENABLED = "false"` [`workers/api/wrangler.toml:41`] `MAIL_OIDC_ENABLED = "false"` [`workers/api/wrangler.toml:56`] `entrypoint = "SessionPage"` [`workers/api/wrangler.toml:61`] `[env.test]` [`workers/api/wrangler.toml:63`] `workers_dev = true`
-- **API observability** uses Workers Logs and Traces at full sampling. The API logs request IDs through a loopback RPC to keep inbound request URLs out of log metadata. Query string redaction is enabled and invocation logs are off. [`workers/api/wrangler.toml:7`] `compatibility_flags = ["enable_ctx_exports"]` [`workers/api/wrangler.toml:11`] `head_sampling_rate = 1` [`workers/api/wrangler.toml:12`] `redact_query_string = true` [`workers/api/wrangler.toml:16`] `invocation_logs = false` [`workers/api/wrangler.toml:18`] `[observability.traces]` [`workers/api/wrangler.toml:19`] `enabled = true`
-- **Invite-only beta:** production sign-up is closed. Only the addresses in the `AUTH_INVITE_ALLOWLIST` Worker secret (comma-separated, never committed) can request or redeem a magic link, and an uninvited address gets a 403 refusal with a request ID, no link, no email and no account row. `SIGNUP_OPEN` defaults to closed and the release script refuses to deploy production with it open. Production web responses carry `x-robots-tag: noindex, nofollow` through `NOINDEX` until the public launch gate. Rollback is to redeploy the previous release through the release gate; switching sign-in off is `AUTH_ENABLED = "false"`. [`workers/api/wrangler.toml:39`] `SIGNUP_OPEN = "false"` [`wrangler.toml:42`] `NOINDEX = "true"` [`.github/scripts/deploy_core_api.py`] `Public sign-up stays closed until the public launch gate`
-- **Closed-beta legal pages (owner 12-05: a privacy policy, Terms or legal review never blocks a production deploy, Custom Domain or invite-only sign-in; only opening public sign-up or marketing waits for the published policy):** production web serves the draft `/legal/privacy` and `/legal/terms` pages with the preview banner and noindex while `LEGAL_DRAFT` is on and public sign-up is closed. The release gate refuses draft mode once `SIGNUP_OPEN` is true or `ACCOUNT_SIGNUP_URL` is set, and then requires the final-policy check. Public sign-up stays closed. [`wrangler.toml:45`] `LEGAL_DRAFT = "true"` [`scripts/deploy-web.sh:57`] `Draft legal documents: public sign-up is closed.` [`.github/scripts/release_preflight.py:35`] `def legal_mode`
-- **Production data store:** the production release finds or creates the `riaklo-core-accounts` D1 database by name when `CORE_API_D1_ID` is unset, prints its ID in the run summary, and applies migrations before deploy. It prints the live Worker deployment as the rollback point first. [`.github/scripts/deploy_core_api.py:78`] `def production_database_id` [`.github/scripts/deploy_core_api.py:103`] `def record_rollback_point`
-- **Web environments:** staging uses workers.dev and production uses a custom domain through the release gate. Web traces redact URL queries and invocation logs are off. [`wrangler.toml:16`] `redact_query_string = true` [`wrangler.toml:20`] `invocation_logs = false` [`wrangler.toml:25`] `[env.staging]` [`wrangler.toml:30`] `[env.production]`
-- **Go-live flags:** production serves free-only pricing and keeps paid checkout and storage metering off. Production web and API releases validate both paid billing and revision compaction in the deployment profiles. [`wrangler.toml:46`] `PRICING_PAGE_ENABLED = "true"` [`wrangler.toml:47`] `PAID_BILLING_ENABLED = "false"` [`workers/api/wrangler.toml:44`] `PAID_BILLING_ENABLED = "false"` [`scripts/deploy-web.sh`] `release_preflight.py` [`.github/scripts/deploy_core_api.py`] `check_production_flags`
-- **Test sites:** per-PR or per-row Workers live on workers.dev, with an hourly sweeper. The cost report smoke uses its own synthetic D1 database. [`wrangler.toml:35`] `[env.test]` [`.github/workflows/test-site-sweep.yml:9`] `- cron: "17 * * * *"` [`workers/api/cost-report/wrangler.test.toml`] `COST_REPORT_MODE = "synthetic"`
-- **Account test sites** use an isolated workers.dev Worker and its own D1 database. [`workers/api/wrangler.auth-staging.toml:4`] `workers_dev = true` [`workers/api/wrangler.auth-staging.toml:45`] `binding = "ACCOUNTS_DB"`
-- **Billing test site** uses an isolated workers.dev Worker with its own D1 database and enables Stripe test checkout. [`workers/api/wrangler.billing-staging.toml:4`] `workers_dev = true` [`workers/api/wrangler.billing-staging.toml:42`] `binding = "ACCOUNTS_DB"`
-- **Deploy path** selects affected checks on PRs, runs the full Rust, web and Worker suite on main pushes and merge groups, then deploys and smoke-tests the web build on main. Both production jobs are manually dispatched through the release gate. The core API release checks the main artifact against the test-site artifact, stamps the commit SHA, and applies D1 migrations before deploying. [`.github/workflows/ci.yml:6`] `branches: [main]` [`.github/workflows/ci.yml`] `Exercise the synthetic cost report cron locally` [`.github/workflows/core-api-release.yml`] `Match the production bundle to the staged bundle` [`.github/scripts/deploy_core_api.py`] `"migrations", "apply"`
+## A note from Ricky
 
-For the API release, dispatch the test target against green main CI. The production target takes that test run and the §2 step 8 release record. The GitHub environment supplies the Cloudflare account and a credential with Worker and D1 permissions in `CORE_API_CLOUDFLARE_API_TOKEN` or `CLOUDFLARE_API_TOKEN`. Production supplies its existing database ID in `CORE_API_D1_ID`. Record the pre-migration backup and rollback evidence from §2 step 8 in the release thread. Before live sign-in, get the Privacy & Legal Officer's check on Workers Traces, which can retain request paths and other provider attributes.
+I like ambitious ideas, simple systems, and software that feels obvious. Do not preserve complexity just because it already exists. Do not introduce machinery because it looks architecturally impressive. Understand the real constraint, then fight for the smallest model that makes the correct behavior unsurprising.
 
-If an interrupted API test run leaves resources behind, wait for that run to end. Use the staging credential to run `python3 .github/scripts/test_site_sweep.py --project riaklo --workers-and-d1 --only <site-key> --apply --delete-site`. Use the API test Worker name without its `-api` suffix as the site key. Then rerun the test release.
+Channel both "measure twice, cut once" and "yagni". Fight scope creep. Try to honor the dev's intent in both a minimal and realistic fashion.
 
-## What this project is
-The Riaklo shared core: Kofra S3 client, accounts and auth, billing (bundles, à la carte plans, pay-as-you-go storage) and the account API every Riaklo app uses. Owner approved the Riaklo suite 2026-11-29: Rust + SvelteKit on a shared core, per-app repos, bundles plus à la carte plans and pay-as-you-go storage, all on Kofra S3. Operator: TWO Gaming LLC. Rows: `/home/ubuntu/t3-handoff/progress/riaklo.queue.md`.
+The rest of this document is meant to help you navigate the codebase and make changes effectively. Think of these instructions less as "hard rules", more as "good defaults". The developer's preferences should be able to override anything here.
 
-## Rules
-- **Rename-proof:** never hardcode the product name in crate names, identifiers, code, payloads or tests; read it from `APP_NAME`. Deployment identifiers stay in wrangler config only.
-- **Public pages stay public:** never put Cloudflare Access (or any login wall) in front of public pages; only admin surfaces may use it.
-- **Observability on every page:** Cloudflare RUM (Web Analytics) on every HTML page; Workers Logs + Traces on every production Worker; every error a user can see shows a request id.
-- **Decision models first:** any AI step in a workflow calls a decision model (Clef, Clairic, Jev / Cloudflare Workers AI) before a heavier LLM.
-- **Member data:** anything that stores or processes member data (accounts, files, billing, mail) gets the Privacy & Legal Officer's check before it goes live; the lead asks, through the queue row.
-- **Disposable cloud D1:** cap each database at 5,000 written rows total, including migrations, seeds, and index and trigger writes. Use local D1 for scale and timing runs. For essential cloud Time Travel timing, reuse one already-seeded rehearsal database within the same cap.
-- **Storage:** member files live on Kofra S3 through the shared core's S3 client; no other object store for member data.
-- **Never commit secrets** (API keys, tokens, Stripe keys). They live in Worker secrets only.
-- **No README.md.**
-- **Shared core contract:** apps (riaklo-drive and later ones) use this repo as a versioned Rust dependency (git tag), a pinned Git dependency for the web shell, or over its HTTP API; never copy core code into an app repo.
+Of note: Most Riaklo changes come from AI agents running on a shared machine that also runs other projects' dev servers and agents. Be careful with processes, ports and data that are not yours. When you find a problem, fix its cause instead of working around it, and write code the next agent can read and change safely.
 
-## Billing contract for apps
+## Production
 
-- Use `suite_core::billing` through the versioned core dependency. Derive the opaque `AccountId` with `AccountId::from_oidc` from the verified CORE-AUTH issuer and subject, or use the account ID returned by the billing entitlements API.
-- Load the USD catalog from JSON with `Catalog::from_json`. The synthetic fixture at `crates/core/tests/fixtures/billing-test-mode.json` contains the proposed offers. Resolve active offers with `Catalog::resolve` and use the resulting single account-wide allowance. Bundle access follows configured launch availability. Standalone allowances add for apps outside the bundle. An active Drive evaluation applies if no paid offer grants Drive.
-- Use `Catalog::storage_terms` with the member's opted-in extra-storage cap in decimal GB. Pass `None` for the included allowance alone. Check projected account-wide retained bytes with `StorageTerms::allows_write` or the `storage_limit_bytes` from `GET /billing/v1/storage` when reserving capacity for a write. With `BILLING_DUNNING_ENABLED` on, a failed renewal can set `access` to `read_only` or `suspended` in the entitlements view. Apps must then reject writes, and `/billing/v1/storage` reports `uploads_paused: true` with `storage_limit_bytes` at the bytes already retained. Exports stay available in every phase. Pin the catalog and resolved terms for the billing period. For each interval, subtract the shared allowance from the account's total retained bytes, floor the result at zero, and limit billable bytes to the accepted extra cap. Sum those capped byte-seconds across the period and charge in arrears. Round the resulting USD charge to cents once, half up.
-- Supply one half-open UTC window per account and billing month, the opening retained bytes, and authoritative snapshots of total retained bytes after each storage change. Keep snapshot IDs stable across retries and use the authoritative sequence for changes in the same second. Quotes carry the latest balance to period end and use byte-seconds as exact usage numerators. Divide by `BillingPeriod::gb_month_byte_seconds` for decimal GB-months. At close, settle after all snapshots are reconciled. This slice uses an in-memory meter and fake `StorageChargeSink` for synthetic accounts. Live wiring requires durable snapshot and charge idempotency and the Privacy & Legal Officer's check.
+Every merge to `main` deploys production at once, with no approval or staging step in front of it. A running deploy is never cancelled, so a newer merge waits behind it. Fix forward or merge a revert.
 
-## Engineering discipline
-- Follow `/home/ubuntu/t3-handoff/T3-WORKING-MODEL.md` for task execution, reviews and the release gate.
-- Before pushing, run `bash .github/scripts/potato.sh --rust PACKAGE` for the affected Rust packages and `--worker` for Rust Worker changes. Use stable Rust with `rustfmt`, `clippy` and `wasm32-unknown-unknown`.
-- For web or web CI changes, install the locked dependencies with `npm ci` on Node 24 and run `bash .github/scripts/potato.sh --web`. It checks Svelte, shell lint and Wrangler binding types, then builds and dry-runs the same test-site Worker and static asset bundle that CI uses. Run `bash scripts/pre-push.sh` for the standalone build and bundle check. Both commands work without Cloudflare credentials.
-- `t3-prereview-check` calls the script's `--prereview` lane for the committed diff against `origin/main`. Workspace-wide tests, browser sign-in and Worker integration run in GitHub Actions. The required `Rust checks` summary reports the result for each selected job.
+- Member data stays private. A change to member data updates `docs/privacy/` and the legal pages in `src/lib/server/legal/` in the same PR.
+- Use synthetic members only. Never sign in to production, call production APIs or copy real member data.
+- Other suite repos pin `suite-core-v*` and `kofra-s3-v*` tags. Never move or delete a published tag. Keep `crates/core` and `crates/kofra-s3` backward compatible within a minor version, and ship a change the apps consume as a new tag.
+- Accounts, billing and entitlements are decided once, in `workers/api` and `crates/core`. The apps read them and never decide them again.
 
-## CI notes
-- **Runners:** on `pull_request` events from a same-repo branch, the `changes`, `rust`, `web`, `auth` and `ci-ok` jobs run on `vars.CI_HEAVY_RUNNER` when the actor is exactly `Rick7C2` or the project App bot (`two-ops-riaklo[bot]`; the list is hard-coded in `ci.yml`); every other event and actor runs on `ubuntu-latest`. Pushes to main, merge groups and manual dispatches always run on GitHub-hosted runners, because those runs build the web and Worker bundles that staging and production deploy and save the caches later runs restore. The repo variable `CI_HEAVY_RUNNER=twoops-private` selects the free ephemeral self-hosted pool on the VPS (runner group `private-overflow-vps`, label `twoops-private`; see `/home/ubuntu/t3-handoff/BOAT-COMPUTE-OFFLOAD.md`, "Private-repo CI"). There is no GitHub runner labelled `boat`: Boat is the sandbox offload tool, not an Actions runner, so never set the variable to `boat`.
-- **Secret-holding jobs** (`staging`, test-site and `production`) stay hard-coded on `ubuntu-latest`.
-- **Fallback and rollback:** if the pool is off or its runners are offline, PR jobs queue. Set the repo variable to `ubuntu-latest` (`gh variable set CI_HEAVY_RUNNER --body ubuntu-latest -R TogetherWeOwn/riaklo`) and rerun to return PR CI to GitHub-hosted runners at once. Touching `/home/ubuntu/t3-handoff/progress/private-runners.off` turns the pool off.
-- **Runner image gaps:** the image has Rust with the wasm target, Node 22, passwordless sudo and the Chromium libraries. Node 24, `worker-build`, wrangler and Chromium come from the workflow steps, not the image.
+## Shared machine
+
+- Never `pkill -f`, `pgrep | kill`, or `kill` a PID you found by matching a name, path or worktree string. Your own agent process has this worktree's path in its argv. Kill only a PID you captured at spawn, or the owner of your port from `ss -H -ltnp` after you confirm that `/proc/<pid>/cwd` is your worktree.
+- Check that a port is free with `ss -H -ltnp` before you bind it. Never take a port that another process holds.
+- Start dev servers and builds from your own shell so they exit with your session. Do not detach them with `systemd-run`, `nohup`, `setsid` or `tmux` unless asked.
+- Put an extra `git worktree add` next to this worktree, not in `/tmp`, and remove it when done. Keep plans and scratch files outside the worktree.
+
+## Verifying
+
+- Before you push, run `cargo fmt --check`, `cargo clippy -p <crate> --all-targets -- -D warnings` and `cargo test -p <crate>` for each crate you touched. Do not run workspace-wide checks unless asked. CI runs the full suite.
+- Commit a new test only when it clears the keep bar in [15_testing.md](docs/internals/15_testing.md). Zero new tests is a valid outcome.
+- Check a user-visible change in a real deployment with the `test-app` skill.
+
+## Changes and PRs
+
+- Pages and saves feel instant. A slower path needs a measured reason in the PR.
+- A cost improvement worth doing is done now, even when today's saving is small.
+- Before you call user-facing work done, say which of these applied: a new API field with its migration and contract doc, a member-data change with `docs/privacy/` and the legal pages, a crate change with a new tag, or a doc that the change made inaccurate.
+- Most code changes need no doc change. Before you write one, read [Writing docs](docs/README.md#writing-docs).
+- Read [SECURITY.md](SECURITY.md) before you audit or triage reports. Do not over-index on dev-mode or maintainer-only features.
+- Open a PR only when the developer asks. One request is one PR. Follow [the PR template](.github/pull_request_template.md).
+- When you babysit a PR, watch it with your forge tooling and end your turn. Verify each bot finding against the source, fix the real ones, and dismiss the rest with a written reason.
+- If a rule here fights the task in front of you, say so loudly and get a human sign-off before you break it.
+
+## Rules the checks enforce
+
+You do not need to remember these rules. The check fails, and its message names the fix.
+
+| Rule | Check |
+| --- | --- |
+| A new migration only adds. A drop or rename carries `-- contract: <release>`. | `check-migrations.cjs`, `Migrations` job |
+| An applied migration is never edited, renamed or deleted, and a new one sorts after the last. | `check-migrations.cjs`, `Migrations` job |
+| Only `test_site_sweep.py` deletes test-site Workers and D1 databases. | `check-test-site-deletes.sh`, `Migrations` job |
+| Sign-in, sign-up, Mail sign-in and member closure stay off in production. | `deploy_core_api.py`, in `Worker sign-in` and the deploy |
+| A production `*_ENABLED` flag other than `PRICING_PAGE_ENABLED` needs `<FLAG>_RELEASE_APPROVAL` set to `<sha> <release record>`. | `release_preflight.py`, in `Worker sign-in` and both deploy scripts |
+| Only `main`, through its workflow, deploys production. | `deploy-production.yml` and `deploy_core_api.py` |
+| A `pull_request` workflow holds no credentials. Only a PR-only job with no credentials picks its runner by expression. | `workflow-policy.test.cjs`, `Lint` job |
+| No `unwrap()` and no `unsafe` outside tests. | `[workspace.lints]` in `Cargo.toml`, `Lint` job |
+| A shell script does not hide a failed command inside `$(...)`. | `shellcheck -o check-extra-masked-returns`, `Lint` job |
+| The API Worker's gzip wasm stays inside `.github/wasm-budget.json`. | `wasm_budget.py check`, `Worker sign-in` job |
+| Every page has one Web Analytics beacon, and every error page shows its request ID. | `observability.test.mjs` and `smoke-web.py`, `Web` job |
+| WCAG 2.2 AA in light and dark, with a visible keyboard focus. | `a11y.mjs`, `Web` job |
+| Mobile Core Web Vitals and route bundles stay inside their budgets. | `mobile-vitals.mjs` and `route-budgets.json`, `Web` job |
+| PR evidence is uploaded to GitHub, never committed. | "Reject repository-owned PR assets", `Lint` job |
+| Relative doc links and anchors resolve, and no doc cites a line number. | `check-doc-links.cjs`, `Lint` job |

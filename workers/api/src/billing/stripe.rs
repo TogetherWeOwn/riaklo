@@ -6,7 +6,7 @@ use worker::{
     wasm_bindgen::JsValue, Fetch, Headers, Method, Request, RequestInit, RequestRedirect, Result,
 };
 
-use super::{unavailable, Checkout};
+use super::{store::Attached, unavailable, Checkout};
 
 const API: &str = "https://api.stripe.com/v1";
 pub(super) const VERSION: &str = "2025-02-24.acacia";
@@ -57,7 +57,7 @@ impl Session {
                 .is_none_or(|id| id == &self.id)
     }
 
-    pub fn open_url(&self) -> Option<Url> {
+    pub fn open_url(&self) -> Option<CheckoutUrl> {
         let url = Url::parse(self.url.as_deref()?).ok()?;
         (self.status == "open"
             && url.origin().ascii_serialization() == "https://checkout.stripe.com"
@@ -67,7 +67,15 @@ impl Session {
                 .path_segments()
                 .and_then(|mut segments| segments.next_back())
                 == Some(self.id.as_str()))
-        .then_some(url)
+        .then_some(CheckoutUrl(url))
+    }
+}
+
+pub(super) struct CheckoutUrl(Url);
+
+impl CheckoutUrl {
+    pub fn attached(self, _: Attached) -> Url {
+        self.0
     }
 }
 
@@ -77,7 +85,25 @@ pub(super) struct Subscription {
     pub livemode: bool,
     customer: Option<String>,
     status: String,
+    latest_invoice: Option<String>,
     items: Items<SubscriptionItem>,
+}
+
+#[derive(Deserialize)]
+pub(super) struct Invoice {
+    id: String,
+    livemode: bool,
+    subscription: Option<String>,
+    billing_reason: Option<String>,
+}
+
+impl Invoice {
+    fn renews(&self, id: &str, subscription: &str) -> bool {
+        self.id == id
+            && !self.livemode
+            && self.subscription.as_deref() == Some(subscription)
+            && self.billing_reason.as_deref() == Some("subscription_cycle")
+    }
 }
 
 #[derive(Deserialize)]
@@ -160,6 +186,29 @@ mod portal_tests {
     }
 
     #[test]
+    fn only_a_test_mode_renewal_of_the_subscription_opens_a_cycle() {
+        let invoice = |json: &str| serde_json::from_str::<Invoice>(json).unwrap();
+        let renewal = invoice(
+            r#"{"id":"in_a","livemode":false,"subscription":"sub_a","billing_reason":"subscription_cycle","lines":{}}"#,
+        );
+        assert!(renewal.renews("in_a", "sub_a"));
+        assert!(!renewal.renews("in_b", "sub_a"));
+        assert!(!renewal.renews("in_a", "sub_b"));
+        for other in ["subscription_update", "subscription_create", "manual"] {
+            let json = format!(
+                r#"{{"id":"in_a","livemode":false,"subscription":"sub_a","billing_reason":"{other}"}}"#
+            );
+            assert!(!invoice(&json).renews("in_a", "sub_a"), "{other}");
+        }
+        let live = invoice(
+            r#"{"id":"in_a","livemode":true,"subscription":"sub_a","billing_reason":"subscription_cycle"}"#,
+        );
+        assert!(!live.renews("in_a", "sub_a"));
+        let bare = invoice(r#"{"id":"in_a","livemode":false}"#);
+        assert!(!bare.renews("in_a", "sub_a"));
+    }
+
+    #[test]
     fn portal_redirect_requires_the_expected_test_customer_and_stripe_origin() {
         let session = |url: &str, customer: &str, livemode| PortalSession {
             url: url.into(),
@@ -200,6 +249,10 @@ impl Subscription {
             "canceled" | "incomplete_expired" => SubscriptionStatus::Terminal,
             _ => SubscriptionStatus::Inactive,
         }
+    }
+
+    pub fn latest_invoice(&self) -> Option<&str> {
+        self.latest_invoice.as_deref()
     }
 
     pub fn past_due(&self) -> bool {
@@ -273,6 +326,14 @@ impl Stripe {
         Ok(sub)
     }
 
+    pub async fn is_renewal(&self, id: &str, subscription: &str) -> Result<bool> {
+        if !stripe_id(id, "in_") {
+            return Ok(false);
+        }
+        let invoice: Invoice = self.request(&format!("/invoices/{id}"), None).await?;
+        Ok(invoice.renews(id, subscription))
+    }
+
     pub async fn portal(
         &self,
         subscription: &str,
@@ -296,10 +357,6 @@ impl Stripe {
         portal.redirect(&customer).ok_or_else(unavailable)
     }
 
-    /// Stops a subscription from charging again. A paid subscription keeps its
-    /// access until the period ends. One that is behind on payment or not yet
-    /// active is cancelled now, because Stripe could still collect on retry.
-    /// Finished subscriptions are left alone, and repeating the call is harmless.
     pub async fn end_renewal(&self, id: &str) -> Result<()> {
         let subscription = self.subscription(id).await?;
         let path = format!("/subscriptions/{id}");
@@ -350,8 +407,7 @@ impl Stripe {
         form: Option<(&str, &str)>,
     ) -> Result<T> {
         let mut init = RequestInit::new();
-        // The Worker compatibility date supports manual redirects. The status
-        // check below rejects redirect responses without forwarding credentials.
+        // The status check below rejects redirect responses without forwarding credentials.
         init.with_redirect(RequestRedirect::Manual);
         let headers = Headers::new();
         headers.set("Authorization", &format!("Bearer {}", self.0))?;
@@ -384,8 +440,8 @@ fn renewal_action(status: &str) -> RenewalAction {
     match status {
         "canceled" | "incomplete_expired" => RenewalAction::Skip,
         "active" | "trialing" => RenewalAction::EndAtPeriodEnd,
-        // Past due, unpaid, incomplete and paused subscriptions can still be
-        // collected on retry, so they end now.
+        // Past due subscriptions are still retried, incomplete ones can still be paid within 23 hours,
+        // and unpaid and paused ones can still be paid or resumed, so they end now.
         _ => RenewalAction::CancelNow,
     }
 }

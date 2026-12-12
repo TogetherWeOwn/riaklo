@@ -2,7 +2,55 @@
 members = ["crates/core", "crates/kofra-s3", "workers/api"]
 resolver = "2"
 
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+unwrap_used = "deny"
+
 [profile.release]
-opt-level = "s"
+# The Worker is built for size. Re-measure its wasm size and CPU before changing a setting.
+opt-level = "z"
 lto = "fat"
 codegen-units = 1
+
+# Hashing and MACs: about twice as fast at opt-level 3 and tiny.
+[profile.release.package.sha2]
+opt-level = 3
+[profile.release.package.hmac]
+opt-level = 3
+[profile.release.package.digest]
+opt-level = 3
+
+# P-256 signing is about 40% slower at "z"; "s" matches the old speed.
+[profile.release.package.p256]
+opt-level = "s"
+[profile.release.package.primeorder]
+opt-level = "s"
+[profile.release.package.elliptic-curve]
+opt-level = "s"
+[profile.release.package.crypto-bigint]
+opt-level = "s"
+[profile.release.package.ecdsa]
+opt-level = "s"
+[profile.release.package.rfc6979]
+opt-level = "s"
+[profile.release.package.ff]
+opt-level = "s"
+[profile.release.package.group]
+opt-level = "s"
+
+# Request signing, URL, header and JSON runtime crates stay at "s" (generic code instantiated
+# in the Worker still builds at "z").
+[profile.release.package.serde_json]
+opt-level = "s"
+[profile.release.package.aws-sigv4]
+opt-level = "s"
+[profile.release.package.kofra-s3]
+opt-level = "s"
+[profile.release.package.url]
+opt-level = "s"
+[profile.release.package.http]
+opt-level = "s"
+[profile.release.package.percent-encoding]
+opt-level = "s"

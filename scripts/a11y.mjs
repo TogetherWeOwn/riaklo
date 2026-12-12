@@ -70,7 +70,6 @@ async function localSite() {
     bindings,
     d1Databases: ['SUPPORT_DB'],
     ratelimits: { SUPPORT_RATE_LIMIT: { namespace_id: '1001', simple: { limit: 10, period: 60 } } },
-    // This check renders the form and submits only an invalid report. There is no mail delivery.
     serviceBindings: { SUPPORT_EMAIL_ROUTE: () => new Response(null, { status: 501 }) }
   }));
   try {

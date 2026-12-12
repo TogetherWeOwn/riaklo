@@ -1,0 +1,42 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+worktree=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+marker_dir="$worktree/.t3"
+log="$marker_dir/setup.log"
+mkdir -p "$marker_dir"
+rm -f "$marker_dir/setup-done" "$marker_dir/setup-failed"
+echo "$$" >"$marker_dir/setup-running"
+
+finish() {
+  local code=$?
+  trap - EXIT
+  if [ "$code" -eq 0 ]; then
+    : >"$marker_dir/setup-done"
+  else
+    {
+      echo "Setup exited with code $code."
+      tail -n 30 "$log" 2>/dev/null || true
+    } >"$marker_dir/setup-failed"
+  fi
+  rm -f "$marker_dir/setup-running"
+}
+trap finish EXIT
+trap 'exit 1' INT TERM HUP
+
+if [ -z "${T3CODE_PROJECT_ROOT:-}" ]; then
+  echo "T3CODE_PROJECT_ROOT is not set. Run this through the t3.json setup action." >&2
+  exit 1
+fi
+
+cd "$worktree"
+git config core.hooksPath .githooks
+cargo fetch --locked && npm ci --no-audit --no-fund && npm ci --prefix workers/api --ignore-scripts --no-audit --no-fund 2>&1 | tee "$log"
+
+source_file="$T3CODE_PROJECT_ROOT/.dev.vars"
+target="$worktree/.dev.vars"
+if [ -f "$source_file" ]; then
+  if [ ! -e "$target" ] || [ -L "$target" ]; then ln -sfn "$source_file" "$target"; fi
+elif [ -e "$source_file" ] || [ -L "$source_file" ]; then
+  echo "Skipping .dev.vars: $source_file is not a regular file." >&2
+fi

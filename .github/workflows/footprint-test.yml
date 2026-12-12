@@ -1,9 +1,5 @@
 name: Core footprint test sites
 
-# Proof for the cost loop. Builds two commits of the core API, runs the same
-# synthetic member journeys on one isolated workers.dev site and D1 database
-# for each, reads Cloudflare's own D1 and Workers analytics, deletes both sites
-# and prints a before/after table in the job summary.
 on:
   workflow_dispatch:
     inputs:

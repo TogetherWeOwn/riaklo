@@ -1,0 +1,2 @@
+# With core.autocrlf=true, Git on Windows would otherwise check text files out with CRLF.
+* text=auto eol=lf

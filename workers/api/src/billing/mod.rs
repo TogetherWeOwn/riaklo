@@ -17,6 +17,7 @@ use stripe::{Event, Session, Stripe};
 use suite_core::weekly::Metric;
 
 const CHECKOUT_TTL: u64 = 3600;
+const WRITE_RETRIES: usize = 3;
 const ENTITLEMENTS_V1: &str = "/billing/v1/entitlements";
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, Eq, Ord, PartialEq, PartialOrd)]
@@ -148,8 +149,7 @@ fn test_issuer(env: &Env) -> Result<Option<url::Url>> {
             .var("BILLING_TEST_ENABLED")
             .is_ok_and(|value| value.to_string() == "true")
     {
-        return Ok(auth::account_issuer(env)?
-            .filter(|issuer| issuer.host_str().is_some_and(test_host) && issuer.port().is_none()));
+        return Ok(auth::account_issuer(env)?.filter(test_issuer_origin));
     }
     Ok(None)
 }
@@ -163,6 +163,12 @@ pub(super) fn reconciliation_cron(env: &Env, cron: &str) -> bool {
 
 pub(super) async fn run_reconciliation(env: &Env, checked_at: u64, request_id: &str) -> Result<()> {
     reconciliation::run(env, checked_at, request_id).await
+}
+
+fn test_issuer_origin(issuer: &url::Url) -> bool {
+    issuer
+        .host_str()
+        .is_some_and(|host| host == "localhost" || (test_host(host) && issuer.port().is_none()))
 }
 
 fn test_host(host: &str) -> bool {
@@ -349,12 +355,11 @@ impl<'a> Billing<'a> {
             return self.error("checkout_pending", 409);
         }
         let url = session.open_url().ok_or_else(unavailable)?;
-        // A customer can only use the URL after the Stripe session is durably attached.
-        if !self.db.attach(&checkout.id, &session.id, now()).await? {
+        let Some(attached) = self.db.attach(&checkout.id, &session.id, now()).await? else {
             return self.error("checkout_pending", 409);
-        }
+        };
         self.count_once(Metric::UpgradeStarted, &checkout.id).await;
-        Response::from_json(&json!({ "url": url.as_str() }))
+        Response::from_json(&json!({ "url": url.attached(attached).as_str() }))
     }
 
     async fn webhook(&self, req: &mut Request) -> Result<Response> {
@@ -468,8 +473,6 @@ impl<'a> Billing<'a> {
                                 .await?;
                             self.reconcile(subscription, Some(&event.id), &self.catalog()?)
                                 .await?;
-                            // A checkout paid after the member closed the account
-                            // must not renew. Stripe retries the event if this fails.
                             if self.db.closing_checkout(&checkout.id).await? {
                                 self.stripe.end_renewal(subscription).await?;
                             }
@@ -487,10 +490,9 @@ impl<'a> Billing<'a> {
         api_error(code, status, self.request_id)
     }
 
-    /// The weekly record never changes a billing outcome.
     async fn count_once(&self, metric: Metric, checkout: &str) {
         if let Some(recorder) = weekly::Recorder::new(self.env) {
-            let _ = recorder.add_once(metric, "", checkout).await;
+            recorder.add_once(metric, "", checkout).await;
         }
     }
 }
@@ -501,6 +503,15 @@ fn now() -> u64 {
 
 fn unavailable() -> Error {
     Error::RustError("billing unavailable".into())
+}
+
+async fn until_written<T>(mut attempt: impl AsyncFnMut() -> Result<Option<T>>) -> Result<T> {
+    for _ in 0..WRITE_RETRIES {
+        if let Some(done) = attempt().await? {
+            return Ok(done);
+        }
+    }
+    Err(unavailable())
 }
 
 fn api_error(code: &str, status: u16, request_id: &str) -> Result<Response> {

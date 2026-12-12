@@ -18,6 +18,8 @@ fn row(id: &str, failed_at: Option<u64>) -> EntitlementRow {
         cycle: Cycle {
             state: CycleState::Open,
             invoice: "in_fixture".into(),
+            invoice_created_at: first_failed_at,
+            floor_at: 0,
             first_failed_at,
             last_failed_at: first_failed_at,
             last_event_at: first_failed_at,
@@ -30,6 +32,42 @@ fn row(id: &str, failed_at: Option<u64>) -> EntitlementRow {
 }
 
 #[test]
+fn dunning_is_on_only_with_the_flag_and_a_plausible_switch_on_time() {
+    let at = |clock: u64| clock.to_string();
+    assert_eq!(switched_on_at(true, Some(&at(T - DAY)), T), Some(T - DAY));
+    assert_eq!(switched_on_at(true, Some(&at(T + 60)), T), Some(T + 60));
+    assert_eq!(switched_on_at(false, Some(&at(T - DAY)), T), None);
+    assert_eq!(switched_on_at(true, None, T), None);
+    for clock in ["", "0", "soon", &at(T + 30 * DAY), &at(T * 1000)] {
+        assert_eq!(switched_on_at(true, Some(clock), T), None, "{clock}");
+    }
+}
+
+#[test]
+fn a_past_due_plan_keeps_grace_only_for_a_renewal_and_until_its_cycle_lapses() {
+    let open = row("a", Some(T)).dunning.unwrap().cycle;
+    for renewal in [true, false] {
+        assert_eq!(
+            past_due_grace(Some(&open), renewal, T + 10 * DAY),
+            Grace::Keep
+        );
+        assert_eq!(
+            past_due_grace(Some(&open), renewal, T + 21 * DAY),
+            Grace::Withdraw
+        );
+    }
+    let closed = Cycle {
+        state: CycleState::Recovered,
+        recovered_at: Some(T + DAY),
+        ..open
+    };
+    for stored in [None, Some(&closed)] {
+        assert_eq!(past_due_grace(stored, true, T + 30 * DAY), Grace::OpenCycle);
+        assert_eq!(past_due_grace(stored, false, T + 30 * DAY), Grace::Withdraw);
+    }
+}
+
+#[test]
 fn a_clean_account_has_no_dunning_access_or_notice() {
     let rows = [row("a", None)];
     assert_eq!(access(&rows), None);
@@ -39,7 +77,6 @@ fn a_clean_account_has_no_dunning_access_or_notice() {
 
 #[test]
 fn the_strictest_open_cycle_decides_access_and_the_notice() {
-    // Failed 10 days before `now`: read-only. Failed 1 day before: still retrying.
     let rows = [row("a", Some(T + 9 * DAY)), row("b", Some(T))];
     assert_eq!(access(&rows), Some(Access::ReadOnly));
     let now = T + 10 * DAY;
@@ -60,7 +97,6 @@ fn the_notice_serializes_without_account_or_stripe_identifiers() {
 }
 
 fn lapsed() -> EntitlementRow {
-    // Failed 30 days before `now`: lapsed, so its own plan is already withdrawn.
     let mut row = row("a", Some(T - 20 * DAY));
     row.active_plan = None;
     row.dunning.as_mut().unwrap().phase = Phase::Lapsed;
@@ -75,4 +111,17 @@ fn a_lapsed_plan_restricts_the_account_only_when_no_other_plan_is_paid() {
         access(&[lapsed(), row("c", Some(T + 9 * DAY))]),
         Some(Access::Full)
     );
+}
+
+#[test]
+fn a_lapsed_plan_with_another_plan_paid_gives_no_notice_either() {
+    assert_eq!(notice_for(&[lapsed(), row("b", None)], T, "req"), None);
+    let notice = notice_for(
+        &[lapsed(), row("c", Some(T + 9 * DAY))],
+        T + 10 * DAY,
+        "req",
+    );
+    assert_eq!(notice.unwrap().code, "payment_failed_retrying");
+    let alone = notice_for(&[lapsed()], T + 2 * DAY, "req").unwrap();
+    assert_eq!(alone.code, "payment_failed_lapsed");
 }

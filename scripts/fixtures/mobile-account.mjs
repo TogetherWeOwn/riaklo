@@ -17,7 +17,6 @@ const views = new Map([
   }]
 ]);
 
-// This test-only Worker has no account database. Every rendered view is synthetic.
 export default {
   async fetch(request, env) {
     const view = views.get(new URL(request.url).pathname);

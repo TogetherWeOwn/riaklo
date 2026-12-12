@@ -1,5 +1,4 @@
-"""Require a flag-specific approval for the exact production release."""
-
+import json
 import os
 from pathlib import Path
 import re
@@ -10,15 +9,21 @@ import tomllib
 
 ROOT = Path(__file__).resolve().parents[2]
 CONFIGS = ("wrangler.toml", "workers/api/wrangler.toml")
-FLAGS = ("PAID_BILLING_ENABLED", "REVISION_COMPACTION_ENABLED", "WEEKLY_RECORD_ENABLED")
+UNGATED_FLAGS = {"PRICING_PAGE_ENABLED"}
+
+
+def release_vars():
+    return os.environ | json.loads(os.environ.get("RELEASE_VARS") or "{}")
 
 
 def check_production_flags(root, sha, release_record, approvals):
     for path in CONFIGS:
         with (root / path).open("rb") as file:
             bindings = tomllib.load(file)["env"]["production"].get("vars", {})
-        for flag in FLAGS:
-            value = bindings.get(flag, "false")
+        for flag in sorted(bindings):
+            if not flag.endswith("_ENABLED") or flag in UNGATED_FLAGS:
+                continue
+            value = bindings[flag]
             if value == "false":
                 continue
             if value != "true":
@@ -33,10 +38,6 @@ def check_production_flags(root, sha, release_record, approvals):
 
 
 def legal_mode(root):
-    """Return "draft" while public sign-up is closed and the web profile asks for draft documents.
-
-    Anything else is "final": the production build then needs the published legal values.
-    """
     with (root / "wrangler.toml").open("rb") as file:
         web = tomllib.load(file)["env"]["production"].get("vars", {})
     with (root / "workers/api/wrangler.toml").open("rb") as file:
@@ -60,7 +61,7 @@ def main():
         return
     sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
     try:
-        check_production_flags(ROOT, sha, os.environ.get("RELEASE_RECORD", ""), os.environ)
+        check_production_flags(ROOT, sha, os.environ.get("RELEASE_RECORD", ""), release_vars())
     except ValueError as error:
         raise SystemExit(str(error)) from None
 

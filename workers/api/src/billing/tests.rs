@@ -1,3 +1,4 @@
+use futures_util::FutureExt;
 use suite_core::billing::{BillingPeriod, StorageEvent, StorageMeter};
 
 use super::*;
@@ -34,6 +35,44 @@ fn signed_webhooks_use_original_bytes_and_bounded_timestamps() {
         body,
         now
     ));
+}
+
+#[test]
+fn billing_test_routes_open_only_on_a_test_site_or_localhost() {
+    let origin = |url: &str| test_issuer_origin(&url::Url::parse(url).unwrap());
+    assert!(origin("https://ts-pr1-api.acct.workers.dev"));
+    assert!(origin("https://localhost:8787"));
+    for other in [
+        "https://account.riaklo.com",
+        "https://suite-core-api.acct.workers.dev",
+        "https://ts-pr1-api.acct.workers.dev:8443",
+        "https://ts-pr1-api.workers.dev.example.test",
+        "https://a.ts-pr1-api.acct.workers.dev",
+    ] {
+        assert!(!origin(other), "{other}");
+    }
+}
+
+#[test]
+fn a_write_that_keeps_losing_its_race_fails_so_stripe_redelivers() {
+    let mut attempts = 0;
+    let lost = until_written(async || {
+        attempts += 1;
+        Ok(None::<()>)
+    })
+    .now_or_never()
+    .unwrap();
+    assert!(lost.is_err());
+    assert_eq!(attempts, WRITE_RETRIES);
+
+    let mut attempts = 0;
+    let won = until_written(async || {
+        attempts += 1;
+        Ok((attempts == WRITE_RETRIES).then_some("written"))
+    })
+    .now_or_never()
+    .unwrap();
+    assert_eq!(won.ok(), Some("written"));
 }
 
 #[test]

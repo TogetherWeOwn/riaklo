@@ -1,0 +1,75 @@
+name: Setup CI dependencies
+description: >-
+  Install the pinned Rust toolchain with the wasm32 target and fetch the workspace
+  dependencies, and optionally the Worker build tool, the web shell's npm
+  dependencies and the API Worker's test harness.
+inputs:
+  rust:
+    description: Install Rust and fetch the Cargo workspace.
+    required: false
+    default: "true"
+  worker-build:
+    description: Also install worker-build 0.9.0, which builds the API Worker bundle.
+    required: false
+    default: "false"
+  web:
+    description: Set up Node and run `npm ci` at the repository root (the web shell).
+    required: false
+    default: "false"
+  api:
+    description: Set up Node and run `npm ci --ignore-scripts` in workers/api/ (Wrangler and the test harness).
+    required: false
+    default: "false"
+runs:
+  using: composite
+  steps:
+    - name: Install Rust
+      if: ${{ inputs.rust == 'true' }}
+      uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+      with:
+        toolchain: stable
+        components: rustfmt, clippy
+        targets: wasm32-unknown-unknown
+
+    # Keyed by Cargo.lock and the compiler version; only the default branch saves,
+    # so a pull request reads the cache without writing a copy only its reruns could use.
+    # The worker-build binary is cached under its own key.
+    - name: Cache Cargo
+      if: ${{ inputs.rust == 'true' }}
+      uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      with:
+        key: ${{ inputs.worker-build == 'true' && 'worker-build-0.9.0' || '' }}
+        save-if: ${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
+
+    - name: Fetch dependencies
+      if: ${{ inputs.rust == 'true' }}
+      shell: bash
+      run: cargo fetch --locked
+
+    - name: Install the Worker build tool
+      if: ${{ inputs.rust == 'true' && inputs.worker-build == 'true' }}
+      shell: bash
+      run: |
+        if ! command -v worker-build >/dev/null || [[ "$(worker-build --version)" != 0.9.0 ]]; then
+          cargo install worker-build --version 0.9.0 --locked
+        fi
+
+    - name: Setup Node
+      if: ${{ inputs.web == 'true' || inputs.api == 'true' }}
+      uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+      with:
+        node-version: "24"
+        cache: npm
+        cache-dependency-path: |
+          package-lock.json
+          workers/api/package-lock.json
+
+    - name: Install web shell dependencies
+      if: ${{ inputs.web == 'true' }}
+      shell: bash
+      run: npm ci --no-audit --no-fund
+
+    - name: Install API Worker dependencies
+      if: ${{ inputs.api == 'true' }}
+      shell: bash
+      run: npm ci --prefix workers/api --ignore-scripts --no-audit --no-fund

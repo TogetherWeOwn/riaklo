@@ -38,7 +38,6 @@ def monday(moment):
     return datetime.combine(day - timedelta(days=day.weekday()), datetime.min.time(), timezone.utc)
 
 
-# The fixture is anchored to the clock so the scheduled handler's "previous week" is the seeded week.
 CURRENT = monday(datetime.now(timezone.utc))
 PREVIOUS = CURRENT - timedelta(days=7)
 EMAILS = ("one@example.test", "two@example.test", "three@example.test", "later@example.test")
@@ -182,7 +181,6 @@ def verify_stored(readouts, counters, read, base, app):
     current = {
         (c["metric"], c["dimension"]): c["count"] for c in counters if c["week"] == f"{CURRENT:%Y-%m-%d}"
     }
-    # Rejected, unauthorized and not-found requests left no counters behind.
     assert current == {
         ("first_upload", ""): 1,
         ("transfer_succeeded", ""): 3,
@@ -306,7 +304,6 @@ def hosted(config, config_path, workdir, sha, ingest, read, app):
             raise RuntimeError("The Cloudflare cron did not store a readout within 17 minutes")
         snapshot = tables(query)
         verify_stored(snapshot["readouts"], snapshot["counters"], read, base, app)
-        # Later cron ticks must leave the frozen readout alone.
         time.sleep(70)
         again = tables(query)
         if again["readouts"] != snapshot["readouts"]:

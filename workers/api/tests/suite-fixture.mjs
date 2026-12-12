@@ -11,12 +11,15 @@ const destinations = Object.fromEntries(["drive", "docs", "sheets"].map((app) =>
   app, { launch: `https://${app}.example.test/`, export: `https://${app}.example.test/export` },
 ]));
 
+export const dunningEnabledAt = Math.floor(Date.now() / 1000) - 60 * 86_400;
+
 export const suiteVars = {
   SUITE_NAV_ENABLED: "true",
   BILLING_TEST_ENABLED: "true",
   PAID_BILLING_ENABLED: "true",
   BILLING_METERING_TEST_ENABLED: "true",
   BILLING_DUNNING_ENABLED: "true",
+  BILLING_DUNNING_ENABLED_AT: String(dunningEnabledAt),
   BILLING_CATALOG: JSON.stringify(catalog),
   SUITE_APP_LINKS: JSON.stringify(destinations),
   STRIPE_TEST_PORTAL_CONFIGURATION: "bpc_fixture",
@@ -58,6 +61,28 @@ export function suiteFixture() {
   return Object.assign(fixture, { ids });
 }
 
+export async function accessTokenFor(request, issuer, fixture, session) {
+  const client = fixture.clients[0];
+  const verifier = randomBytes(32).toString("base64url");
+  const params = new URLSearchParams({
+    client_id: client.id, redirect_uri: client.redirect_uris[0], response_type: "code",
+    scope: "openid", prompt: "none", code_challenge_method: "S256",
+    code_challenge: createHash("sha256").update(verifier).digest("base64url"),
+  });
+  const authorization = await request.get(`${issuer}/authorize?${params}`, {
+    headers: { Cookie: `__Host-session=${session}` }, maxRedirects: 0,
+  });
+  assert.equal(authorization.status(), 303);
+  const code = new URL(authorization.headers().location).searchParams.get("code");
+  assert.ok(code);
+  const response = await request.post(issuer + "/token", { form: {
+    client_id: client.id, redirect_uri: client.redirect_uris[0], grant_type: "authorization_code",
+    code, code_verifier: verifier,
+  }});
+  assert.equal(response.status(), 200);
+  return (await response.json()).access_token;
+}
+
 export async function assertSuite(request, issuer, fixture, execute, rumToken) {
   const [member, , , stranger, expired] = fixture.cookies;
   const cookie = (value) => ({ Cookie: `__Host-session=${value}` });
@@ -83,25 +108,7 @@ export async function assertSuite(request, issuer, fixture, execute, rumToken) {
     if (status >= 400) assert.ok(body.includes(`Request ID ${ref}`));
     return body;
   }
-  async function accessToken(session) {
-    const client = fixture.clients[0];
-    const verifier = randomBytes(32).toString("base64url");
-    const params = new URLSearchParams({
-      client_id: client.id, redirect_uri: client.redirect_uris[0], response_type: "code",
-      scope: "openid", prompt: "none", code_challenge_method: "S256",
-      code_challenge: createHash("sha256").update(verifier).digest("base64url"),
-    });
-    const authorization = await get(`/authorize?${params}`, session);
-    assert.equal(authorization.status(), 303);
-    const code = new URL(authorization.headers().location).searchParams.get("code");
-    assert.ok(code);
-    const response = await request.post(issuer + "/token", { form: {
-      client_id: client.id, redirect_uri: client.redirect_uris[0], grant_type: "authorization_code",
-      code, code_verifier: verifier,
-    }});
-    assert.equal(response.status(), 200);
-    return (await response.json()).access_token;
-  }
+  const accessToken = (session) => accessTokenFor(request, issuer, fixture, session);
 
   for (const [path, session] of [["/account/apps", undefined], ["/account/plan", expired]]) {
     const denied = await get(path, session);
@@ -179,8 +186,6 @@ export async function assertSuite(request, issuer, fixture, execute, rumToken) {
     }
   }
 
-  // Failed renewal: full access while retrying, read-only after grace, suspended after
-  // the read-only window, and everything back once the invoice is paid. Exports stay.
   const dunning = async (daysAgo, state) => {
     await execute(fixture.failedRenewal(daysAgo, state));
     const response = await api(endpoint, memberToken);
@@ -252,7 +257,9 @@ export async function assertSuite(request, issuer, fixture, execute, rumToken) {
   await html(await submit({ action: "activate", quote_id: "missing" }), 409);
   const estimate = { action: "quote", extra_storage_gb: "20" };
   await html(await submit(estimate, stranger, "https://other.example.test"), 403);
-  await html(await submit(estimate, stranger, issuer, "bad-csrf"), 403);
+  // Miniflare's rate-limit windows align to the wall clock, so 121 posts
+  // within a minute put at least 61 into one 60-request window.
+  for (let i = 0; i <= 120; i++) await html(await submit(estimate, stranger, issuer, "bad-csrf"), 403);
   const quotePage = async () => html(await submit(estimate));
   const quotePageHtml = await quotePage();
   for (const text of ["Review metered storage", "100 GB", "$0.05", "$0.00", "$1.00", "Confirm and turn on metered storage"]) {
@@ -278,7 +285,6 @@ export async function assertSuite(request, issuer, fixture, execute, rumToken) {
   assert.equal((await submit(confirmation)).status(), 303);
   assert.deepEqual((await readSuite(otherToken)).storage, active.storage);
 
-  // Break this ephemeral D1 fixture to exercise the real Worker error renderers.
   execute("DROP TABLE billing_checkouts");
   await html(await get("/account/plan", member), 503);
   const unavailable = await api(endpoint, memberToken);
@@ -286,4 +292,11 @@ export async function assertSuite(request, issuer, fixture, execute, rumToken) {
   const id = unavailable.headers()["x-request-id"];
   assert.match(id, /^[0-9a-f]{32}$/);
   assert.equal((await unavailable.json()).request_id, id);
+
+  const closeForm = await html(await get("/account/close", member));
+  const closeCsrf = closeForm.match(/name="csrf_token" value="([^"]+)"/)[1];
+  const renewing = { confirm: "close", csrf_token: closeCsrf };
+  const kept = await html(await post(member, issuer, renewing, "/account/close"), 503);
+  assert.ok(kept.includes("your account is still open"));
+  assert.ok((await html(await get("/account/close", member))).includes('action="/account/close"'));
 }

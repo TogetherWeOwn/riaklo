@@ -1,5 +1,3 @@
-"""Core and Stripe fixtures for the cross-repo paid smoke (see docs/billing-test-mode.md)."""
-
 import base64
 import hashlib
 import json
@@ -119,7 +117,6 @@ class Site:
         return f"{path}/query"
 
     def wrangler(self, *args):
-        # Do not expose the Stripe credential to the deploy/build subprocess environment.
         env = {key: value for key, value in os.environ.items() if key != "STRIPE_TEST_SECRET_KEY"}
         subprocess.run([ROOT / "node_modules/.bin/wrangler", *args], cwd=ROOT, env=env, check=True)
 
@@ -296,6 +293,7 @@ class Core:
                     "STRIPE_WEBHOOK_SECRET": self.webhook_secret}
         if dunning:
             config["vars"]["BILLING_DUNNING_ENABLED"] = "true"
+            config["vars"]["BILLING_DUNNING_ENABLED_AT"] = str(int(time.time()) - 60 * 86_400)
         if metering:
             self.writer = secrets.token_urlsafe(32)
             config["vars"]["BILLING_METERING_TEST_ENABLED"] = "true"

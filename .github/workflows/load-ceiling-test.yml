@@ -1,11 +1,5 @@
 name: Core load ceiling test sites
 
-# Proof for the performance ceiling loop. Builds two commits of the core API and
-# drives 200 and then 1,000 concurrent synthetic members (core auth and billing
-# reads) at each on its own isolated workers.dev site and D1 database, reads
-# Cloudflare's own D1 and Workers analytics, deletes every site and prints one
-# before/after table in the job summary. Synthetic data only.
-
 on:
   workflow_dispatch:
     inputs:

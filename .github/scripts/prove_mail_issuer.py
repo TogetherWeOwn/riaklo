@@ -95,7 +95,7 @@ def main():
             raise RuntimeError(f"The test Worker name is already in use ({name})")
 
     core.pop("build")
-    core.pop("send_email")  # The test seeds a synthetic, flow-bound verification link.
+    core.pop("send_email")
     core.pop("secrets")
     core.update(name=api_name, main=str(API / core["main"]), workers_dev=True, routes=[], preview_urls=False)
     core["triggers"] = {"crons": ["* * * * *"]}
