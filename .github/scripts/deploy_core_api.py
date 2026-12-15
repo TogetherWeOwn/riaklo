@@ -142,7 +142,7 @@ def inspect(sha, journal):
     live = release_state.observe(
         read, web, api, config["d1_databases"][0]["database_name"], env.get("CORE_API_D1_ID", ""),
         "" if recorded == "new" else recorded)
-    kind = release_state.decide(live, journal, env.get("CORE_API_RELEASE_RESUME", ""))
+    kind = release_state.decide(live, journal, env.get("CORE_API_RELEASE_RESUME", ""), (web.host, api.host))
     return config, web, api, live, kind
 
 
@@ -157,13 +157,14 @@ def plan(sha, path):
     journal = journal_from_workflow()
     _, web, api, live, kind = inspect(sha, journal)
     before = f"db={live.database or 'new'} web={live.web or 'none'} api={live.api or 'none'}"
-    Path(path).write_text(json.dumps({"sha": sha, "live": asdict(live), "journal": before}))
+    hosts = {"web_host": web.host, "api_host": api.host}
+    Path(path).write_text(json.dumps({"sha": sha, "live": asdict(live), "journal": before, "hosts": hosts}))
     note(f"Planned a {kind} release of {sha}. Before it: {before}.")
     if kind == "upgrade":
         note(f"To restore, run `wrangler rollback {live.api} --name {api.service}` and "
-             f"`wrangler rollback {live.web} --name {web.service}`. Keep the database: migrations only add, "
-             "and Time Travel would drop later writes. For damaged data follow docs/operations/d1-restore.md "
-             "from the time this release opens.")
+             f"`wrangler rollback {live.web} --name {web.service}`. Keep the database: migrations only add to "
+             "the schema, and Time Travel would drop later writes. For damaged data follow "
+             "docs/operations/d1-restore.md from the time this release opens.")
     elif kind == "resume":
         opened = journal["open"]
         note(f"Resuming run {opened['run']}. Its recovery point is {opened['at']}, before which the database "
@@ -173,35 +174,65 @@ def plan(sha, path):
              "then the web Worker. Keep the database.")
 
 
-def deploy_web(*mode):
-    subprocess.run(["bash", str(ROOT / "scripts/deploy-web.sh"), "production", *mode], cwd=ROOT, check=True)
+def deploy_web(step):
+    subprocess.run(["bash", str(ROOT / "scripts/deploy-web.sh"), "production", step], cwd=ROOT, check=True)
+
+
+def attach(target):
+    """Gives a free hostname to the Worker. With every override off, Cloudflare is left to refuse a taken one.
+
+    This is the request Wrangler sends, without the overrides it turns on whenever it cannot ask a person.
+    """
+    cloudflare("PUT", f"workers/scripts/{target.service}/domains/records", {
+        "override_scope": False, "override_existing_origin": False, "override_existing_dns_record": False,
+        "origins": [{"hostname": target.host}],
+    }, secret=target.secret)
 
 
 def publish(sha, path):
-    """Migrate, publish the API, then publish the web hostname, and verify both."""
+    """Migrate, publish the API, then publish the web shell, and verify both hostnames."""
     planned = json.loads(Path(path).read_text())
     config, web, api, live, _ = inspect(sha, journal_from_workflow())
     if planned["sha"] != sha or planned["live"] != asdict(live):
         raise SystemExit(f"Production changed since this release was planned. Planned {planned['live']}, "
                          f"found {asdict(live)}. Nothing was written.")
-    if not live.web_attached:
-        # The API binds the web Worker, so it must exist. Without a hostname nobody can reach it.
-        deploy_web("binding-target")
+    attached = {api: live.api_attached, web: live.web_attached}
+
+    def recheck():
+        """Stops if either hostname gained a competing owner, route or record, or lost its attachment."""
+        for target, held in attached.items():
+            if not release_state.attached(read, target) and held:
+                raise SystemExit(f"{target.host} is no longer attached to {target.service}.")
+
+    def claim(target):
+        if not attached[target]:
+            recheck()
+            attach(target)
+            attached[target] = True
+
+    if live.web is None:
+        # The API binds the web Worker, so it must exist. A new Worker has no hostname, so nobody can
+        # reach it. An existing one is left alone until the API passes, whatever WEB_URL now says.
+        deploy_web("upload")
     name = config["d1_databases"][0]["database_name"]
     database_id = live.database or create_database(name)
-    deploy(config, database_id, token=os.environ[api.secret])
+    recheck()
+    deploy(config, database_id, token=os.environ[api.secret], before_upload=recheck)
+    claim(api)
     smoke(f"https://{api.host}", sha, attempts=60)
-    # Wrangler replaces whatever holds a hostname without asking, so look again right before.
-    release_state.attached(read, web)
-    deploy_web()
-    after = release_state.observe(read, web, api, name, database_id, "")
-    if not (after.web_attached and after.api_attached):
-        raise SystemExit(f"A hostname is not attached after publishing: {after}")
+    recheck()
+    deploy_web("upload")
+    claim(web)
+    deploy_web("smoke")
+    release_state.observe(read, web, api, name, database_id, "")
     smoke(f"https://{api.host}", sha)
+    recheck()
     note(f"Release verified on {web.host} and {api.host} at {sha} with database {database_id}.")
 
 
-def deploy(config, database_id, *, token=None, dry_run=False):
+def deploy(config, database_id, *, token=None, dry_run=False, before_upload=lambda: None):
+    # Wrangler in CI replaces whatever holds a hostname it is given, so it gets none. See attach().
+    config = {key: value for key, value in config.items() if key not in ("route", "routes")}
     database = config["d1_databases"][0]
     database["database_id"] = str(uuid.UUID(database_id))
     with tempfile.NamedTemporaryFile(mode="w", dir=API / ".wrangler", suffix=".json") as file:
@@ -219,6 +250,7 @@ def deploy(config, database_id, *, token=None, dry_run=False):
                 [WRANGLER, "d1", "migrations", "apply", database["binding"], "--remote", *args],
                 cwd=API, env=env, check=True,
             )
+            before_upload()
         subprocess.run([WRANGLER, "deploy", "--no-bundle", *args], cwd=API, env=env, check=True)
 
 

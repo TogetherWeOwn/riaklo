@@ -3,6 +3,7 @@
 // hostnames are verified. The oldest pending entry since the last success still describes
 // production from before anything unfinished touched it, however many retries follow. A database
 // that release created is added to the journal, so every retry is held to the same one.
+// The hostnames go in the run link's query, because a description holds only 140 characters.
 // GitHub keeps 1,000 statuses per commit and context, so each month gets its own context.
 const { existsSync, readFileSync } = require("node:fs");
 
@@ -15,11 +16,15 @@ function summarize(statuses) {
   const pending = entries
     .slice(lastSuccess + 1)
     .filter((s) => s.state === "pending")
-    .map((s) => ({
-      run: s.target_url.split("/").pop(),
-      at: s.created_at,
-      ...Object.fromEntries(s.description.split(" ").map((pair) => pair.split("="))),
-    }));
+    .map((s) => {
+      const link = new URL(s.target_url);
+      return {
+        run: link.pathname.split("/").pop(),
+        at: s.created_at,
+        ...Object.fromEntries(s.description.split(" ").map((pair) => pair.split("="))),
+        ...Object.fromEntries(link.searchParams),
+      };
+    });
   const db = pending.map((entry) => entry.db).find((id) => id !== "new") ?? "new";
   return { released: lastSuccess >= 0, open: pending.length ? { ...pending[0], db } : null };
 }
@@ -37,28 +42,31 @@ async function read({ github, context, core }) {
   core.exportVariable("RELEASE_JOURNAL", JSON.stringify(summarize(statuses)));
 }
 
-async function record({ github, context }, state, description) {
+async function record({ github, context }, state, description, hosts) {
+  const run = `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`;
   await github.rest.repos.createCommitStatus({
     ...context.repo,
     sha: ANCHOR,
     context: `${CONTEXT} ${new Date().toISOString().slice(0, 7)}`,
     state,
     description,
-    target_url: `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`,
+    target_url: hosts ? `${run}?${new URLSearchParams(hosts)}` : run,
   });
 }
 
 const runnerFile = (name) => `${process.env.RUNNER_TEMP}/${name}`;
-const plannedEntry = () => JSON.parse(readFileSync(runnerFile("release-plan.json"), "utf8")).journal;
+const plan = () => JSON.parse(readFileSync(runnerFile("release-plan.json"), "utf8"));
 
 async function open(kit) {
-  await record(kit, "pending", plannedEntry());
+  const { journal, hosts } = plan();
+  await record(kit, "pending", journal, hosts);
 }
 
 async function remember(kit) {
   if (!existsSync(runnerFile("release-database"))) return;
   const id = readFileSync(runnerFile("release-database"), "utf8").trim();
-  await record(kit, "pending", plannedEntry().replace("db=new", `db=${id}`));
+  const { journal, hosts } = plan();
+  await record(kit, "pending", journal.replace("db=new", `db=${id}`), hosts);
 }
 
 async function close(kit) {

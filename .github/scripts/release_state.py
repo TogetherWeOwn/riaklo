@@ -117,9 +117,13 @@ def observe(read, web, api, database_name, pinned, recorded):
     )
 
 
-def decide(live, journal, resume):
+def decide(live, journal, resume, hosts):
     """'first', 'upgrade' or 'resume'. Anything else stops the release before it writes."""
     if opened := journal["open"]:
+        original = (opened.get("web_host"), opened.get("api_host"))
+        if original != hosts:
+            stop(f"Run {opened['run']} released to {original[0]} and {original[1]}, not {hosts[0]} and "
+                 f"{hosts[1]}. Finish that release on its own hostnames first. Nothing was written.")
         if resume != opened["run"]:
             stop(f"Run {opened['run']} opened a release at {opened['at']} and did not finish. Before it, "
                  f"the database was {opened['db']}, web was {opened['web']} and API was {opened['api']}. "
