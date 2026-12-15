@@ -839,9 +839,10 @@ class InspectionJournalTest(unittest.TestCase):
         return result.returncode, result.stdout, result.stderr
 
     def inspect(self, account, journal=None, before_preflight=None, before_recheck=None, main="abc", fail="",
-                **env):
+                summary_file=None, **env):
         """core-prod-inspect.yml after its inventory: read the journal, run the preflight, then recheck main and the
-        journal and report. A failed step ends the job, as in Actions. Returns the job's code and output."""
+        journal and report. A failed step ends the job, as in Actions. summary_file replaces the last step's summary
+        file. Returns the job's code and output."""
         summary = account.tree / "step-summary.md"
         summary.unlink(missing_ok=True)
         if journal is None:
@@ -864,8 +865,8 @@ class InspectionJournalTest(unittest.TestCase):
             return code, output
         if before_recheck:
             before_recheck(account)
-        code, out, err = self.journal_step(account, "recheck", main, fail, GITHUB_STEP_SUMMARY=str(summary),
-                                           **exported)
+        code, out, err = self.journal_step(account, "recheck", main, fail,
+                                           GITHUB_STEP_SUMMARY=summary_file or str(summary), **exported)
         reported = summary.read_text() if summary.exists() else ""
         self.assertEqual(reported, out if not code else "", "only a confirmed verdict reaches the summary")
         return code, output + out + err
@@ -1013,6 +1014,13 @@ class InspectionJournalTest(unittest.TestCase):
                                 ("abc", "HTTP 502 on page 2", "HTTP 502")):
             with self.subTest(why=why):
                 self.stops(self.account(live=True), why, main=main, fail=fail)
+
+    def test_a_verdict_the_job_summary_cannot_keep_is_never_reported(self):
+        code, output = self.inspect(self.account(live=True), summary_file="/dev/full")
+        self.assertNotEqual(code, 0, output)
+        self.assertIn("ENOSPC", output)
+        self.assertNotIn("Inspection passed", output)
+        self.assertNotIn("Consumer ready", output)
 
     def test_a_verdict_left_from_an_earlier_inspection_is_never_reported(self):
         account = self.account(live=True)

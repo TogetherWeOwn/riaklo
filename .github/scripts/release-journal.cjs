@@ -57,8 +57,9 @@ async function recheck(kit) {
       `(newest ${latest}). Inspect again once no release runs.`);
   }
   const line = readFileSync(verdict, "utf8").trim();
-  console.log(line);
+  // The summary is written first, so a step that cannot keep the verdict fails without printing it.
   if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${line}\n`);
+  console.log(line);
 }
 
 async function record({ github, context }, state, description, hosts) {
