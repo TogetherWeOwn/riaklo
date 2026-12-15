@@ -118,5 +118,68 @@ class ProductionDatabaseTest(unittest.TestCase):
         self.assertNotIn("POST", [method for method, _ in calls])
 
 
+class PreflightTest(unittest.TestCase):
+    READY = {
+        "CLOUDFLARE_API_TOKEN": "web-token",
+        "CORE_API_CLOUDFLARE_API_TOKEN": "api-token",
+        "CLOUDFLARE_ACCOUNT_ID": "account",
+        "WEB_URL": "https://example.test",
+        "CF_WEB_ANALYTICS_TOKEN": "0" * 32,
+    }
+
+    def run_preflight(self, env, databases=(), rejected=""):
+        calls, notes = [], []
+
+        def fake(method, path, body=None, *, statuses=(200,)):
+            token = os.environ["CLOUDFLARE_API_TOKEN"]
+            calls.append((method, token))
+            if token == rejected:
+                raise RuntimeError(f"Cloudflare {method} {path} returned HTTP 401")
+            if path.startswith("d1/database?"):
+                return 200, list(databases)
+            return 404, None
+
+        with mock.patch.object(release, "cloudflare", fake), mock.patch.object(release, "note", notes.append), \
+                mock.patch.dict(os.environ, env, clear=True):
+            try:
+                release.preflight(SHA)
+                error = ""
+            except SystemExit as stopped:
+                error = str(stopped)
+        self.assertEqual({method for method, _ in calls} - {"GET"}, set())
+        return error, calls, "\n".join(notes)
+
+    def test_lists_every_blank_setting_at_once_without_calling_cloudflare(self):
+        # An unset secret or variable reaches the job as an empty string.
+        error, calls, _ = self.run_preflight({name: "" for name in self.READY})
+        for name in self.READY:
+            self.assertIn(name, error)
+        self.assertEqual(calls, [])
+
+    def test_names_the_secret_that_cloudflare_rejects(self):
+        for token, secret in (("web-token", "CLOUDFLARE_API_TOKEN"), ("api-token", "CORE_API_CLOUDFLARE_API_TOKEN")):
+            with self.subTest(secret=secret):
+                error, _, _ = self.run_preflight(self.READY, rejected=token)
+                self.assertIn(f"{secret} was refused", error)
+                self.assertIn("HTTP 401", error)
+
+    def test_reads_both_workers_and_the_database_and_never_writes(self):
+        name = release.config_for(SHA)["d1_databases"][0]["database_name"]
+        error, calls, notes = self.run_preflight(self.READY, databases=[{"name": name, "uuid": ID}])
+        self.assertEqual(error, "")
+        self.assertEqual({token for _, token in calls}, {"web-token", "api-token"})
+        self.assertIn(f"Found production D1 database {name} ({ID})", notes)
+
+    def test_reports_an_absent_database_without_creating_it(self):
+        error, _, notes = self.run_preflight(self.READY)
+        self.assertEqual(error, "")
+        self.assertIn("does not exist yet", notes)
+
+    def test_falls_back_to_the_web_token_for_the_api_as_the_deploy_does(self):
+        error, calls, _ = self.run_preflight(self.READY | {"CORE_API_CLOUDFLARE_API_TOKEN": ""})
+        self.assertEqual(error, "")
+        self.assertEqual({token for _, token in calls}, {"web-token"})
+
+
 if __name__ == "__main__":
     unittest.main()
