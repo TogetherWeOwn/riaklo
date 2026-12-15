@@ -190,6 +190,7 @@ class Account:
         (self.tree / "release-database").unlink(missing_ok=True)  # Every run gets a fresh runner.
         self.world["api_published"] = False
         self.world.pop("lookups_fail", None)
+        self.world.pop("drifted", None)
         code, output = self.phase("build", **env)
         if code:
             return code, output
@@ -580,6 +581,45 @@ class ReleaseFlowTest(unittest.TestCase):
                 attach = [] if kind in ("restored", "attached") else ["attach web"]
                 self.assertEqual(account.world["writes"][len(writes):],
                                  ["migrate to 14", "api publish", "attach api", "web upload", *attach])
+
+    def test_a_worker_changed_during_a_release_keeps_its_version_and_stops_the_release(self):
+        # One deployment by someone else, under the same hostname or none: after an upgrade's API, during its
+        # migration, after a first release's own uploads, and on a retry whose web Worker was gone. The
+        # release reads it after its checks, writes nothing more and keeps its entry open.
+        published = FIRST_WRITES[:5]
+        for live, point, service, writes, retry in (
+                (True, "support check", WEB, ["migrate to 14", "api publish"], UPGRADE_WRITES),
+                (True, "migrate", API, ["migrate to 14"], UPGRADE_WRITES),
+                (False, "api smoke", WEB, published, ["migrate to 14", "api publish", "web upload", "attach web"]),
+                (False, "api smoke", API, published, ["migrate to 14", "api publish", "web upload", "attach web"]),
+                (None, "support check", WEB, [], ["migrate to 14", "api publish", "attach api", "web upload",
+                                                  "attach web"])):
+            with self.subTest(live=live, point=point, service=service):
+                if live is None:
+                    account, entry = self.failed_bootstrap("gone")
+                    env = {"CORE_API_RELEASE_RESUME": entry["run"]}
+                else:
+                    account, env = self.account(live=live), {}
+                before = list(account.world["writes"])
+                databases = json.dumps(account.world["databases"])
+                code, output = account.release(DRIFT=f"{point}|redeployed|{service}", **env)
+                self.assertNotEqual(code, 0)
+                self.assertIn(f"{service} has version {service}-restored where this release expected", output)
+                self.assertEqual(account.world["writes"][len(before):], writes)
+                self.assertEqual(account.world["workers"][service]["version"], f"{service}-restored")
+                if not writes:
+                    self.assertEqual(json.dumps(account.world["databases"]), databases)
+                entry = account.open_entry()
+                self.assertIsNotNone(entry)
+                if live:
+                    self.assertEqual((entry["web"], entry["api"]), ("web-old", "api-old"))
+                # Once whoever changed it is done, the same entry finishes from what production holds now.
+                done = len(account.world["writes"])
+                code, output = account.release(CORE_API_RELEASE_RESUME=entry["run"])
+                self.assertEqual(code, 0, output)
+                self.assertIsNone(account.open_entry())
+                self.assert_both_hosts(account)
+                self.assertEqual(account.world["writes"][done:], retry)
 
     def test_a_change_inside_wrangler_is_overwritten_but_stops_the_release_before_the_api(self):
         # No read can cover the time between handing the upload to Wrangler and Cloudflare taking it. What

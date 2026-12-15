@@ -32,11 +32,14 @@ def fail_if(fault):
 
 
 def drift(point, host=None):
-    """A competing change, made when the release reaches a point. DRIFT is "point|kind|host"."""
+    """One competing change, made the first time the release reaches a point. DRIFT is "point|kind|host"."""
     wanted, kind, name = os.environ.get("DRIFT", "||").split("|")
     if point != wanted or host not in (None, name):
         return
     world = load()
+    if world.get("drifted"):
+        return
+    world["drifted"] = True
     if kind == "owner":
         world["domains"][name] = "someone-else"
     elif kind == "detach":
@@ -51,11 +54,12 @@ def drift(point, host=None):
     elif kind == "attached":  # Someone else attaches a hostname to one of the release's Workers.
         service, host = name.split("@")
         world["domains"][host] = service
-    elif kind == "restored":  # Someone else restores a working Worker and attaches its hostname.
-        service, host = name.split("@")
-        world["workers"][service] = {"version": f"{service}-restored"}
-        world["domains"][host] = service
+    elif kind in ("redeployed", "restored"):  # Someone else deploys a working version: "service[@host]".
+        service, _, host = name.partition("@")
+        world["workers"][service] = {**world["workers"].get(service, {}), "version": f"{service}-restored"}
         world["unreadable"] = [other for other in world["unreadable"] if other != service]
+        if kind == "restored":  # And attaches its hostname.
+            world["domains"][host] = service
     elif kind == "lookup":
         world["lookups_fail"] = True
     elif kind == "unreadable":  # Its deployment reads 404 while everything else about it stays.
