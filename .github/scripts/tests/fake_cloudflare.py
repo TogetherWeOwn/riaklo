@@ -45,6 +45,9 @@ def drift(point, host=None):
         world["dns"][name] = ["CNAME"]
     elif kind == "route":
         world["routes"].append({"pattern": f"https://{name}/docs/*", "script": "someone-else"})
+    elif kind == "routed":  # A route on another name to one of the release's Workers: "service@host".
+        service, host = name.split("@")
+        world["routes"].append({"pattern": f"https://{host}/*", "script": service})
     elif kind == "lookup":
         world["lookups_fail"] = True
     elif kind == "unreadable":  # Its deployment reads 404 while everything else about it stays.
@@ -62,9 +65,11 @@ def uploaded(world, service, version, **fields):
         world["history"].setdefault(service, []).append(old)
     world["workers"][service] = {"version": version, **fields}
     output = os.environ.get("WRANGLER_OUTPUT_FILE_PATH")
-    if output and os.environ.get("FAULT") != f"unreported-{'web' if service == WEB else 'api'}":
+    role = "web" if service == WEB else "api"
+    if output and os.environ.get("FAULT") != f"unreported-{role}":
+        reported = "" if os.environ.get("FAULT") == f"blank-{role}" else version
         with open(output, "a") as out:
-            print(json.dumps({"type": "deploy", "version": 1, "worker_name": service, "version_id": version}),
+            print(json.dumps({"type": "deploy", "version": 1, "worker_name": service, "version_id": reported}),
                   file=out)
 
 
@@ -81,6 +86,12 @@ def write_domain(host, service, replace_origin, replace_dns):
     return 200, {"result": None}
 
 
+def zone_of(pattern):
+    """The zone a route belongs to: the last two labels of its host."""
+    host = pattern.lower().removeprefix("https://").removeprefix("http://").split("/")[0].lstrip("*.")
+    return ".".join(host.split(".")[-2:])
+
+
 def http(method, url, token, body=None, ctype=None):
     world = load()
     parts = urllib.parse.urlsplit(url)
@@ -91,7 +102,9 @@ def http(method, url, token, body=None, ctype=None):
     save(world)
     if token == os.environ.get("REJECTED"):
         return 401, {}
-    found = lambda result: (200, {"result": result})
+    # result_info as Cloudflare pages a list, for every request whose URL holds a key of world["result_info"].
+    info = next((info for key, info in world.get("result_info", {}).items() if key in url), None)
+    found = lambda result: (200, {"result": result, **({"result_info": info} if info else {})})
     if method == "PUT" and path.endswith("/domains/records"):
         service = path.split("/")[2]
         fail_if(f"attach-{'web' if service == WEB else 'api'}")
@@ -112,11 +125,14 @@ def http(method, url, token, body=None, ctype=None):
         rows = [{"hostname": host, "service": owner} for host, owner in world["domains"].items()]
         return found([row for row in rows if all(row[key] == value for key, value in query.items())])
     if path == "zones":
-        return found([{"id": "zone"}] if world["zones"] and query["name"].count(".") == 1 else [])
-    if path == "zones/zone/dns_records":
+        return found([{"id": query["name"]}] if world["zones"] and query["name"].count(".") == 1 else [])
+    if path.startswith("zones/") and path.endswith("/dns_records"):
         return found([{"type": kind} for kind in world["dns"].get(query["name"], [])])
-    if path == "zones/zone/workers/routes":
-        return found(world["routes"])
+    if path.startswith("zones/") and path.endswith("/workers/routes"):
+        response = found([route for route in world["routes"] if zone_of(route["pattern"]) == path.split("/")[1]])
+        if "--publish" in sys.argv:
+            drift("publish routes read")  # Seen from the next read on.
+        return response
     if method == "POST" and path == "d1/database":
         fail_if("create")
         database_id = "cccccccc-2222-4333-8444-555555555555"

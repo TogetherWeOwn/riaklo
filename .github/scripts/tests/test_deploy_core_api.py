@@ -342,7 +342,9 @@ class ReleaseFlowTest(unittest.TestCase):
         unrelated = [{"pattern": pattern, "script": "other"} for pattern in (
             "different.example.test/*", "https://different.example.test/*", f"https://*.{SITE}/*",
             f"https://{SITE}.other.test/*", f"https://different.example.test/to/https://{SITE}/*")]
-        own = [{"pattern": f"https://{SITE}/*", "script": WEB}, {"pattern": f"https://{ACCOUNT}/*", "script": API}]
+        own = [{"pattern": f"https://{SITE}/*", "script": WEB}, {"pattern": f"https://{ACCOUNT}/*", "script": API},
+               {"pattern": "https://secondary.riaklo.com/*", "script": WEB},
+               {"pattern": "https://secondary.example.test/*", "script": API}]
         for live, routes, writes in ((False, unrelated, FIRST_WRITES), (True, unrelated + own, UPGRADE_WRITES)):
             with self.subTest(live=live):
                 account = self.account(live=live)
@@ -481,6 +483,80 @@ class ReleaseFlowTest(unittest.TestCase):
                 self.refused(lambda w: w["routes"].append({"pattern": "other.example.test/*", "script": service}),
                              "no readable deployment")
 
+    def test_a_route_to_a_worker_with_no_deployment_stops_a_retry_before_any_write(self):
+        # Each Worker's own zone, the other hostname's zone, and both again for a route that appears only
+        # after the publish step's first route read.
+        for service, own, other, fault in ((WEB, "example.test", "riaklo.com", "migrate"),
+                                           (API, "riaklo.com", "example.test", "attach-api")):
+            for hide in ("gone", "unreadable"):
+                for zone, late in ((own, False), (other, False), (own, True), (other, True)):
+                    with self.subTest(service=service, hide=hide, zone=zone, late=late):
+                        account = self.account()
+                        account.release(FAULT=fault)
+                        entry = account.open_entry()
+                        if hide == "gone":
+                            account.world["workers"].pop(service)
+                        else:
+                            account.world["unreadable"].append(service)
+                        route = {"pattern": f"https://secondary.{zone}/*", "script": service}
+                        env = {"DRIFT": f"publish routes read|routed|{service}@secondary.{zone}"} if late else {}
+                        if not late:
+                            account.world["routes"].append(route)
+                        before = (list(account.world["writes"]), json.dumps(account.world["workers"]))
+                        code, output = account.release(CORE_API_RELEASE_RESUME=entry["run"], **env)
+                        self.assertNotEqual(code, 0)
+                        self.assertIn("no readable deployment", output)
+                        self.assertEqual((account.world["writes"], json.dumps(account.world["workers"])), before)
+                        self.assertIn(route, account.world["routes"])
+                        self.assertEqual(account.open_entry(), entry)
+
+    def test_a_retry_without_routes_to_a_missing_worker_finishes(self):
+        unrelated = [{"pattern": "https://other.example.test/*", "script": "other"},
+                     {"pattern": "https://other.riaklo.com/*", "script": "other"}]
+        for service, fault in ((WEB, "migrate"), (API, "attach-api")):
+            with self.subTest(service=service):
+                account = self.account()
+                account.release(FAULT=fault)
+                account.world["workers"].pop(service)
+                account.world["routes"] = list(unrelated)
+                code, output = account.release(CORE_API_RELEASE_RESUME=account.open_entry()["run"])
+                self.assertEqual(code, 0, output)
+                self.assertIsNone(account.open_entry())
+                self.assert_both_hosts(account)
+                self.assertEqual(account.world["routes"], unrelated)
+
+    def test_a_route_to_a_worker_new_to_this_release_stops_it_before_the_next_upload(self):
+        for point, service, writes in (("web upload", WEB, FIRST_WRITES[:2]), ("migrate", API, FIRST_WRITES[:3])):
+            with self.subTest(service=service):
+                account = self.account()
+                code, output = account.release(DRIFT=f"{point}|routed|{service}@secondary.riaklo.com")
+                self.assertNotEqual(code, 0)
+                self.assertIn(f"routes to {service}", output)
+                self.assertEqual(account.world["writes"], writes)
+                self.assertIsNotNone(account.open_entry())
+
+    def test_a_list_that_says_more_rows_follow_stops_before_any_write(self):
+        more = ({"cursor": "next"}, {"cursors": {"after": "next"}}, {"page": 1, "total_pages": 2},
+                {"page": 1, "per_page": 20, "count": 0, "total_count": 21})
+        for live, key in ((False, "workers/routes"), (True, "workers/routes"), (False, "workers/domains"),
+                          (True, "workers/domains"), (False, "dns_records")):
+            for info in more:
+                with self.subTest(live=live, key=key, info=info):
+                    self.refused(lambda w: w.update(result_info={key: info}), "returned part of a list", live=live)
+        for live in (False, True):
+            with self.subTest(live=live, info="complete"):
+                account = self.account(live=live)
+                account.world["result_info"] = dict.fromkeys(
+                    ("workers/routes", "workers/domains", "dns_records"),
+                    {"page": 1, "per_page": 20, "count": 0, "total_count": 0, "total_pages": 1, "cursor": ""})
+                code, output = account.release()
+                self.assertEqual(code, 0, output)
+
+    def test_a_blank_version_counts_as_unreadable(self):
+        for service in (WEB, API):
+            with self.subTest(service=service):
+                self.refused(lambda w: w["workers"][service].update(version=""), "no readable deployment", live=True)
+
     def test_a_first_release_ignores_other_workers_hostnames(self):
         account = self.account()
         account.world["domains"] = {"other.example.test": "another", f"www.{SITE}": "another"}
@@ -507,7 +583,7 @@ class ReleaseFlowTest(unittest.TestCase):
 
     def test_success_needs_wrangler_to_report_the_version_it_deployed(self):
         for live in (True, False):
-            for fault in ("unreported-web", "unreported-api"):
+            for fault in ("unreported-web", "unreported-api", "blank-web", "blank-api"):
                 with self.subTest(live=live, fault=fault):
                     account = self.account(live=live)
                     code, output = account.release(FAULT=fault)
