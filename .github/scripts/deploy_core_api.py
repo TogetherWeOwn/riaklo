@@ -111,6 +111,11 @@ def missing_settings(env):
         missing.append("variable WEB_URL must be the public https origin of the web Worker")
     if not re.fullmatch(r"[0-9a-fA-F]{32}", env.get("CF_WEB_ANALYTICS_TOKEN", "")):
         missing.append("variable CF_WEB_ANALYTICS_TOKEN must be the 32 character Web Analytics site token")
+    if database_id := env.get("CORE_API_D1_ID", ""):
+        try:
+            uuid.UUID(database_id)
+        except ValueError:
+            missing.append("variable CORE_API_D1_ID must be a D1 database ID or blank")
     return missing
 
 

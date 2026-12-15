@@ -124,4 +124,4 @@ def decide(live, journal, resume):
         return "first"
     if all(deployed):
         return "upgrade"
-    stop(f"Production is partly deployed and no unfinished release explains it: {live}")
+    stop(f"Production is partly deployed: {live}. Only an unfinished release in the journal can continue from this.")

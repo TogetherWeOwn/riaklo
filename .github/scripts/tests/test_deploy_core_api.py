@@ -309,6 +309,7 @@ class ReleaseFlowTest(unittest.TestCase):
 
     def test_an_unexpected_database_stops_the_release(self):
         nothing = lambda world: None
+        self.refused(nothing, "CORE_API_D1_ID must be a D1 database ID", CORE_API_D1_ID="not-an-id")
         self.refused(nothing, "Database drift", live=True, CORE_API_D1_ID=OTHER)
         self.refused(lambda w: w["databases"].clear(), "is missing", live=True)
         self.refused(nothing, "is missing", CORE_API_D1_ID=DB)
