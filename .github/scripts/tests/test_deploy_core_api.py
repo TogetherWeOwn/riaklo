@@ -1,17 +1,50 @@
+import json
 import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 import tomllib
 import unittest
 import urllib.parse
-from unittest import mock
 
 import deploy_core_api as release
 
 SHA = "a" * 40
-ID = "11111111-2222-3333-4444-555555555555"
+ROOT = release.ROOT
+FAKE = Path(__file__).with_name("fake_cloudflare.py")
+FILES = ("scripts/release-deploy.sh", "scripts/deploy-web.sh", "wrangler.toml", "workers/api/wrangler.toml",
+         ".github/wasm-budget.json", ".github/scripts/deploy_core_api.py", ".github/scripts/release_state.py",
+         ".github/scripts/release_preflight.py", ".github/scripts/test_site_sweep.py",
+         ".github/scripts/wasm_budget.py")
+WEB, API = "riaklo-core-web", "riaklo-core-api"
+SITE = "site.example.test"
+ACCOUNT = tomllib.loads((ROOT / "workers/api/wrangler.toml").read_text())["env"]["production"]["routes"][0]["pattern"]
+DB = "11111111-2222-4333-8444-555555555555"
+OTHER = "aaaaaaaa-2222-4333-8444-555555555555"
+FIRST_WRITES = ["web target", "create database", "migrate to 14", "api publish", "web publish"]
+UPGRADE_WRITES = ["migrate to 14", "api publish", "web publish"]
+# Runs one real journal function against an in-memory list of commit statuses.
+JOURNAL = """
+const [file, action, saved, run] = process.argv.slice(1);
+const statuses = JSON.parse(saved);
+const createCommitStatus = async (entry) => {
+  const at = `2026-01-01T00:${String(statuses.length).padStart(2, "0")}:00Z`;
+  statuses.push({ ...entry, id: statuses.length + 1, created_at: at });
+};
+const context = { repo: { owner: "o", repo: "r" }, serverUrl: "https://example.test", runId: run, sha: "abc" };
+const journal = require(file);
+(async () => {
+  if (action === "summarize") return console.log(JSON.stringify(journal.summarize(statuses)));
+  await journal[action]({ github: { rest: { repos: { createCommitStatus } } }, context });
+  console.log(JSON.stringify(statuses));
+})();
+"""
+
+
+def git(*args):
+    return subprocess.check_output(["git", *args], cwd=ROOT, text=True).strip()
 
 
 class ProductionHostTest(unittest.TestCase):
@@ -75,169 +108,255 @@ class ProductionWorkflowTest(unittest.TestCase):
             release.require_production_workflow({}, SHA)
 
 
-class ProductionDatabaseTest(unittest.TestCase):
-    def run_with(self, replies, env_overrides=None):
-        calls = []
+class Account:
+    """One synthetic Cloudflare account, its release journal and a checkout to release from."""
 
-        def fake(method, path, body=None, *, statuses=(200,)):
-            calls.append((method, path.split("?")[0]))
-            return 200, replies[(method, path.split("?")[0])]
+    def __init__(self, directory, live=False):
+        self.tree = Path(directory)
+        for file in FILES:
+            (self.tree / file).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy(ROOT / file, self.tree / file)
+        shutil.copytree(ROOT / "workers/api/migrations", self.tree / "workers/api/migrations")
+        for tool in ("bin/python3", "bin/worker-build", "bin/npm", "bin/node", "workers/api/node_modules/.bin/wrangler"):
+            path = self.tree / tool
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(f'#!/bin/sh\nexec "{sys.executable}" -B "{FAKE}" "$0" "$@"\n')
+            path.chmod(0o755)
+        self.statuses, self.run = [], 100
+        self.world = {"workers": {}, "domains": {}, "dns": {}, "routes": [], "databases": {}, "zones": True,
+                      "reads": [], "calls": [], "writes": []}
+        if live:
+            self.world["workers"] = {WEB: {"version": "web-old"}, API: {"version": "api-old", "db": DB}}
+            self.world["domains"] = {SITE: WEB, ACCOUNT: API}
+            self.world["databases"] = {DB: {"name": "riaklo-core-accounts", "applied": 10}}
+            self.record("close")
 
-        env = {key: value for key, value in os.environ.items() if key != "CORE_API_D1_ID"}
-        env.update(env_overrides or {}, GITHUB_STEP_SUMMARY=os.devnull)
-        with mock.patch.object(release, "cloudflare", fake), mock.patch.dict(os.environ, env, clear=True):
-            try:
-                return release.production_database_id("db-name"), calls
-            except RuntimeError as error:
-                return error, calls
+    def journal_call(self, action):
+        return subprocess.check_output(
+            ["node", "-e", JOURNAL, str(ROOT / ".github/scripts/release-journal.cjs"), action,
+             json.dumps(self.statuses), str(self.run)],
+            env=os.environ | {"RUNNER_TEMP": str(self.tree)}, text=True)
 
-    def test_uses_the_configured_id_after_checking_its_name(self):
-        result, calls = self.run_with({("GET", f"d1/database/{ID}"): {"name": "db-name"}}, {"CORE_API_D1_ID": ID})
-        self.assertEqual(result, ID)
-        self.assertEqual(calls, [("GET", f"d1/database/{ID}")])
+    def record(self, action):
+        self.statuses = json.loads(self.journal_call(action))
 
-    def test_rejects_a_configured_id_with_another_name(self):
-        result, _ = self.run_with({("GET", f"d1/database/{ID}"): {"name": "other"}}, {"CORE_API_D1_ID": ID})
-        self.assertIsInstance(result, RuntimeError)
+    def journal(self):
+        return self.journal_call("summarize")
 
-    def test_finds_an_existing_database_by_exact_name_without_creating(self):
-        result, calls = self.run_with({("GET", "d1/database"): [{"name": "db-name-2", "uuid": "x"}, {"name": "db-name", "uuid": ID}]})
-        self.assertEqual(result, ID)
-        self.assertNotIn("POST", [method for method, _ in calls])
+    def command(self, command, **env):
+        (self.tree / "world.json").write_text(json.dumps(self.world))
+        base = {
+            "PATH": f"{self.tree / 'bin'}:{os.environ['PATH']}", "HOME": str(self.tree), "RUNNER_TEMP": str(self.tree),
+            "WORLD": str(self.tree / "world.json"), "GIT_DIR": git("rev-parse", "--absolute-git-dir"),
+            "GIT_WORK_TREE": str(self.tree), "GITHUB_SHA": git("rev-parse", "HEAD"), "GITHUB_REF": "refs/heads/main",
+            "GITHUB_REPOSITORY": "owner/repo",
+            "GITHUB_WORKFLOW_REF": "owner/repo/.github/workflows/deploy-production.yml@refs/heads/main",
+            "CLOUDFLARE_API_TOKEN": "web-token", "CORE_API_CLOUDFLARE_API_TOKEN": "api-token",
+            "CLOUDFLARE_ACCOUNT_ID": "account", "WEB_URL": f"https://{SITE}", "CF_WEB_ANALYTICS_TOKEN": "0" * 32,
+        }
+        result = subprocess.run(command, cwd=self.tree, env=base | env, capture_output=True, text=True, timeout=60)
+        self.world = json.loads((self.tree / "world.json").read_text())
+        return result.returncode, result.stdout + result.stderr
 
-    def test_creates_the_database_when_none_exists(self):
-        result, calls = self.run_with({("GET", "d1/database"): [], ("POST", "d1/database"): {"uuid": ID}})
-        self.assertEqual(result, ID)
-        self.assertEqual(calls, [("GET", "d1/database"), ("POST", "d1/database")])
+    def phase(self, phase, **env):
+        return self.command(["bash", "scripts/release-deploy.sh", phase], RELEASE_JOURNAL=self.journal(), **env)
 
-    def test_refuses_a_full_page_of_matches(self):
-        rows = [{"name": "db-name", "uuid": ID}] + [{"name": f"other-{n}", "uuid": ID} for n in range(99)]
-        result, calls = self.run_with({("GET", "d1/database"): rows})
-        self.assertIsInstance(result, RuntimeError)
-        self.assertNotIn("POST", [method for method, _ in calls])
+    def release(self, between=None, **env):
+        """The workflow's steps: plan and build, open the journal entry, publish, record, close."""
+        self.run += 1
+        (self.tree / "release-database").unlink(missing_ok=True)  # Every run gets a fresh runner.
+        code, output = self.phase("build", **env)
+        if code:
+            return code, output
+        journal = self.journal()
+        self.record("open")
+        if between:
+            between(self.world)
+        code, output = self.command(
+            ["bash", "scripts/release-deploy.sh", "publish"], RELEASE_JOURNAL=journal, **env)
+        self.record("remember")
+        if not code:
+            self.record("close")
+        return code, output
 
-    def test_refuses_duplicate_names(self):
-        result, calls = self.run_with({("GET", "d1/database"): [{"name": "db-name", "uuid": ID}, {"name": "db-name", "uuid": ID}]})
-        self.assertIsInstance(result, RuntimeError)
-        self.assertNotIn("POST", [method for method, _ in calls])
+    def open_entry(self):
+        return json.loads(self.journal())["open"]
 
 
-class PreflightTest(unittest.TestCase):
-    READY = {
-        "CLOUDFLARE_API_TOKEN": "web-token",
-        "CORE_API_CLOUDFLARE_API_TOKEN": "api-token",
-        "CLOUDFLARE_ACCOUNT_ID": "account",
-        "WEB_URL": "https://example.test",
-        "CF_WEB_ANALYTICS_TOKEN": "0" * 32,
-    }
+class ReleaseFlowTest(unittest.TestCase):
+    def account(self, **kwargs):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        return Account(directory.name, **kwargs)
 
-    def run_preflight(self, env, databases=(), rejected=""):
-        calls, notes = [], []
+    def assert_both_hosts(self, account):
+        self.assertEqual(account.world["domains"], {SITE: WEB, ACCOUNT: API})
 
-        def fake(method, path, body=None, *, statuses=(200,)):
-            token = os.environ["CLOUDFLARE_API_TOKEN"]
-            calls.append((method, token))
-            if token == rejected:
-                raise RuntimeError(f"Cloudflare {method} {path} returned HTTP 401")
-            if path.startswith("d1/database?"):
-                return 200, list(databases)
-            return 404, None
+    def test_a_first_release_publishes_the_web_hostname_last(self):
+        account = self.account()
+        code, output = account.release()
+        self.assertEqual(code, 0, output)
+        self.assertEqual(account.world["writes"], FIRST_WRITES)
+        self.assert_both_hosts(account)
+        self.assertIsNone(account.open_entry())
 
-        with mock.patch.object(release, "cloudflare", fake), mock.patch.object(release, "note", notes.append), \
-                mock.patch.dict(os.environ, env, clear=True):
-            try:
-                release.preflight(SHA)
-                error = ""
-            except SystemExit as stopped:
-                error = str(stopped)
-        self.assertEqual({method for method, _ in calls} - {"GET"}, set())
-        return error, calls, "\n".join(notes)
+    def test_an_upgrade_keeps_its_database_and_publishes_web_after_the_api(self):
+        account = self.account(live=True)
+        code, output = account.release()
+        self.assertEqual(code, 0, output)
+        self.assertEqual(account.world["writes"], UPGRADE_WRITES)
+        self.assertEqual(account.world["workers"][API]["db"], DB)
+        self.assert_both_hosts(account)
 
-    def test_lists_every_blank_setting_at_once_without_calling_cloudflare(self):
-        # An unset secret or variable reaches the job as an empty string.
-        error, calls, _ = self.run_preflight({name: "" for name in self.READY})
-        for name in self.READY:
-            self.assertIn(name, error)
-        self.assertEqual(calls, [])
+    def test_another_ref_commit_or_workflow_reads_and_writes_nothing(self):
+        for override in ({"GITHUB_REF": "refs/heads/topic"}, {"GITHUB_SHA": "b" * 40}, {"GITHUB_WORKFLOW_REF": "other"}):
+            for phase in ("build", "publish"):
+                with self.subTest(override=override, phase=phase):
+                    account = self.account(live=True)
+                    code, output = account.phase(phase, **override)
+                    self.assertNotEqual(code, 0)
+                    self.assertIn("Deploy production through", output)
+                    self.assertEqual((account.world["reads"], account.world["calls"], account.world["writes"]),
+                                     ([], [], []))
+
+    def test_a_failed_upgrade_leaves_the_old_web_and_waits_for_an_explicit_resume(self):
+        for fault, applied in (("migrate", 11), ("api-publish", 14), ("api-smoke", 14), ("web-publish", 14)):
+            with self.subTest(fault=fault):
+                account = self.account(live=True)
+                code, output = account.release(FAULT=fault)
+                self.assertNotEqual(code, 0, output)
+                self.assertEqual(account.world["workers"][WEB]["version"], "web-old")
+                self.assertEqual(account.world["databases"][DB]["applied"], applied)
+                self.assert_both_hosts(account)
+                original = account.open_entry()
+                self.assertEqual((original["db"], original["web"], original["api"]), (DB, "web-old", "api-old"))
+
+                writes = list(account.world["writes"])
+                code, output = account.release()
+                self.assertIn(f"set CORE_API_RELEASE_RESUME to {original['run']}", output)
+                self.assertEqual(account.world["writes"], writes)
+
+                account.release(FAULT=fault, CORE_API_RELEASE_RESUME=original["run"])
+                self.assertEqual(account.open_entry(), original, "a retry must not replace the recovery point")
+                code, output = account.release(CORE_API_RELEASE_RESUME=original["run"])
+                self.assertEqual(code, 0, output)
+                self.assertIsNone(account.open_entry())
+                self.assertEqual(account.world["databases"][DB]["applied"], 14)
+
+    def test_a_failed_web_smoke_keeps_the_original_versions_for_rollback(self):
+        account = self.account(live=True)
+        code, _ = account.release(FAULT="web-smoke")
+        self.assertNotEqual(code, 0)
+        for entry in account.statuses:  # An entry from an earlier month still counts.
+            entry["context"] = "release / production 2000-01"
+        self.assertEqual((account.open_entry()["web"], account.open_entry()["api"]), ("web-old", "api-old"))
+
+    def test_a_failed_first_release_never_publishes_the_web_hostname_and_resumes(self):
+        for fault in ("create", "migrate", "api-publish", "api-smoke", "web-publish"):
+            with self.subTest(fault=fault):
+                account = self.account()
+                code, output = account.release(FAULT=fault)
+                self.assertNotEqual(code, 0, output)
+                self.assertNotIn(SITE, account.world["domains"])
+                original = account.open_entry()
+                self.assertEqual((original["web"], original["api"]), ("none", "none"))
+                self.assertEqual(original["db"], next(iter(account.world["databases"]), "new"))
+                code, output = account.release(CORE_API_RELEASE_RESUME=original["run"])
+                self.assertEqual(code, 0, output)
+                self.assert_both_hosts(account)
+                self.assertEqual(account.world["writes"].count("create database"), 1)
+
+    def test_a_retry_is_held_to_the_database_the_first_attempt_created(self):
+        def replace(world):
+            (created,) = world["databases"]
+            world["databases"] = {OTHER: world["databases"][created]}
+            if API in world["workers"]:
+                world["workers"][API]["db"] = OTHER
+
+        for fault in ("migrate", "web-publish"):
+            with self.subTest(fault=fault):
+                account = self.account()
+                account.release(FAULT=fault)
+                replace(account.world)
+                writes = list(account.world["writes"])
+                code, output = account.release(CORE_API_RELEASE_RESUME=account.open_entry()["run"])
+                self.assertNotEqual(code, 0)
+                self.assertRegex(output, "Database drift|is missing")
+                self.assertEqual(account.world["writes"], writes)
+
+    def refused(self, change, message, live=False, **env):
+        account = self.account(live=live)
+        change(account.world)
+        code, output = account.release(**env)
+        self.assertNotEqual(code, 0)
+        self.assertIn(message, output)
+        self.assertEqual((account.world["writes"], account.world["calls"]), ([], []))
+
+    def test_a_hostname_it_cannot_safely_take_stops_the_release(self):
+        nothing = lambda world: None
+        self.refused(nothing, f"WEB_URL must not be {ACCOUNT}", WEB_URL=f"https://{ACCOUNT}")
+        for host in (SITE, ACCOUNT):
+            self.refused(lambda w: w["dns"].update({host: ["CNAME"]}), f"{host} has a CNAME record")
+            self.refused(lambda w: w["domains"].update({host: "someone-else"}), "belongs to Worker someone-else")
+        self.refused(lambda w: w["routes"].append({"pattern": "*.example.test/*", "script": "other"}), "would intercept")
+        self.refused(lambda w: w["domains"].pop(SITE), "partly deployed", live=True)
+        self.refused(lambda w: w.update(zones=False), "No zone")
 
     def test_names_the_secret_that_cloudflare_rejects(self):
         for token, secret in (("web-token", "CLOUDFLARE_API_TOKEN"), ("api-token", "CORE_API_CLOUDFLARE_API_TOKEN")):
             with self.subTest(secret=secret):
-                error, _, _ = self.run_preflight(self.READY, rejected=token)
-                self.assertIn(f"reading with the production secret {secret}", error)
-                self.assertIn("HTTP 401", error)
+                self.refused(lambda world: None, f"returned HTTP 401 with the secret {secret}", REJECTED=token)
 
-    def test_reads_both_workers_and_the_database_and_never_writes(self):
-        name = release.config_for(SHA)["d1_databases"][0]["database_name"]
-        error, calls, notes = self.run_preflight(self.READY, databases=[{"name": name, "uuid": ID}])
-        self.assertEqual(error, "")
-        self.assertEqual({token for _, token in calls}, {"web-token", "api-token"})
-        self.assertIn(f"Found production D1 database {name} ({ID})", notes)
+    def test_an_unexpected_database_stops_the_release(self):
+        nothing = lambda world: None
+        self.refused(nothing, "Database drift", live=True, CORE_API_D1_ID=OTHER)
+        self.refused(lambda w: w["databases"].clear(), "is missing", live=True)
+        self.refused(nothing, "is missing", CORE_API_D1_ID=DB)
+        self.refused(lambda w: w["databases"].update({OTHER: {"name": "riaklo-core-accounts"}}),
+                     "nothing identifies it")
+        self.refused(lambda w: w["databases"][DB].update(name="other"), "is not named", live=True)
+        self.refused(lambda w: w["databases"][DB].update(version="alpha"), "Time Travel", live=True)
+        self.refused(lambda w: w["databases"].update({f"{n:032x}": {"name": f"riaklo-core-accounts-{n}"}
+                                                      for n in range(100)}), "nothing identifies it")
+        account = self.account(live=True)
+        account.world.update(workers={}, domains={}, databases={})
+        code, output = account.release()
+        self.assertIn("A release succeeded before but its Workers are gone", output)
+        self.assertEqual(account.world["writes"], [])
 
-    def test_reports_an_absent_database_without_creating_it(self):
-        error, _, notes = self.run_preflight(self.READY)
-        self.assertEqual(error, "")
-        self.assertIn("does not exist yet", notes)
+    def test_a_change_between_planning_and_publishing_stops_before_any_write(self):
+        def rebind(world):
+            world["databases"][OTHER] = {"name": "riaklo-core-accounts", "applied": 10}
+            world["workers"][API]["db"] = OTHER
 
+        for change in (rebind, lambda w: w["workers"][WEB].update(version="web-hand-edit"),
+                       lambda w: w["domains"].update({SITE: "someone-else"})):
+            account = self.account(live=True)
+            code, output = account.release(between=change)
+            self.assertNotEqual(code, 0, output)
+            self.assertEqual(account.world["writes"], [])
 
-# Stands in for the API deploy. Like Cloudflare, it rejects a service binding whose
-# target Worker is not deployed, after the migrations have already run.
-API_DEPLOY = """
-import os, sys
-log = lambda step: open(os.environ["STEP_LOG"], "a").write(step + "\\n")
-if sys.argv[1:] == ["--preflight"]:
-    log("preflight")
-    sys.exit(int(os.environ["PREFLIGHT_EXIT"]))
-log("migrations")
-for service in os.environ["BOUND_SERVICES"].split():
-    if not os.path.exists(os.path.join(os.environ["ACCOUNT"], service)):
-        sys.exit(f"service binding target {service} does not exist")
-log("api")
-"""
+    def test_the_workflow_journals_before_publishing_and_closes_only_after(self):
+        steps = (ROOT / ".github/workflows/deploy-production.yml").read_text()
+        order = ["release-journal.cjs').read(", "release-deploy.sh build", "release-journal.cjs').open(",
+                 "release-deploy.sh publish", "release-journal.cjs').remember(", "release-journal.cjs').close("]
+        self.assertEqual(sorted(order, key=steps.index), order)
 
+    def test_inspection_sends_only_reads_and_names_every_blank_setting(self):
+        inspect = ["python3", "-B", ".github/scripts/deploy_core_api.py", "--preflight"]
+        account = self.account(live=True)
+        code, output = account.command(inspect)
+        self.assertEqual(code, 0, output)
+        self.assertEqual((account.world["calls"], account.world["writes"]), ([], []))
 
-def production(path):
-    return tomllib.loads((release.ROOT / path).read_text())["env"]["production"]
-
-
-class ReleaseOrderTest(unittest.TestCase):
-    def release(self, preflight_exit=0):
-        with tempfile.TemporaryDirectory() as directory:
-            tree = Path(directory)
-            for folder in ("scripts", ".github/scripts", "workers/api", "bin", "account"):
-                (tree / folder).mkdir(parents=True)
-            shutil.copy(release.ROOT / "scripts/release-deploy.sh", tree / "scripts")
-            (tree / ".github/scripts/deploy_core_api.py").write_text(API_DEPLOY)
-            (tree / ".github/scripts/wasm_budget.py").write_text("")
-            (tree / "scripts/deploy-web.sh").write_text(
-                'echo web >> "$STEP_LOG"\ntouch "$ACCOUNT/$WEB_WORKER"\n')
-            for tool in ("worker-build", "npm"):
-                stub = tree / "bin" / tool
-                stub.write_text(f'#!/bin/sh\necho build >> "$STEP_LOG"\n')
-                stub.chmod(0o755)
-            env = os.environ | {
-                "PATH": f"{tree / 'bin'}{os.pathsep}{os.environ['PATH']}",
-                "STEP_LOG": str(tree / "steps"),
-                "ACCOUNT": str(tree / "account"),
-                "WEB_WORKER": production("wrangler.toml")["name"],
-                "BOUND_SERVICES": " ".join(
-                    s["service"] for s in production("workers/api/wrangler.toml")["services"]),
-                "PREFLIGHT_EXIT": str(preflight_exit),
-                "CLOUDFLARE_API_TOKEN": "synthetic",
-            }
-            run = subprocess.run(["bash", str(tree / "scripts/release-deploy.sh")],
-                                 env=env, capture_output=True, text=True)
-            return run, (tree / "steps").read_text().split()
-
-    def test_a_first_release_deploys_the_bound_web_worker_before_the_api(self):
-        run, steps = self.release()
-        self.assertEqual(run.returncode, 0, run.stderr)
-        self.assertEqual(steps, ["preflight", "build", "build", "web", "migrations", "api"])
-
-    def test_a_failed_preflight_builds_and_changes_nothing(self):
-        run, steps = self.release(preflight_exit=1)
-        self.assertNotEqual(run.returncode, 0)
-        self.assertEqual(steps, ["preflight"])
+        blank = dict.fromkeys(("CLOUDFLARE_API_TOKEN", "CORE_API_CLOUDFLARE_API_TOKEN", "CLOUDFLARE_ACCOUNT_ID",
+                               "WEB_URL", "CF_WEB_ANALYTICS_TOKEN"), "")
+        account = self.account()
+        code, output = account.command(inspect, **blank)
+        self.assertNotEqual(code, 0)
+        for name in blank:
+            self.assertIn(name, output)
+        self.assertEqual(account.world["reads"], [])
 
 
 if __name__ == "__main__":

@@ -1,6 +1,7 @@
 """Deploy the built core API to production."""
 
 import argparse
+from dataclasses import asdict
 import json
 import os
 from pathlib import Path
@@ -14,6 +15,7 @@ import urllib.parse
 import urllib.request
 import uuid
 
+import release_state
 from release_preflight import check_production_flags, legal_mode, release_vars
 from test_site_sweep import CF, http
 
@@ -23,13 +25,17 @@ API = ROOT / "workers/api"
 WRANGLER = API / "node_modules/.bin/wrangler"
 
 
-def cloudflare(method, path, body=None, *, statuses=(200,)):
+def cloudflare(method, path, body=None, *, statuses=(200,), secret="CLOUDFLARE_API_TOKEN"):
     account = os.environ["CLOUDFLARE_ACCOUNT_ID"]
-    token = os.environ["CLOUDFLARE_API_TOKEN"]
-    status, envelope = http(method, f"{CF}/accounts/{account}/{path}", token, body)
+    base = CF if path.startswith("zones") else f"{CF}/accounts/{account}"
+    status, envelope = http(method, f"{base}/{path}", os.environ[secret], body)
     if status not in statuses:
-        raise RuntimeError(f"Cloudflare {method} {path} returned HTTP {status}")
+        raise RuntimeError(f"Cloudflare {method} {path} returned HTTP {status} with the secret {secret}")
     return status, envelope.get("result")
+
+
+def read(secret, path, *, statuses=(200,)):
+    return cloudflare("GET", path, statuses=statuses, secret=secret)
 
 
 def config_for(sha):
@@ -72,34 +78,12 @@ def note(message):
             print(message, file=out)
 
 
-def find_database(name):
-    """The production database's ID, or None when the account has none by this name. Reads only."""
-    configured = os.environ.get("CORE_API_D1_ID", "")
-    if configured:
-        database_id = str(uuid.UUID(configured))
-        _, database = cloudflare("GET", f"d1/database/{database_id}")
-        if database.get("name") != name:
-            raise RuntimeError("The production D1 database name does not match the deployment config")
-        return database_id
-    _, listing = cloudflare("GET", f"d1/database?name={urllib.parse.quote(name)}&per_page=100")
-    if len(listing) >= 100:
-        raise RuntimeError("Too many D1 databases match the production name to pick one safely")
-    matches = [row for row in listing if row.get("name") == name]
-    if len(matches) > 1:
-        raise RuntimeError("More than one production D1 database has the configured name")
-    if not matches:
-        return None
-    database_id = str(uuid.UUID(matches[0]["uuid"]))
-    note(f"Found production D1 database {name} ({database_id}). Set CORE_API_D1_ID to this ID.")
-    return database_id
-
-
-def production_database_id(name):
-    if database_id := find_database(name):
-        return database_id
-    _, created = cloudflare("POST", "d1/database", {"name": name}, statuses=(200, 201))
+def create_database(name):
+    _, created = cloudflare("POST", "d1/database", {"name": name}, statuses=(200, 201), secret=api_secret())
     database_id = str(uuid.UUID(created["uuid"]))
-    note(f"Created production D1 database {name} ({database_id}). Set CORE_API_D1_ID to this ID.")
+    # The workflow adds this to the journal even when the release fails, so a retry is held to it.
+    Path(os.environ["RUNNER_TEMP"], "release-database").write_text(database_id)
+    note(f"Created production D1 database {name} ({database_id}).")
     return database_id
 
 
@@ -110,19 +94,6 @@ def require_production_workflow(env, sha):
             or env.get("GITHUB_WORKFLOW_REF") !=
             f"{env.get('GITHUB_REPOSITORY')}/.github/workflows/deploy-production.yml@{ref}"):
         raise RuntimeError("Deploy production through the deploy-production workflow")
-
-
-def record_rollback_point(name):
-    status, deployments = cloudflare("GET", f"workers/scripts/{name}/deployments", statuses=(200, 404))
-    if status == 404:
-        note(f"No earlier {name} deployment exists. Rollback is to remove its Custom Domain and delete the Worker.")
-        return
-    versions = [
-        f"{version.get('version_id')} {version.get('percentage')}%"
-        for item in (deployments or {}).get("deployments", [])[:1]
-        for version in item.get("versions", [])
-    ]
-    note(f"Rollback point for {name}: {', '.join(versions) or 'unknown'}. Run wrangler rollback to restore it.")
 
 
 def missing_settings(env):
@@ -143,35 +114,89 @@ def missing_settings(env):
     return missing
 
 
-def preflight(sha):
-    """Check everything a release needs before it builds or changes anything. Sends only reads."""
+def api_secret():
+    """The API publishes with its own secret, or with the web one when it has none."""
+    dedicated = "CORE_API_CLOUDFLARE_API_TOKEN"
+    return dedicated if os.environ.get(dedicated) else "CLOUDFLARE_API_TOKEN"
+
+
+def inspect(sha, journal):
+    """Check the settings and what production holds now. Sends only reads."""
     env = dict(os.environ)
     if missing := missing_settings(env):
         raise SystemExit("The production environment is not ready:\n" + "\n".join(f"- {item}" for item in missing))
     check_production_flags(ROOT, sha, env.get("RELEASE_RECORD", ""), release_vars())
     legal_mode(ROOT)
     config = config_for(sha)
-    web = tomllib.loads((ROOT / "wrangler.toml").read_text())["env"]["production"]["name"]
+    web_name = tomllib.loads((ROOT / "wrangler.toml").read_text())["env"]["production"]["name"]
+    web = release_state.Target(web_name, env["WEB_URL"].removeprefix("https://"), "CLOUDFLARE_API_TOKEN")
+    api = release_state.Target(config["name"], production_host(config), api_secret())
+    if web.host == api.host:
+        raise SystemExit(f"WEB_URL must not be {api.host}, which the API Worker serves.")
+    recorded = (journal["open"] or {}).get("db", "new")
+    live = release_state.observe(
+        read, web, api, config["d1_databases"][0]["database_name"], env.get("CORE_API_D1_ID", ""),
+        "" if recorded == "new" else recorded)
+    kind = release_state.decide(live, journal, env.get("CORE_API_RELEASE_RESUME", ""))
+    return config, web, api, live, kind
+
+
+def journal_from_workflow():
+    if not os.environ.get("RELEASE_JOURNAL"):
+        raise SystemExit("The workflow did not supply the release journal, so nothing may be written.")
+    return json.loads(os.environ["RELEASE_JOURNAL"])
+
+
+def plan(sha, path):
+    """Record what production holds before this release, for the drift check and for recovery."""
+    journal = journal_from_workflow()
+    _, web, api, live, kind = inspect(sha, journal)
+    before = f"db={live.database or 'new'} web={live.web or 'none'} api={live.api or 'none'}"
+    Path(path).write_text(json.dumps({"sha": sha, "live": asdict(live), "journal": before}))
+    note(f"Planned a {kind} release of {sha}. Before it: {before}.")
+    if kind == "upgrade":
+        note(f"To restore, run `wrangler rollback {live.api} --name {api.service}` and "
+             f"`wrangler rollback {live.web} --name {web.service}`. Keep the database: migrations only add, "
+             "and Time Travel would drop later writes. For damaged data follow docs/operations/d1-restore.md "
+             "from the time this release opens.")
+    elif kind == "resume":
+        opened = journal["open"]
+        note(f"Resuming run {opened['run']}. Its recovery point is {opened['at']}, before which the database "
+             f"was {opened['db']}, web was {opened['web']} and API was {opened['api']}.")
+    elif kind == "first":
+        note("Nothing is deployed yet. To undo, remove the Custom Domains, delete the API Worker, "
+             "then the web Worker. Keep the database.")
+
+
+def deploy_web(*mode):
+    subprocess.run(["bash", str(ROOT / "scripts/deploy-web.sh"), "production", *mode], cwd=ROOT, check=True)
+
+
+def publish(sha, path):
+    """Migrate, publish the API, then publish the web hostname, and verify both."""
+    planned = json.loads(Path(path).read_text())
+    config, web, api, live, _ = inspect(sha, journal_from_workflow())
+    if planned["sha"] != sha or planned["live"] != asdict(live):
+        raise SystemExit(f"Production changed since this release was planned. Planned {planned['live']}, "
+                         f"found {asdict(live)}. Nothing was written.")
+    if not live.web_attached:
+        # The API binds the web Worker, so it must exist. Without a hostname nobody can reach it.
+        deploy_web("binding-target")
     name = config["d1_databases"][0]["database_name"]
-    secret = "CLOUDFLARE_API_TOKEN"
-    try:
-        record_rollback_point(web)
-        if env.get("CORE_API_CLOUDFLARE_API_TOKEN"):
-            secret = "CORE_API_CLOUDFLARE_API_TOKEN"
-            os.environ["CLOUDFLARE_API_TOKEN"] = env[secret]
-        if not find_database(name):
-            note(f"Production D1 database {name} does not exist yet. The release creates it.")
-        record_rollback_point(config["name"])
-    except RuntimeError as error:
-        raise SystemExit(f"The preflight failed while reading with the production secret {secret}. {error}") from None
-    finally:
-        os.environ["CLOUDFLARE_API_TOKEN"] = env["CLOUDFLARE_API_TOKEN"]
-    migrations = sorted((API / config["d1_databases"][0]["migrations_dir"]).glob("*.sql"))
-    note(f"Release preflight passed at {sha}. {len(migrations)} migration files, "
-         f"the last is {migrations[-1].name}. Nothing was changed.")
+    database_id = live.database or create_database(name)
+    deploy(config, database_id, token=os.environ[api.secret])
+    smoke(f"https://{api.host}", sha, attempts=60)
+    # Wrangler replaces whatever holds a hostname without asking, so look again right before.
+    release_state.attached(read, web)
+    deploy_web()
+    after = release_state.observe(read, web, api, name, database_id, "")
+    if not (after.web_attached and after.api_attached):
+        raise SystemExit(f"A hostname is not attached after publishing: {after}")
+    smoke(f"https://{api.host}", sha)
+    note(f"Release verified on {web.host} and {api.host} at {sha} with database {database_id}.")
 
 
-def deploy(config, database_id, *, dry_run=False):
+def deploy(config, database_id, *, token=None, dry_run=False):
     database = config["d1_databases"][0]
     database["database_id"] = str(uuid.UUID(database_id))
     with tempfile.NamedTemporaryFile(mode="w", dir=API / ".wrangler", suffix=".json") as file:
@@ -181,14 +206,15 @@ def deploy(config, database_id, *, dry_run=False):
         json.dump(config, file)
         file.flush()
         args = ["--config", file.name]
+        env = os.environ | ({"CLOUDFLARE_API_TOKEN": token} if token else {})
         if dry_run:
             args.append("--dry-run")
         else:
             subprocess.run(
                 [WRANGLER, "d1", "migrations", "apply", database["binding"], "--remote", *args],
-                cwd=API, check=True,
+                cwd=API, env=env, check=True,
             )
-        subprocess.run([WRANGLER, "deploy", "--no-bundle", *args], cwd=API, check=True)
+        subprocess.run([WRANGLER, "deploy", "--no-bundle", *args], cwd=API, env=env, check=True)
 
 
 def smoke_request(url):
@@ -233,12 +259,22 @@ def smoke(url, sha, attempts=12):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--dry-run", action="store_true", help="Validate the Worker bundle and config offline")
-    parser.add_argument("--preflight", action="store_true", help="Check release prerequisites with reads only")
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--dry-run", action="store_true", help="Validate the Worker bundle and config offline")
+    mode.add_argument("--preflight", action="store_true", help="Inspect production with reads only")
+    mode.add_argument("--plan", metavar="FILE", help="In the release, record what production holds now")
+    mode.add_argument("--publish", metavar="FILE", help="In the release, publish what the plan describes")
     args = parser.parse_args()
     sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
     if args.preflight:
-        preflight(sha)
+        kind = inspect(sha, {"released": False, "open": None})[-1]
+        note(f"Inspection passed at {sha}: {kind} release. The release journal was not read "
+             "and nothing was changed.")
+        return
+    if not args.dry_run:
+        require_production_workflow(os.environ, sha)
+    if args.plan:
+        plan(sha, args.plan)
         return
     check_production_flags(ROOT, sha, os.environ.get("RELEASE_RECORD", ""), release_vars())
     config = config_for(sha)
@@ -250,14 +286,11 @@ def main():
         return
     if not list((API / config["d1_databases"][0]["migrations_dir"]).glob("*.sql")):
         raise RuntimeError("The API D1 migration files are missing")
-    require_production_workflow(os.environ, sha)
-    database_id = production_database_id(config["d1_databases"][0]["database_name"])
-    record_rollback_point(config["name"])
-    deploy(config, database_id)
-    if host := production_host(config):
-        # A new Custom Domain waits for its certificate, so allow five minutes.
-        smoke(f"https://{host}", sha, attempts=60)
+    publish(sha, args.publish)
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except RuntimeError as error:
+        raise SystemExit(str(error)) from None

@@ -15,7 +15,8 @@ case "$target" in
   production)
     [[ "$WEB_URL" =~ ^https://[a-z0-9-]+(\.[a-z0-9-]+)+$ && "$WEB_URL" != *.workers.dev ]]
     python3 -B .github/scripts/release_preflight.py
-    deploy_args=(--domain "${WEB_URL#https://}")
+    # A binding target is deployed with no hostname, so it is not public and there is nothing to smoke.
+    [[ "${2:-}" == binding-target ]] || deploy_args=(--domain "${WEB_URL#https://}")
     node scripts/check-support-dns.mjs
     ;;
   test)
@@ -89,6 +90,9 @@ fi
 npm run worker:deploy -- --env "$target" "${deploy_args[@]}" \
   --var "APP_NAME:$APP_NAME" --var "GIT_SHA:$GIT_SHA" --var "CF_WEB_ANALYTICS_TOKEN:$CF_WEB_ANALYTICS_TOKEN" \
   --var "LEGAL_PREVIEW:$legal_preview"
+if [[ "$target" == production && "${2:-}" == binding-target ]]; then
+  exit 0
+fi
 python3 scripts/smoke-web.py "$WEB_URL" "${smoke_args[@]}"
 
 if [[ "$target" == test ]]; then
