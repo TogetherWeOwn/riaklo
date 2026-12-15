@@ -18,6 +18,7 @@ def save(world):
 
 def write(world, what):
     world["writes"].append(what)
+    world.setdefault("reads_at_write", []).append(len(world["reads"]))
     save(world)
 
 

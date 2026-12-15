@@ -522,7 +522,7 @@ class ReleaseFlowTest(unittest.TestCase):
 
     def test_a_route_to_a_worker_new_to_this_release_stops_it_before_the_next_upload(self):
         for point, kind, name, writes in (
-                ("web upload", "routed", f"{WEB}@secondary.riaklo.com", FIRST_WRITES[:2]),
+                ("web upload", "routed", f"{WEB}@secondary.riaklo.com", FIRST_WRITES[:1]),
                 ("migrate", "routed", f"{API}@secondary.riaklo.com", FIRST_WRITES[:3]),
                 ("migrate", "attached", f"{WEB}@{SITE}", FIRST_WRITES[:3])):
             service = name.split("@")[0]
@@ -533,6 +533,40 @@ class ReleaseFlowTest(unittest.TestCase):
                 self.assertIn(f"routes to {service}", output)
                 self.assertEqual(account.world["writes"], writes)
                 self.assertIsNotNone(account.open_entry())
+
+    def test_a_first_release_creates_no_database_once_its_web_upload_changes(self):
+        for event, web in (("unreadable", {"version": "web-0"}), ("redeployed", {"version": f"{WEB}-restored"})):
+            with self.subTest(event=event):
+                account = self.account()
+                code, output = account.release(DRIFT=f"web upload|{event}|{WEB}")
+                self.assertNotEqual(code, 0)
+                self.assertIn(f"where this release expected version web-0", output)
+                self.assertEqual(account.world["writes"], ["web upload"])
+                self.assertEqual(account.world["databases"], {})
+                self.assertEqual(account.world["workers"], {WEB: web})
+                entry = account.open_entry()
+                self.assertEqual((entry["db"], entry["web"], entry["api"]), ("new", "none", "none"))
+                account.world["unreadable"] = []
+                code, output = account.release(CORE_API_RELEASE_RESUME=entry["run"])
+                self.assertEqual(code, 0, output)
+                self.assertIsNone(account.open_entry())
+                self.assert_both_hosts(account)
+                self.assertEqual(account.world["writes"], ["web upload", *FIRST_WRITES[1:]])
+                (database,) = account.world["databases"]
+                self.assertEqual(account.world["workers"][API]["db"], database)
+
+    def test_every_production_write_follows_a_fresh_read_of_both_workers_and_their_routes(self):
+        for live in (False, True):
+            with self.subTest(live=live):
+                account = self.account(live=live)
+                code, output = account.release()
+                self.assertEqual(code, 0, output)
+                reads, marks = account.world["reads"], account.world["reads_at_write"]
+                for index, write in enumerate(account.world["writes"]):
+                    since = reads[marks[index - 1] if index else 0:marks[index]]
+                    for path in (f"workers/scripts/{WEB}/deployments", f"workers/scripts/{API}/deployments",
+                                 "/workers/routes"):
+                        self.assertTrue(any(path in read for read in since), (write, path))
 
     def stopped_first_release_without_web(self, hide):
         account = self.account()
