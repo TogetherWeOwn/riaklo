@@ -147,7 +147,7 @@ class Account:
             path.chmod(0o755)
         self.statuses, self.run = [], 100
         self.world = {"workers": {}, "domains": {}, "dns": {}, "routes": [], "databases": {}, "zones": True,
-                      "reads": [], "calls": [], "writes": []}
+                      "unreadable": [], "history": {}, "reads": [], "calls": [], "writes": []}
         if live:
             self.world["workers"] = {WEB: {"version": "web-old"}, API: {"version": "api-old", "db": DB}}
             self.world["domains"] = {SITE: WEB, ACCOUNT: API}
@@ -443,6 +443,74 @@ class ReleaseFlowTest(unittest.TestCase):
                     code, _ = account.release(FAULT=again, **resume)
                     self.assertNotEqual(code, 0)
                     self.assertEqual(account.world["workers"][WEB], version, again)
+
+    def test_a_hostname_on_a_worker_with_no_readable_deployment_stops_before_any_write(self):
+        def unreadable(service):
+            return lambda world: world["unreadable"].append(service)
+
+        def gone(service):
+            return lambda world: world["workers"].pop(service)
+
+        for service in (WEB, API):
+            for hide in (unreadable(service), gone(service)):
+                for live, fault in ((True, "api-publish"), (False, "web-smoke")):
+                    with self.subTest(service=service, hide=hide.__qualname__, live=live, when="retry"):
+                        account = self.account(live=live)
+                        account.release(FAULT=fault)
+                        entry = account.open_entry()
+                        hide(account.world)
+                        before = (list(account.world["writes"]), json.dumps(account.world["workers"]),
+                                  dict(account.world["domains"]))
+                        code, output = account.release(FAULT="api-publish", CORE_API_RELEASE_RESUME=entry["run"])
+                        self.assertNotEqual(code, 0)
+                        self.assertIn("no readable deployment", output)
+                        self.assertEqual((account.world["writes"], json.dumps(account.world["workers"]),
+                                          account.world["domains"]), before)
+                        self.assertEqual(account.open_entry(), entry)
+                with self.subTest(service=service, hide=hide.__qualname__, when="inspection"):
+                    self.refused(hide, "no readable deployment", live=True)
+                with self.subTest(service=service, hide=hide.__qualname__, when="publication"):
+                    account = self.account(live=True)
+                    code, output = account.release(between=hide)
+                    self.assertNotEqual(code, 0)
+                    self.assertEqual(account.world["writes"], [])
+            with self.subTest(service=service, when="another hostname"):
+                self.refused(lambda w: w["domains"].update({"secondary.example.test": service}),
+                             "no readable deployment")
+
+    def test_a_first_release_ignores_other_workers_hostnames(self):
+        account = self.account()
+        account.world["domains"] = {"other.example.test": "another", f"www.{SITE}": "another"}
+        code, output = account.release()
+        self.assertEqual(code, 0, output)
+        self.assertEqual(account.world["writes"], FIRST_WRITES)
+
+    def test_success_needs_the_uploaded_versions_binding_and_hosts_after_the_smoke_checks(self):
+        cases = [(True, "rollback", WEB), (True, "rollback", API), (False, "rollback", WEB),
+                 (True, "unreadable", WEB), (True, "unreadable", API), (False, "unreadable", WEB),
+                 (False, "unreadable", API), (True, "detach", SITE), (False, "detach", ACCOUNT),
+                 (True, "rebind", OTHER), (False, "lookup", SITE)]
+        for live, kind, name in cases:
+            with self.subTest(live=live, kind=kind, name=name):
+                account = self.account(live=live)
+                if kind == "rebind":
+                    account.world["databases"][OTHER] = {"name": "riaklo-core-accounts", "applied": 14}
+                code, output = account.release(DRIFT=f"web smoke|{kind}|{name}")
+                self.assertNotEqual(code, 0, output)
+                self.assertNotIn("Release verified", output)
+                entry = account.open_entry()
+                self.assertIsNotNone(entry)
+                self.assertEqual((entry["web"], entry["api"]), ("web-old", "api-old") if live else ("none", "none"))
+
+    def test_success_needs_wrangler_to_report_the_version_it_deployed(self):
+        for live in (True, False):
+            for fault in ("unreported-web", "unreported-api"):
+                with self.subTest(live=live, fault=fault):
+                    account = self.account(live=live)
+                    code, output = account.release(FAULT=fault)
+                    self.assertNotEqual(code, 0, output)
+                    self.assertNotIn("Release verified", output)
+                    self.assertIsNotNone(account.open_entry())
 
     def test_names_the_secret_that_cloudflare_rejects(self):
         for token, secret in (("web-token", "CLOUDFLARE_API_TOKEN"), ("api-token", "CORE_API_CLOUDFLARE_API_TOKEN")):

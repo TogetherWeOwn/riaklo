@@ -47,7 +47,25 @@ def drift(point, host=None):
         world["routes"].append({"pattern": f"https://{name}/docs/*", "script": "someone-else"})
     elif kind == "lookup":
         world["lookups_fail"] = True
+    elif kind == "unreadable":  # Its deployment reads 404 while everything else about it stays.
+        world["unreadable"].append(name)
+    elif kind == "rollback":  # Someone else restores the version before the latest upload.
+        world["workers"][name]["version"] = world["history"][name][-1]
+    elif kind == "rebind":
+        world["workers"][API]["db"] = name
     save(world)
+
+
+def uploaded(world, service, version, **fields):
+    """A Worker upload, as Cloudflare keeps it and as Wrangler reports it in WRANGLER_OUTPUT_FILE_PATH."""
+    if old := world["workers"].get(service, {}).get("version"):
+        world["history"].setdefault(service, []).append(old)
+    world["workers"][service] = {"version": version, **fields}
+    output = os.environ.get("WRANGLER_OUTPUT_FILE_PATH")
+    if output and os.environ.get("FAULT") != f"unreported-{'web' if service == WEB else 'api'}":
+        with open(output, "a") as out:
+            print(json.dumps({"type": "deploy", "version": 1, "worker_name": service, "version_id": version}),
+                  file=out)
 
 
 def write_domain(host, service, replace_origin, replace_dns):
@@ -81,8 +99,9 @@ def http(method, url, token, body=None, ctype=None):
         return write_domain(origin["hostname"], service, body["override_existing_origin"],
                             body["override_existing_dns_record"])
     if path.startswith("workers/scripts/"):
-        worker = world["workers"].get(path.split("/")[2])
-        if not worker:
+        service = path.split("/")[2]
+        worker = world["workers"].get(service)
+        if not worker or (path.endswith("/deployments") and service in world["unreadable"]):
             return 404, {}
         if path.endswith("/settings"):
             return found({"bindings": [{"type": "d1", "name": "ACCOUNTS_DB", "id": worker["db"]}]})
@@ -90,8 +109,8 @@ def http(method, url, token, body=None, ctype=None):
     if path == "workers/domains":
         if world.get("lookups_fail"):
             return 503, {}
-        owner = world["domains"].get(query["hostname"])
-        return found([{"hostname": query["hostname"], "service": owner}] if owner else [])
+        rows = [{"hostname": host, "service": owner} for host, owner in world["domains"].items()]
+        return found([row for row in rows if all(row[key] == value for key, value in query.items())])
     if path == "zones":
         return found([{"id": "zone"}] if world["zones"] and query["name"].count(".") == 1 else [])
     if path == "zones/zone/dns_records":
@@ -120,7 +139,7 @@ def npm(args):
         world = load()
         if world["api_published"]:  # Not the binding target, which goes up before the API.
             fail_if("web-publish")
-        world["workers"][WEB] = {"version": f"web-{len(world['writes'])}"}
+        uploaded(world, WEB, f"web-{len(world['writes'])}")
         write(world, "web upload")
         drift("web upload")
         # Wrangler in CI replaces whatever holds a hostname it is given.
@@ -143,7 +162,7 @@ def wrangler(args):
         fail_if("api-publish")
         if config["services"][0]["service"] not in world["workers"]:
             sys.exit("service binding target does not exist")
-        world["workers"][API] = {"version": f"api-{len(world['writes'])}", "db": database_id}
+        uploaded(world, API, f"api-{len(world['writes'])}", db=database_id)
         world["api_published"] = True
         write(world, "api publish")
         for route in config.get("routes", []):
@@ -167,6 +186,7 @@ def main():
                 sys.exit(str(error))
         elif script.endswith("smoke-web.py"):
             fail_if("web-smoke")
+            drift("web smoke")
         else:
             os.execv(sys.executable, [sys.executable, *args])
     elif name == "worker-build":
