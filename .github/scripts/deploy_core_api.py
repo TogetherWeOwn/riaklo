@@ -174,8 +174,25 @@ def plan(sha, path):
              "then the web Worker. Keep the database.")
 
 
-def deploy_web(step):
-    subprocess.run(["bash", str(ROOT / "scripts/deploy-web.sh"), "production", step], cwd=ROOT, check=True)
+def deployed(service, command, **kwargs):
+    """Runs a command that deploys the Worker, and returns the version ID Wrangler reports for it."""
+    with tempfile.TemporaryDirectory() as folder:
+        output = Path(folder, "wrangler-output.json")
+        env = kwargs.pop("env", os.environ) | {"WRANGLER_OUTPUT_FILE_PATH": str(output)}
+        subprocess.run(command, env=env, check=True, **kwargs)
+        lines = output.read_text().splitlines() if output.exists() else []
+    versions = {entry.get("version_id") for entry in map(json.loads, lines)
+                if entry.get("type") == "deploy" and entry.get("worker_name") == service}
+    if len(versions) != 1 or None in versions:
+        raise SystemExit(f"Wrangler did not report which version of {service} it deployed.")
+    return versions.pop()
+
+
+def deploy_web(step, web):
+    command = ["bash", str(ROOT / "scripts/deploy-web.sh"), "production", step]
+    if step == "upload":
+        return deployed(web.service, command, cwd=ROOT)
+    subprocess.run(command, cwd=ROOT, check=True)
 
 
 def attach(target):
@@ -211,22 +228,26 @@ def publish(sha, path):
             attached[target] = True
 
     if live.web is None:
-        # The API binds the web Worker, so it must exist. A new Worker has no hostname, so nobody can
-        # reach it. An existing one is left alone until the API passes, whatever WEB_URL now says.
-        deploy_web("upload")
+        # The API binds the web Worker, so it must exist. observe() found no hostname routing to it, so
+        # nobody can reach this upload. An existing one is left alone until the API passes.
+        deploy_web("upload", web)
     name = config["d1_databases"][0]["database_name"]
     database_id = live.database or create_database(name)
     recheck()
-    deploy(config, database_id, token=os.environ[api.secret], before_upload=recheck)
+    api_version = deploy(config, database_id, token=os.environ[api.secret], before_upload=recheck)
     claim(api)
     smoke(f"https://{api.host}", sha, attempts=60)
     recheck()
-    deploy_web("upload")
+    web_version = deploy_web("upload", web)
     claim(web)
-    deploy_web("smoke")
-    release_state.observe(read, web, api, name, database_id, "")
+    deploy_web("smoke", web)
     smoke(f"https://{api.host}", sha)
-    recheck()
+    # The smoke checks show the commit, not that this upload still serves it. Only the uploads count.
+    expected = release_state.Live(web_version, api_version, True, True, database_id)
+    found = release_state.observe(read, web, api, name, "", database_id)
+    if changed := [f"{key} is {value}, not {asdict(expected)[key]}"
+                   for key, value in asdict(found).items() if value != asdict(expected)[key]]:
+        raise SystemExit(f"Production no longer holds this release: {'; '.join(changed)}.")
     note(f"Release verified on {web.host} and {api.host} at {sha} with database {database_id}.")
 
 
@@ -244,14 +265,14 @@ def deploy(config, database_id, *, token=None, dry_run=False, before_upload=lamb
         args = ["--config", file.name]
         env = os.environ | ({"CLOUDFLARE_API_TOKEN": token} if token else {})
         if dry_run:
-            args.append("--dry-run")
-        else:
-            subprocess.run(
-                [WRANGLER, "d1", "migrations", "apply", database["binding"], "--remote", *args],
-                cwd=API, env=env, check=True,
-            )
-            before_upload()
-        subprocess.run([WRANGLER, "deploy", "--no-bundle", *args], cwd=API, env=env, check=True)
+            subprocess.run([WRANGLER, "deploy", "--no-bundle", *args, "--dry-run"], cwd=API, env=env, check=True)
+            return None
+        subprocess.run(
+            [WRANGLER, "d1", "migrations", "apply", database["binding"], "--remote", *args],
+            cwd=API, env=env, check=True,
+        )
+        before_upload()
+        return deployed(config["name"], [WRANGLER, "deploy", "--no-bundle", *args], cwd=API, env=env)
 
 
 def smoke_request(url):

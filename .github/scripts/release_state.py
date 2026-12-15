@@ -28,10 +28,22 @@ def stop(message):
 
 
 def deployed_version(read, target):
+    """The version that takes all traffic, or None for a Worker that nothing routes to.
+
+    A 404 alone does not show the Worker is gone, so its Custom Domains and zone routes are read as well.
+    """
     status, result = read(target.secret, f"workers/scripts/{target.service}/deployments", statuses=(200, 404))
     if status == 404:
+        _, domains = read(target.secret, f"workers/domains?service={urllib.parse.quote(target.service)}")
+        _, routes = read(target.secret, f"zones/{zone_of(read, target)}/workers/routes")
+        names = sorted(row["hostname"] for row in domains if row["service"] == target.service)
+        names += sorted(route["pattern"] for route in routes if route.get("script") == target.service)
+        if names:
+            stop(f"{', '.join(names)} routes to {target.service}, which has no readable deployment.")
         return None
-    versions = result["deployments"][0]["versions"]
+    if not (deployments := (result or {}).get("deployments")):
+        stop(f"{target.service} has no readable deployment.")
+    versions = deployments[0]["versions"]
     if len(versions) != 1 or versions[0]["percentage"] != 100:
         stop(f"{target.service} is split between versions. Finish that deployment before releasing.")
     return versions[0]["version_id"]
@@ -79,6 +91,15 @@ def route_covers(pattern, host):
     return fnmatch(host.lower(), pattern.split("/")[0])
 
 
+def zone_of(read, target):
+    labels = target.host.split(".")
+    for name in (".".join(labels[i:]) for i in range(len(labels) - 1)):
+        _, zones = read(target.secret, f"zones?name={urllib.parse.quote(name)}")
+        if zones:
+            return zones[0]["id"]
+    stop(f"No zone for {target.host} is readable, so its routing cannot be verified.")
+
+
 def attached(read, target):
     """Whether the hostname routes to this Worker. Stops when publishing would take it from anything else."""
     host = urllib.parse.quote(target.host)
@@ -86,14 +107,7 @@ def attached(read, target):
     owners = {row["service"] for row in domains if row["hostname"] == target.host}
     if owners - {target.service}:
         stop(f"{target.host} belongs to Worker {', '.join(sorted(owners))}, not {target.service}.")
-    labels = target.host.split(".")
-    for name in (".".join(labels[i:]) for i in range(len(labels) - 1)):
-        _, zones = read(target.secret, f"zones?name={urllib.parse.quote(name)}")
-        if zones:
-            break
-    else:
-        stop(f"No zone for {target.host} is readable, so its routing cannot be verified.")
-    zone = zones[0]["id"]
+    zone = zone_of(read, target)
     _, routes = read(target.secret, f"zones/{zone}/workers/routes")
     for route in routes:
         if route_covers(route["pattern"], target.host) and route.get("script") != target.service:
@@ -106,13 +120,18 @@ def attached(read, target):
 
 
 def observe(read, web, api, database_name, pinned, recorded):
-    api_version = deployed_version(read, api)
-    bound = bound_database(read, api) if api_version else None
+    """Both Workers, both hostnames and the database. Stops when the reads disagree."""
+    versions = {target: deployed_version(read, target) for target in (web, api)}
+    held = {target: attached(read, target) for target in (web, api)}
+    for target in (web, api):
+        if held[target] and versions[target] is None:
+            stop(f"{target.host} routes to {target.service}, which has no readable deployment.")
+    bound = bound_database(read, api) if versions[api] else None
     return Live(
-        web=deployed_version(read, web),
-        api=api_version,
-        web_attached=attached(read, web),
-        api_attached=attached(read, api),
+        web=versions[web],
+        api=versions[api],
+        web_attached=held[web],
+        api_attached=held[api],
         database=database(read, api.secret, database_name, bound, pinned, recorded),
     )
 

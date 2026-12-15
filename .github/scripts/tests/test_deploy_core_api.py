@@ -394,7 +394,7 @@ class ReleaseFlowTest(unittest.TestCase):
                     account = self.account(live=True)
                     code, output = account.release(DRIFT=f"{point}|detach|{host}")
                     self.assertNotEqual(code, 0)
-                    self.assertIn(f"{host} is no longer attached", output)
+                    self.assertNotIn("Release verified", output)
                     self.assertNotIn(host, account.world["domains"])
                     self.assertIsNotNone(account.open_entry())
 
@@ -476,6 +476,9 @@ class ReleaseFlowTest(unittest.TestCase):
                     self.assertEqual(account.world["writes"], [])
             with self.subTest(service=service, when="another hostname"):
                 self.refused(lambda w: w["domains"].update({"secondary.example.test": service}),
+                             "no readable deployment")
+            with self.subTest(service=service, when="a route elsewhere"):
+                self.refused(lambda w: w["routes"].append({"pattern": "other.example.test/*", "script": service}),
                              "no readable deployment")
 
     def test_a_first_release_ignores_other_workers_hostnames(self):
