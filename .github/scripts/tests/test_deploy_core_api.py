@@ -631,7 +631,8 @@ class ReleaseFlowTest(unittest.TestCase):
         account.world["result_info"] = {"/deployments": {"page": 1, "per_page": 3, "count": 9, "total_pages": 3}}
         code, output = account.release()
         self.assertEqual(code, 0, output)
-        self.assertIn("web=web-old api=api-old", output)
+        planned = json.loads((account.tree / "release-plan.json").read_text())["live"]
+        self.assertEqual((planned["web"], planned["api"]), ("web-old", "api-old"))
         self.assertEqual(account.world["writes"], UPGRADE_WRITES)
 
     def test_a_list_that_says_more_rows_follow_stops_before_any_write(self):

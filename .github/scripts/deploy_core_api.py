@@ -37,13 +37,17 @@ def cloudflare(method, path, body=None, *, statuses=(200,), secret="CLOUDFLARE_A
 
 
 def whole(info, result):
-    """Whether a response holds every row, as far as its result_info says. No later page is fetched."""
-    if not isinstance(info, dict):
+    """Whether a list holds every row, as far as its result_info says. No later page is fetched, so a cursor,
+    a page after the first, more than one page or a count the rows do not match means part of a list.
+
+    Only lists are checked. Of the deployments, which come as an object, the release reads the first.
+    """
+    if not isinstance(info, dict) or not isinstance(result, list):
         return True
-    page, pages, total = info.get("page"), info.get("total_pages"), info.get("total_count")
+    pages, counts = (info.get("page"), info.get("total_pages")), (info.get("count"), info.get("total_count"))
     return not (info.get("cursor") or (info.get("cursors") or {}).get("after")
-                or (isinstance(page, int) and isinstance(pages, int) and page < pages)
-                or (isinstance(total, int) and isinstance(result, list) and len(result) < total))
+                or any(isinstance(number, int) and number > 1 for number in pages)
+                or any(isinstance(number, int) and number != len(result) for number in counts))
 
 
 def read(secret, path, *, statuses=(200,)):
@@ -200,11 +204,21 @@ def deployed(service, command, **kwargs):
     return versions.pop()
 
 
-def deploy_web(step, web):
-    command = ["bash", str(ROOT / "scripts/deploy-web.sh"), "production", step]
-    if step == "upload":
-        return deployed(web.service, command, cwd=ROOT)
-    subprocess.run(command, cwd=ROOT, check=True)
+def web_script(step, *args):
+    subprocess.run(["bash", str(ROOT / "scripts/deploy-web.sh"), "production", step, *args], cwd=ROOT, check=True)
+
+
+def upload_web(web, before_upload):
+    """Runs the web checks, then before_upload(), then hands the upload they prepared to Wrangler.
+
+    The checks include network lookups, so they finish before the last read of production, not after it.
+    """
+    with tempfile.TemporaryDirectory() as folder:
+        prepared = Path(folder, "upload")
+        web_script("prepare", str(prepared))
+        command = prepared.read_text().split("\0")[:-1]
+    before_upload()
+    return deployed(web.service, command, cwd=ROOT)
 
 
 def attach(target):
@@ -245,10 +259,9 @@ def publish(sha, path):
             attached[target] = True
 
     if live.web is None:
-        # The API binds the web Worker, so it must exist. Read again just before the upload: nothing may
-        # route to it. An existing one is left alone until the API passes.
-        recheck()
-        deploy_web("upload", web)
+        # The API binds the web Worker, so it must exist, and nothing may route to it yet. An existing one is
+        # left alone until the API passes.
+        upload_web(web, before_upload=recheck)
     name = config["d1_databases"][0]["database_name"]
     database_id = live.database or create_database(name)
     recheck()
@@ -257,10 +270,9 @@ def publish(sha, path):
     claim(api)
     smoke(f"https://{api.host}", sha, attempts=60)
     unreachable = []
-    recheck()
-    web_version = deploy_web("upload", web)
+    web_version = upload_web(web, before_upload=recheck)
     claim(web)
-    deploy_web("smoke", web)
+    web_script("smoke")
     smoke(f"https://{api.host}", sha)
     # The smoke checks show the commit, not that this upload still serves it. Only the uploads count.
     expected = release_state.Live(web_version, api_version, True, True, database_id)

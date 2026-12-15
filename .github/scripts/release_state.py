@@ -1,6 +1,7 @@
 """What production holds now, and whether a release may write to it. Sends only GETs."""
 
 from dataclasses import dataclass
+from datetime import datetime
 from fnmatch import fnmatch
 import urllib.parse
 import uuid
@@ -30,19 +31,33 @@ def stop(message):
 def deployed_version(read, target):
     """The version that takes all traffic, or None when the deployment reads as missing.
 
-    A missing deployment does not show that nothing routes to the Worker. attachments() checks that.
+    Cloudflare lists the deployment that takes traffic first, so later pages do not matter. A list whose
+    dates say otherwise stops the release. A missing deployment does not show that nothing routes to the
+    Worker. attachments() checks that.
+    https://developers.cloudflare.com/api/resources/workers/subresources/scripts/subresources/deployments/methods/list/
     """
     status, result = read(target.secret, f"workers/scripts/{target.service}/deployments", statuses=(200, 404))
     if status == 404:
         return None
     if not (deployments := (result or {}).get("deployments")):
         stop(f"{target.service} has no readable deployment.")
+    if len(deployments) > 1 and not newest_first(deployments):
+        stop(f"{target.service} lists a deployment newer than the first, or one without a comparable date, so "
+             "the version that takes traffic is unclear.")
     versions = deployments[0]["versions"]
     if len(versions) != 1 or versions[0]["percentage"] != 100:
         stop(f"{target.service} is split between versions. Finish that deployment before releasing.")
     if not isinstance(version := versions[0].get("version_id"), str) or not version.strip():
         stop(f"{target.service} has no readable deployment: its version ID is blank.")
     return version
+
+
+def newest_first(deployments):
+    try:
+        dates = [datetime.fromisoformat(row["created_on"]) for row in deployments]
+        return all(dates[0] >= date for date in dates)
+    except (KeyError, TypeError, ValueError):
+        return False
 
 
 def bound_database(read, api):

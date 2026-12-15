@@ -19,7 +19,8 @@ case "$target" in
     # Production passes Wrangler no hostname. In CI it replaces whatever holds one, so the
     # release attaches hostnames itself, between the upload and the smoke.
     step="${2:?missing web release step}"
-    [[ "$step" == upload || "$step" == smoke ]]
+    [[ "$step" == prepare || "$step" == smoke ]]
+    [[ "$step" == smoke ]] || prepared="${3:?missing file for the prepared upload}"
     node scripts/check-support-dns.mjs
     ;;
   test)
@@ -90,13 +91,16 @@ elif [[ "$target" == test && ( "${TEST_PRICING:-}" == true || "${TEST_FREE_PRICI
     smoke_args+=(--free-pricing)
   fi
 fi
-if [[ "$step" != smoke ]]; then
-  npm run worker:deploy -- --env "$target" "${deploy_args[@]}" \
-    --var "APP_NAME:$APP_NAME" --var "GIT_SHA:$GIT_SHA" --var "CF_WEB_ANALYTICS_TOKEN:$CF_WEB_ANALYTICS_TOKEN" \
-    --var "LEGAL_PREVIEW:$legal_preview"
-fi
-if [[ "$step" == upload ]]; then
+upload=(npm run worker:deploy -- --env "$target" "${deploy_args[@]}"
+  --var "APP_NAME:$APP_NAME" --var "GIT_SHA:$GIT_SHA" --var "CF_WEB_ANALYTICS_TOKEN:$CF_WEB_ANALYTICS_TOKEN"
+  --var "LEGAL_PREVIEW:$legal_preview")
+if [[ "$step" == prepare ]]; then
+  # Every check above is done. The release reads production again, then runs this command itself.
+  printf '%s\0' "${upload[@]}" > "$prepared"
   exit 0
+fi
+if [[ "$step" != smoke ]]; then
+  "${upload[@]}"
 fi
 python3 scripts/smoke-web.py "$WEB_URL" "${smoke_args[@]}"
 
