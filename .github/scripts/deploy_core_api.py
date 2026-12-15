@@ -221,6 +221,10 @@ def upload_web(web, before_upload):
     return deployed(web.service, command, cwd=ROOT)
 
 
+def described(version):
+    return f"version {version}" if version else "no readable deployment"
+
+
 def attach(target):
     """Gives a free hostname to the Worker. With every override off, Cloudflare is left to refuse a taken one.
 
@@ -240,17 +244,23 @@ def publish(sha, path):
         raise SystemExit(f"Production changed since this release was planned. Planned {planned['live']}, "
                          f"found {asdict(live)}. Nothing was written.")
     attached = {api: live.api_attached, web: live.web_attached}
+    # The version each Worker should run: what planning read, then what this release uploaded.
+    running = {web: live.web, api: live.api}
     # Nothing may route to a Worker that had no deployment at planning until the release deploys it, and
     # nothing to the web Worker until the API passes.
-    unreachable = [target for target, version in ((web, live.web), (api, live.api)) if version is None]
+    unreachable = [target for target, version in running.items() if version is None]
 
     def recheck():
-        """Stops on a competing owner, route or record on either hostname, a lost attachment, or anything
-        that routes to an unreachable Worker, in either hostname's zone."""
+        """Stops on a competing owner, route or record on either hostname, a lost attachment, anything that
+        routes to an unreachable Worker in either hostname's zone, or a Worker running another version."""
         now = release_state.attachments(read, (web, api), unreachable)
         for target, held in attached.items():
             if held and not now[target]:
                 raise SystemExit(f"{target.host} is no longer attached to {target.service}.")
+        for target, version in running.items():
+            if (found := release_state.deployed_version(read, target)) != version:
+                raise SystemExit(f"{target.service} has {described(found)} where this release expected "
+                                 f"{described(version)}. Another change reached it, so nothing more is written.")
 
     def claim(target):
         if not attached[target]:
@@ -261,21 +271,21 @@ def publish(sha, path):
     if live.web is None:
         # The API binds the web Worker, so it must exist, and nothing may route to it yet. An existing one is
         # left alone until the API passes.
-        upload_web(web, before_upload=recheck)
+        running[web] = upload_web(web, before_upload=recheck)
     name = config["d1_databases"][0]["database_name"]
     database_id = live.database or create_database(name)
     recheck()
-    api_version = deploy(config, database_id, token=os.environ[api.secret], before_upload=recheck)
+    running[api] = deploy(config, database_id, token=os.environ[api.secret], before_upload=recheck)
     unreachable = [target for target in unreachable if target is web]
     claim(api)
     smoke(f"https://{api.host}", sha, attempts=60)
     unreachable = []
-    web_version = upload_web(web, before_upload=recheck)
+    running[web] = upload_web(web, before_upload=recheck)
     claim(web)
     web_script("smoke")
     smoke(f"https://{api.host}", sha)
     # The smoke checks show the commit, not that this upload still serves it. Only the uploads count.
-    expected = release_state.Live(web_version, api_version, True, True, database_id)
+    expected = release_state.Live(running[web], running[api], True, True, database_id)
     found = release_state.observe(read, web, api, name, "", database_id)
     if changed := [f"{key} is {value}, not {asdict(expected)[key]}"
                    for key, value in asdict(found).items() if value != asdict(expected)[key]]:
