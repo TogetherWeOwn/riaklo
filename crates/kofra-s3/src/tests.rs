@@ -24,10 +24,11 @@ impl Transport for Mock {
         assert_eq!(request.method(), expected.method);
         assert_eq!(request.uri().path_and_query().unwrap(), expected.path);
         assert!(request.headers()[header::AUTHORIZATION].is_sensitive());
+        assert_eq!(request.headers()[header::CACHE_CONTROL], "no-store");
         assert!(request.headers()[header::AUTHORIZATION]
             .to_str()
             .unwrap()
-            .contains("/us-east-1/s3/aws4_request"));
+            .contains("/us-east-1/s3/aws4_request, SignedHeaders=cache-control;"));
         assert_eq!(request.headers()["x-amz-date"].as_bytes().len(), 16);
         assert_eq!(
             request.headers()["x-amz-content-sha256"].as_bytes().len(),
