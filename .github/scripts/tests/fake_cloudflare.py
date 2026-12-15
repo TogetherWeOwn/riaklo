@@ -39,6 +39,8 @@ def drift(point, host=None):
     world = load()
     if kind == "owner":
         world["domains"][name] = "someone-else"
+    elif kind == "detach":
+        world["domains"].pop(name, None)
     elif kind == "dns":
         world["dns"][name] = ["CNAME"]
     elif kind == "route":

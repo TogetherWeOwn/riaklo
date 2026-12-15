@@ -387,6 +387,17 @@ class ReleaseFlowTest(unittest.TestCase):
                         self.assert_competitor_kept(account, kind, host)
                         self.assertIsNotNone(account.open_entry())
 
+    def test_an_attachment_removed_during_an_upgrade_is_not_taken_back(self):
+        for host in (SITE, ACCOUNT):
+            for point in ("migrate", "web upload"):
+                with self.subTest(host=host, point=point):
+                    account = self.account(live=True)
+                    code, output = account.release(DRIFT=f"{point}|detach|{host}")
+                    self.assertNotEqual(code, 0)
+                    self.assertIn(f"{host} is no longer attached", output)
+                    self.assertNotIn(host, account.world["domains"])
+                    self.assertIsNotNone(account.open_entry())
+
     def test_a_failed_ownership_lookup_publishes_nothing_more(self):
         for live, point, writes in ((False, "migrate", FIRST_WRITES[:3]), (False, "api smoke", FIRST_WRITES[:5]),
                                     (True, "migrate", UPGRADE_WRITES[:1]), (True, "api smoke", UPGRADE_WRITES[:2])):
