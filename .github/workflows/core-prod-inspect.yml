@@ -37,3 +37,15 @@ jobs:
           [[ "$ZONE_NAME" =~ ^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$ ]]
           cd .github/scripts
           python3 -B inspect_production.py --zone-name "$ZONE_NAME"
+      - name: Run the release preflight (read-only)
+        if: ${{ !cancelled() }}
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CORE_API_CLOUDFLARE_API_TOKEN: ${{ secrets.CORE_API_CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          CF_WEB_ANALYTICS_TOKEN: ${{ vars.CF_WEB_ANALYTICS_TOKEN }}
+          WEB_URL: ${{ vars.WEB_URL }}
+          CORE_API_D1_ID: ${{ vars.CORE_API_D1_ID }}
+          RELEASE_RECORD: ${{ vars.RELEASE_RECORD }}
+          RELEASE_VARS: ${{ toJSON(vars) }}
+        run: python3 -B .github/scripts/deploy_core_api.py --preflight

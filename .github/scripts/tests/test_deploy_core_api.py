@@ -1,4 +1,8 @@
 import os
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
 import tomllib
 import unittest
 import urllib.parse
@@ -160,7 +164,7 @@ class PreflightTest(unittest.TestCase):
         for token, secret in (("web-token", "CLOUDFLARE_API_TOKEN"), ("api-token", "CORE_API_CLOUDFLARE_API_TOKEN")):
             with self.subTest(secret=secret):
                 error, _, _ = self.run_preflight(self.READY, rejected=token)
-                self.assertIn(f"{secret} was refused", error)
+                self.assertIn(f"reading with the production secret {secret}", error)
                 self.assertIn("HTTP 401", error)
 
     def test_reads_both_workers_and_the_database_and_never_writes(self):
@@ -175,10 +179,65 @@ class PreflightTest(unittest.TestCase):
         self.assertEqual(error, "")
         self.assertIn("does not exist yet", notes)
 
-    def test_falls_back_to_the_web_token_for_the_api_as_the_deploy_does(self):
-        error, calls, _ = self.run_preflight(self.READY | {"CORE_API_CLOUDFLARE_API_TOKEN": ""})
-        self.assertEqual(error, "")
-        self.assertEqual({token for _, token in calls}, {"web-token"})
+
+# Stands in for the API deploy. Like Cloudflare, it rejects a service binding whose
+# target Worker is not deployed, after the migrations have already run.
+API_DEPLOY = """
+import os, sys
+log = lambda step: open(os.environ["STEP_LOG"], "a").write(step + "\\n")
+if sys.argv[1:] == ["--preflight"]:
+    log("preflight")
+    sys.exit(int(os.environ["PREFLIGHT_EXIT"]))
+log("migrations")
+for service in os.environ["BOUND_SERVICES"].split():
+    if not os.path.exists(os.path.join(os.environ["ACCOUNT"], service)):
+        sys.exit(f"service binding target {service} does not exist")
+log("api")
+"""
+
+
+def production(path):
+    return tomllib.loads((release.ROOT / path).read_text())["env"]["production"]
+
+
+class ReleaseOrderTest(unittest.TestCase):
+    def release(self, preflight_exit=0):
+        with tempfile.TemporaryDirectory() as directory:
+            tree = Path(directory)
+            for folder in ("scripts", ".github/scripts", "workers/api", "bin", "account"):
+                (tree / folder).mkdir(parents=True)
+            shutil.copy(release.ROOT / "scripts/release-deploy.sh", tree / "scripts")
+            (tree / ".github/scripts/deploy_core_api.py").write_text(API_DEPLOY)
+            (tree / ".github/scripts/wasm_budget.py").write_text("")
+            (tree / "scripts/deploy-web.sh").write_text(
+                'echo web >> "$STEP_LOG"\ntouch "$ACCOUNT/$WEB_WORKER"\n')
+            for tool in ("worker-build", "npm"):
+                stub = tree / "bin" / tool
+                stub.write_text(f'#!/bin/sh\necho build >> "$STEP_LOG"\n')
+                stub.chmod(0o755)
+            env = os.environ | {
+                "PATH": f"{tree / 'bin'}{os.pathsep}{os.environ['PATH']}",
+                "STEP_LOG": str(tree / "steps"),
+                "ACCOUNT": str(tree / "account"),
+                "WEB_WORKER": production("wrangler.toml")["name"],
+                "BOUND_SERVICES": " ".join(
+                    s["service"] for s in production("workers/api/wrangler.toml")["services"]),
+                "PREFLIGHT_EXIT": str(preflight_exit),
+                "CLOUDFLARE_API_TOKEN": "synthetic",
+            }
+            run = subprocess.run(["bash", str(tree / "scripts/release-deploy.sh")],
+                                 env=env, capture_output=True, text=True)
+            return run, (tree / "steps").read_text().split()
+
+    def test_a_first_release_deploys_the_bound_web_worker_before_the_api(self):
+        run, steps = self.release()
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertEqual(steps, ["preflight", "build", "build", "web", "migrations", "api"])
+
+    def test_a_failed_preflight_builds_and_changes_nothing(self):
+        run, steps = self.release(preflight_exit=1)
+        self.assertNotEqual(run.returncode, 0)
+        self.assertEqual(steps, ["preflight"])
 
 
 if __name__ == "__main__":

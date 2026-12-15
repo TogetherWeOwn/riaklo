@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 import uuid
 
-from release_preflight import check_production_flags, release_vars
+from release_preflight import check_production_flags, legal_mode, release_vars
 from test_site_sweep import CF, http
 
 
@@ -72,7 +72,8 @@ def note(message):
             print(message, file=out)
 
 
-def production_database_id(name):
+def find_database(name):
+    """The production database's ID, or None when the account has none by this name. Reads only."""
     configured = os.environ.get("CORE_API_D1_ID", "")
     if configured:
         database_id = str(uuid.UUID(configured))
@@ -86,13 +87,19 @@ def production_database_id(name):
     matches = [row for row in listing if row.get("name") == name]
     if len(matches) > 1:
         raise RuntimeError("More than one production D1 database has the configured name")
-    if matches:
-        database_id = str(uuid.UUID(matches[0]["uuid"]))
-        note(f"Found production D1 database {name} ({database_id}). Set CORE_API_D1_ID to this ID.")
-    else:
-        _, created = cloudflare("POST", "d1/database", {"name": name}, statuses=(200, 201))
-        database_id = str(uuid.UUID(created["uuid"]))
-        note(f"Created production D1 database {name} ({database_id}). Set CORE_API_D1_ID to this ID.")
+    if not matches:
+        return None
+    database_id = str(uuid.UUID(matches[0]["uuid"]))
+    note(f"Found production D1 database {name} ({database_id}). Set CORE_API_D1_ID to this ID.")
+    return database_id
+
+
+def production_database_id(name):
+    if database_id := find_database(name):
+        return database_id
+    _, created = cloudflare("POST", "d1/database", {"name": name}, statuses=(200, 201))
+    database_id = str(uuid.UUID(created["uuid"]))
+    note(f"Created production D1 database {name} ({database_id}). Set CORE_API_D1_ID to this ID.")
     return database_id
 
 
@@ -116,6 +123,52 @@ def record_rollback_point(name):
         for version in item.get("versions", [])
     ]
     note(f"Rollback point for {name}: {', '.join(versions) or 'unknown'}. Run wrangler rollback to restore it.")
+
+
+def missing_settings(env):
+    """Every production secret and variable the release needs that is blank or malformed."""
+    missing = []
+    if not env.get("CLOUDFLARE_API_TOKEN"):
+        missing.append("secret CLOUDFLARE_API_TOKEN is blank")
+    if not (env.get("CORE_API_CLOUDFLARE_API_TOKEN") or env.get("CLOUDFLARE_API_TOKEN")):
+        missing.append("secret CORE_API_CLOUDFLARE_API_TOKEN is blank")
+    if not env.get("CLOUDFLARE_ACCOUNT_ID"):
+        missing.append("variable CLOUDFLARE_ACCOUNT_ID is blank")
+    url = env.get("WEB_URL", "")
+    if not (url.startswith("https://") and HOSTNAME.fullmatch(url.removeprefix("https://"))) \
+            or url.endswith(".workers.dev"):
+        missing.append("variable WEB_URL must be the public https origin of the web Worker")
+    if not re.fullmatch(r"[0-9a-fA-F]{32}", env.get("CF_WEB_ANALYTICS_TOKEN", "")):
+        missing.append("variable CF_WEB_ANALYTICS_TOKEN must be the 32 character Web Analytics site token")
+    return missing
+
+
+def preflight(sha):
+    """Check everything a release needs before it builds or changes anything. Sends only reads."""
+    env = dict(os.environ)
+    if missing := missing_settings(env):
+        raise SystemExit("The production environment is not ready:\n" + "\n".join(f"- {item}" for item in missing))
+    check_production_flags(ROOT, sha, env.get("RELEASE_RECORD", ""), release_vars())
+    legal_mode(ROOT)
+    config = config_for(sha)
+    web = tomllib.loads((ROOT / "wrangler.toml").read_text())["env"]["production"]["name"]
+    name = config["d1_databases"][0]["database_name"]
+    secret = "CLOUDFLARE_API_TOKEN"
+    try:
+        record_rollback_point(web)
+        if env.get("CORE_API_CLOUDFLARE_API_TOKEN"):
+            secret = "CORE_API_CLOUDFLARE_API_TOKEN"
+            os.environ["CLOUDFLARE_API_TOKEN"] = env[secret]
+        if not find_database(name):
+            note(f"Production D1 database {name} does not exist yet. The release creates it.")
+        record_rollback_point(config["name"])
+    except RuntimeError as error:
+        raise SystemExit(f"The preflight failed while reading with the production secret {secret}. {error}") from None
+    finally:
+        os.environ["CLOUDFLARE_API_TOKEN"] = env["CLOUDFLARE_API_TOKEN"]
+    migrations = sorted((API / config["d1_databases"][0]["migrations_dir"]).glob("*.sql"))
+    note(f"Release preflight passed at {sha}. {len(migrations)} migration files, "
+         f"the last is {migrations[-1].name}. Nothing was changed.")
 
 
 def deploy(config, database_id, *, dry_run=False):
@@ -181,8 +234,12 @@ def smoke(url, sha, attempts=12):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--dry-run", action="store_true", help="Validate the Worker bundle and config offline")
+    parser.add_argument("--preflight", action="store_true", help="Check release prerequisites with reads only")
     args = parser.parse_args()
     sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
+    if args.preflight:
+        preflight(sha)
+        return
     check_production_flags(ROOT, sha, os.environ.get("RELEASE_RECORD", ""), release_vars())
     config = config_for(sha)
     if not (API / config["main"]).is_file():
