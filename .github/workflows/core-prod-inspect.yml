@@ -59,3 +59,11 @@ jobs:
           RELEASE_RECORD: ${{ vars.RELEASE_RECORD }}
           RELEASE_VARS: ${{ toJSON(vars) }}
         run: python3 -B .github/scripts/deploy_core_api.py --preflight
+      # Runs only when every earlier step passed. It reads main and the journal again and reports the verdict only
+      # if neither changed since the first read. This job stays out of the riaklo-production group, so a queued
+      # inspection never replaces a pending deploy.
+      - name: Recheck main and the release journal, then report
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8.0.0
+        with:
+          script: |
+            await require('./.github/scripts/release-journal.cjs').recheck({ github, context, core });

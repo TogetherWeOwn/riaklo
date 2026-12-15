@@ -1,4 +1,4 @@
-const { existsSync, readFileSync } = require("node:fs");
+const { appendFileSync, existsSync, readFileSync } = require("node:fs");
 
 const ANCHOR = "282e0a621925426acc1ec62d807445accb8e5e5c";
 const CONTEXT = "release / production";
@@ -22,7 +22,7 @@ function summarize(statuses) {
   return { released: lastSuccess >= 0, open: pending.length ? { ...pending[0], db } : null };
 }
 
-async function read({ github, context, core }) {
+async function journalOnMain({ github, context }) {
   const { data: main } = await github.rest.git.getRef({ ...context.repo, ref: "heads/main" });
   if (main.object.sha !== context.sha) {
     throw new Error(`main has moved to ${main.object.sha}. Only the current main may be released.`);
@@ -32,7 +32,33 @@ async function read({ github, context, core }) {
     ref: ANCHOR,
     per_page: 100,
   });
-  core.exportVariable("RELEASE_JOURNAL", JSON.stringify(summarize(statuses)));
+  // The newest entry's ID also changes when a release opens and closes between two reads.
+  const ids = statuses.filter((s) => s.context.startsWith(CONTEXT)).map((s) => s.id);
+  return { journal: JSON.stringify(summarize(statuses)), latest: String(Math.max(0, ...ids)) };
+}
+
+async function read(kit) {
+  const { journal, latest } = await journalOnMain(kit);
+  kit.core.exportVariable("RELEASE_JOURNAL", journal);
+  kit.core.exportVariable("RELEASE_JOURNAL_LATEST", latest);
+}
+
+// The inspection's last step. Its verdict was formed from the journal read before the provider reads, so it is
+// reported only when main and the journal still match that read.
+async function recheck(kit) {
+  const verdict = runnerFile("inspection-verdict");
+  if (!process.env.RELEASE_JOURNAL || !process.env.RELEASE_JOURNAL_LATEST || !existsSync(verdict)) {
+    throw new Error("The inspection has no verdict to confirm. Nothing is reported.");
+  }
+  const { journal, latest } = await journalOnMain(kit);
+  if (journal !== process.env.RELEASE_JOURNAL || latest !== process.env.RELEASE_JOURNAL_LATEST) {
+    throw new Error("The release journal changed during the inspection, so its reads may mix two states. " +
+      `First read ${process.env.RELEASE_JOURNAL} (newest ${process.env.RELEASE_JOURNAL_LATEST}), now ${journal} ` +
+      `(newest ${latest}). Inspect again once no release runs.`);
+  }
+  const line = readFileSync(verdict, "utf8").trim();
+  console.log(line);
+  if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${line}\n`);
 }
 
 async function record({ github, context }, state, description, hosts) {
@@ -68,4 +94,4 @@ async function close(kit) {
   await record(kit, "success", `released ${kit.context.sha}`);
 }
 
-module.exports = { ANCHOR, CONTEXT, close, open, read, remember, summarize };
+module.exports = { ANCHOR, CONTEXT, close, open, read, recheck, remember, summarize };

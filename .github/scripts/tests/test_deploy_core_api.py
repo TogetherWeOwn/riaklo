@@ -44,20 +44,19 @@ const journal = require(file);
 })();
 """
 
-READER = """
-const [file, saved, main, sha, fail] = process.argv.slice(1);
+JOURNAL_STEP = """
+const [file, action, saved, main, fail] = process.argv.slice(1);
 const github = {
   rest: { git: { getRef: async () => ({ data: { object: { sha: main } } }) }, repos: {} },
   paginate: async () => {
-    if (fail) throw new Error("HTTP 403 listing commit statuses");
-    return JSON.parse(saved);
+    if (fail) throw new Error(fail);
+    return JSON.parse(saved).sort((a, b) => b.id - a.id);
   },
 };
 const core = { exportVariable: (name, value) => console.log(JSON.stringify({ [name]: value })) };
-require(file).read({ github, context: { repo: { owner: "o", repo: "r" }, sha }, core })
+require(file)[action]({ github, context: { repo: { owner: "o", repo: "r" }, sha: "abc" }, core })
   .catch((error) => { console.error(error.message); process.exit(1); });
 """
-
 
 def git(*args):
     return subprocess.check_output(["git", *args], cwd=ROOT, text=True).strip()
@@ -830,25 +829,60 @@ class InspectionJournalTest(unittest.TestCase):
         self.addCleanup(directory.cleanup)
         return Account(directory.name, **kwargs)
 
-    def inspect(self, account, journal=None, **env):
+    @staticmethod
+    def journal_step(account, action, main="abc", fail="", **env):
+        """A github-script step of core-prod-inspect.yml against a fake GitHub holding the account's statuses."""
+        result = subprocess.run(["node", "-e", JOURNAL_STEP, str(ROOT / ".github/scripts/release-journal.cjs"), action,
+                                 json.dumps(account.statuses), main, fail],
+                                env=os.environ | {"RUNNER_TEMP": str(account.tree)} | env, capture_output=True,
+                                text=True)
+        return result.returncode, result.stdout, result.stderr
+
+    def inspect(self, account, journal=None, before_preflight=None, before_recheck=None, main="abc", fail="",
+                **env):
+        """core-prod-inspect.yml after its inventory: read the journal, run the preflight, then recheck main and the
+        journal and report. A failed step ends the job, as in Actions. Returns the job's code and output."""
+        summary = account.tree / "step-summary.md"
+        summary.unlink(missing_ok=True)
+        if journal is None:
+            code, out, err = self.journal_step(account, "read")
+            self.assertEqual(code, 0, err)
+            exported = {k: v for line in out.splitlines() for k, v in json.loads(line).items()}
+        else:
+            exported = {"RELEASE_JOURNAL": journal, "RELEASE_JOURNAL_LATEST": "0"}
+        if before_preflight:
+            before_preflight(account)
         before = (len(account.world["calls"]), len(account.world["writes"]), json.dumps(account.statuses))
         code, output = account.command(["python3", "-B", ".github/scripts/deploy_core_api.py", "--preflight"],
-                                       RELEASE_JOURNAL=account.journal() if journal is None else journal, **env)
+                                       GITHUB_STEP_SUMMARY=str(summary), **exported, **env)
         after = (len(account.world["calls"]), len(account.world["writes"]), json.dumps(account.statuses))
         self.assertEqual(after, before, "the inspection must only read")
-        return code, output
+        for premature in ("Inspection passed", "Consumer ready"):
+            self.assertNotIn(premature, output, "the preflight must not report a result")
+        self.assertFalse(summary.exists(), "the preflight must not write a summary")
+        if code:
+            return code, output
+        if before_recheck:
+            before_recheck(account)
+        code, out, err = self.journal_step(account, "recheck", main, fail, GITHUB_STEP_SUMMARY=str(summary),
+                                           **exported)
+        reported = summary.read_text() if summary.exists() else ""
+        self.assertEqual(reported, out if not code else "", "only a confirmed verdict reaches the summary")
+        return code, output + out + err
 
     def passes(self, account, verdict, ready, **env):
         code, output = self.inspect(account, **env)
         self.assertEqual(code, 0, output)
         self.assertIn(f": {verdict}", output)
         self.assertIn(f"Consumer ready: {'yes' if ready else 'no'}", output)
+        return output
 
     def stops(self, account, reason, journal=None, **env):
         code, output = self.inspect(account, journal, **env)
         self.assertNotEqual(code, 0, output)
         self.assertIn(reason, output)
         self.assertNotIn("Inspection passed", output)
+        self.assertNotIn("Consumer ready", output)
 
     @staticmethod
     def unwind(account):
@@ -930,33 +964,75 @@ class InspectionJournalTest(unittest.TestCase):
         account.statuses = []
         self.passes(account, "upgrade release", ready=False)
 
-    @staticmethod
-    def workflow_journal(account, main="abc", fail=""):
-        """The workflow's journal read step. When it fails, RELEASE_JOURNAL stays unset for the preflight."""
-        result = subprocess.run(["node", "-e", READER, str(ROOT / ".github/scripts/release-journal.cjs"),
-                                 json.dumps(account.statuses), main, "abc", fail], capture_output=True, text=True)
-        if result.returncode:
-            return "", result.stderr
-        return json.loads(result.stdout)["RELEASE_JOURNAL"], ""
-
     def test_the_workflow_journal_read_feeds_the_inspection_and_a_failed_read_refuses(self):
         account = self.account()
         account.release(FAULT="attach-web")
         entry = account.open_entry()
         self.unwind(account)
-        journal, _ = self.workflow_journal(account)
-        self.assertEqual(json.loads(journal), json.loads(account.journal()))
-        self.stops(account, "did not finish", journal, CORE_API_D1_ID=entry["db"])
-        for main, fail, why in (("def", "", "main has moved"), ("abc", "1", "HTTP 403")):
+        code, out, _ = self.journal_step(account, "read")
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(json.loads(out.splitlines()[0])["RELEASE_JOURNAL"]), json.loads(account.journal()))
+        self.stops(account, "did not finish", CORE_API_D1_ID=entry["db"])
+        for main, fail, why in (("def", "", "main has moved"), ("abc", "HTTP 403", "HTTP 403")):
             with self.subTest(why=why):
-                journal, error = self.workflow_journal(account, main=main, fail=fail)
+                code, out, error = self.journal_step(account, "read", main, fail)
+                self.assertNotEqual(code, 0)
                 self.assertIn(why, error)
-                self.stops(account, "readable release journal", journal, CORE_API_D1_ID=entry["db"])
+                self.assertEqual(out, "")
+                self.stops(account, "readable release journal", "", CORE_API_D1_ID=entry["db"])
+
+    def test_a_stable_healthy_pair_reports_its_verified_live_revision(self):
+        output = self.passes(self.account(live=True), "upgrade release", ready=True)
+        self.assertIn(f"Verified live revision: web web-old, API api-old, database {DB}.", output)
+
+    def test_a_release_that_opens_during_the_inspection_reports_nothing(self):
+        def open_and_fail(account):
+            account.release(FAULT="web-publish")
+
+        def in_flight(account):
+            account.run += 1
+            (account.tree / "release-plan.json").write_text(json.dumps({
+                "journal": f"db={DB} web=web-old api=api-old", "hosts": {"web_host": SITE, "api_host": ACCOUNT}}))
+            account.record("open")
+            account.world["workers"][API]["version"] = "api-new"
+
+        def open_and_close(account):
+            code, output = account.release()
+            self.assertEqual(code, 0, output)
+
+        for name, hook in (("opens and fails", open_and_fail), ("in flight", in_flight),
+                           ("opens and closes", open_and_close)):
+            for point in ("before_preflight", "before_recheck"):
+                with self.subTest(release=name, point=point):
+                    self.stops(self.account(live=True), "changed during the inspection", **{point: hook})
+        with self.subTest(release="first launch opens and closes"):
+            self.stops(self.account(), "changed during the inspection", before_recheck=open_and_close)
+
+    def test_a_moved_main_or_an_unfinished_recheck_reports_nothing(self):
+        for main, fail, why in (("def", "", "main has moved"), ("abc", "HTTP 403 statuses", "HTTP 403"),
+                                ("abc", "HTTP 502 on page 2", "HTTP 502")):
+            with self.subTest(why=why):
+                self.stops(self.account(live=True), why, main=main, fail=fail)
+
+    def test_a_verdict_left_from_an_earlier_inspection_is_never_reported(self):
+        account = self.account(live=True)
+        (account.tree / "inspection-verdict").write_text("Inspection passed: upgrade release. Consumer ready: yes.\n")
+        self.stops(account, "readable release journal", "{}")
+        code, out, err = self.journal_step(account, "recheck", RELEASE_JOURNAL=account.journal(),
+                                           RELEASE_JOURNAL_LATEST="1")
+        self.assertNotEqual(code, 0)
+        self.assertIn("no verdict to confirm", err)
+        self.assertEqual(out, "")
 
     def test_the_inspection_workflow_reads_the_journal_with_read_only_permissions(self):
         steps = (ROOT / ".github/workflows/core-prod-inspect.yml").read_text()
-        order = ["inspect_production.py", "release-journal.cjs').read(", "deploy_core_api.py --preflight"]
+        order = ["inspect_production.py", "release-journal.cjs').read(", "deploy_core_api.py --preflight",
+                 "release-journal.cjs').recheck("]
         self.assertEqual(sorted(order, key=steps.index), order)
+        recheck = steps[steps.rindex("- name:"):]
+        self.assertNotIn("if:", recheck, "the verdict step must run only after every earlier step passed")
+        self.assertIn("group: core-prod-inspect\n", steps)
+        self.assertNotIn("group: riaklo-production", steps)
         self.assertIn("permissions:\n  contents: read\n  statuses: read\n\n", steps)
         self.assertNotIn("write", steps)
         self.assertIn("CORE_API_RELEASE_RESUME: ${{ vars.CORE_API_RELEASE_RESUME }}", steps)

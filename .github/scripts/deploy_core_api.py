@@ -171,16 +171,18 @@ def journal_from_workflow():
     return journal
 
 
-def inspection_verdict(sha, kind, journal):
+def inspection_verdict(sha, kind, journal, live):
     """Only a closed release over a deployed pair clears consumers. A resume is recovery, not readiness."""
+    revision = (f"Verified live revision: web {live.web or 'none'}, API {live.api or 'none'}, database "
+                f"{live.database or 'none'}.")
     if kind == "resume":
         return (f"Inspection passed at {sha}: resume of run {journal['open']['run']}, a recovery. Its journal "
-                "entry stays open until the resumed release closes it. Consumer ready: no.")
+                f"entry stays open until the resumed release closes it. {revision} Consumer ready: no.")
     if kind == "upgrade" and journal["released"]:
         return (f"Inspection passed at {sha}: upgrade release. The journal's last release closed and none is "
-                "unfinished. Consumer ready: yes.")
+                f"unfinished. {revision} Consumer ready: yes.")
     reason = "no release has closed yet" if kind == "first" else "no release in the journal closed over this pair"
-    return f"Inspection passed at {sha}: {kind} release. Consumer ready: no, {reason}."
+    return f"Inspection passed at {sha}: {kind} release. {revision} Consumer ready: no, {reason}."
 
 
 def plan(sha, path):
@@ -370,8 +372,15 @@ def main():
     args = parser.parse_args()
     sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
     if args.preflight:
+        # The verdict is reported by the workflow's last step, and only if main and the journal still match the
+        # read this inspection used. Nothing here may look like a result.
+        verdict = Path(os.environ["RUNNER_TEMP"], "inspection-verdict")
+        verdict.unlink(missing_ok=True)
         journal = journal_from_workflow()
-        note(inspection_verdict(sha, inspect(sha, journal)[-1], journal) + " Nothing was changed.")
+        *_, live, kind = inspect(sha, journal)
+        verdict.write_text(inspection_verdict(sha, kind, journal, live) + " Nothing was changed.\n")
+        print("Provider reads finished. The verdict waits for a second read of main and the release journal.",
+              flush=True)
         return
     if not args.dry_run:
         require_production_workflow(os.environ, sha)
