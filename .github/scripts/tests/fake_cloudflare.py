@@ -1,8 +1,3 @@
-"""A synthetic account for the release rehearsal: the Cloudflare API and every tool the release runs.
-
-The real release scripts run unchanged. Their reads and writes land in the JSON file at $WORLD.
-"""
-
 import json
 import os
 from pathlib import Path
@@ -32,7 +27,6 @@ def fail_if(fault):
 
 
 def drift(point, host=None):
-    """One competing change, made the first time the release reaches a point. DRIFT is "point|kind|host"."""
     wanted, kind, name = os.environ.get("DRIFT", "||").split("|")
     if point != wanted or host not in (None, name):
         return
@@ -48,23 +42,23 @@ def drift(point, host=None):
         world["dns"][name] = ["CNAME"]
     elif kind == "route":
         world["routes"].append({"pattern": f"https://{name}/docs/*", "script": "someone-else"})
-    elif kind == "routed":  # A route on another name to one of the release's Workers: "service@host".
+    elif kind == "routed":
         service, host = name.split("@")
         world["routes"].append({"pattern": f"https://{host}/*", "script": service})
-    elif kind == "attached":  # Someone else attaches a hostname to one of the release's Workers.
+    elif kind == "attached":
         service, host = name.split("@")
         world["domains"][host] = service
-    elif kind in ("redeployed", "restored"):  # Someone else deploys a working version: "service[@host]".
+    elif kind in ("redeployed", "restored"):
         service, _, host = name.partition("@")
         world["workers"][service] = {**world["workers"].get(service, {}), "version": f"{service}-restored"}
         world["unreadable"] = [other for other in world["unreadable"] if other != service]
-        if kind == "restored":  # And attaches its hostname.
+        if kind == "restored":
             world["domains"][host] = service
     elif kind == "lookup":
         world["lookups_fail"] = True
-    elif kind == "unreadable":  # Its deployment reads 404 while everything else about it stays.
+    elif kind == "unreadable":
         world["unreadable"].append(name)
-    elif kind == "rollback":  # Someone else restores the version before the latest upload.
+    elif kind == "rollback":
         world["workers"][name]["version"] = world["history"][name][-1]
     elif kind == "rebind":
         world["workers"][API]["db"] = name
@@ -72,7 +66,6 @@ def drift(point, host=None):
 
 
 def uploaded(world, service, version, **fields):
-    """A Worker upload, as Cloudflare keeps it and as Wrangler reports it in WRANGLER_OUTPUT_FILE_PATH."""
     if old := world["workers"].get(service, {}).get("version"):
         world["history"].setdefault(service, []).append(old)
     world["workers"][service] = {"version": version, **fields}
@@ -86,7 +79,6 @@ def uploaded(world, service, version, **fields):
 
 
 def write_domain(host, service, replace_origin, replace_dns):
-    """Cloudflare's answer to a hostname request. It replaces only what the request allows."""
     drift("domain write", host)
     world = load()
     taken = world["domains"].get(host) not in (None, service)
@@ -99,7 +91,6 @@ def write_domain(host, service, replace_origin, replace_dns):
 
 
 def zone_of(pattern):
-    """The zone a route belongs to: the last two labels of its host."""
     host = pattern.lower().removeprefix("https://").removeprefix("http://").split("/")[0].lstrip("*.")
     return ".".join(host.split(".")[-2:])
 
@@ -114,8 +105,6 @@ def http(method, url, token, body=None, ctype=None):
     save(world)
     if token == os.environ.get("REJECTED"):
         return 401, {}
-    # result_info as Cloudflare pages a list, for every request whose URL holds a key of world["result_info"].
-    # A count of "rows" is the number of rows returned.
     info = next((info for key, info in world.get("result_info", {}).items() if key in url), None)
 
     def found(result):
@@ -138,7 +127,6 @@ def http(method, url, token, body=None, ctype=None):
             return 404, {}
         if path.endswith("/settings"):
             return found({"bindings": [{"type": "d1", "name": "ACCOUNTS_DB", "id": worker["db"]}]})
-        # Newest first, as Cloudflare documents, unless a test lists them itself.
         return found({"deployments": worker.get("deployments") or [
             {"versions": [{"version_id": worker["version"], "percentage": 100}]}]})
     if path == "workers/domains":
@@ -153,7 +141,7 @@ def http(method, url, token, body=None, ctype=None):
     if path.startswith("zones/") and path.endswith("/workers/routes"):
         response = found([route for route in world["routes"] if zone_of(route["pattern"]) == path.split("/")[1]])
         if "--publish" in sys.argv:
-            drift("publish routes read")  # Seen from the next read on.
+            drift("publish routes read")
         return response
     if method == "POST" and path == "d1/database":
         fail_if("create")
@@ -174,14 +162,14 @@ def api_smoke(url, sha, attempts=12):
 
 def npm(args):
     if args != ["run", "build"]:
-        drift("web handoff")  # Inside Wrangler, after the release's last read and before the upload.
+        drift("web handoff")
         world = load()
-        if world["api_published"]:  # Not the binding target, which goes up before the API.
+        if world["api_published"]:
             fail_if("web-publish")
         uploaded(world, WEB, f"web-{len(world['writes'])}")
         write(world, "web upload")
         drift("web upload")
-        # Wrangler in CI replaces whatever holds a hostname it is given.
+        # Wrangler without a TTY replaces whatever holds a hostname it is given.
         if "--domain" in args:
             write_domain(args[args.index("--domain") + 1], WEB, True, True)
 
@@ -221,7 +209,7 @@ def main():
             sys.argv = args[args.index(script):]
             try:
                 release.main()
-            except RuntimeError as error:  # What the script's own entry point does.
+            except RuntimeError as error:
                 sys.exit(str(error))
         elif script.endswith("smoke-web.py"):
             fail_if("web-smoke")

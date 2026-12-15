@@ -31,17 +31,12 @@ def cloudflare(method, path, body=None, *, statuses=(200,), secret="CLOUDFLARE_A
     status, envelope = http(method, f"{base}/{path}", os.environ[secret], body)
     if status not in statuses:
         raise RuntimeError(f"Cloudflare {method} {path} returned HTTP {status} with the secret {secret}")
-    if status == 200 and not whole(envelope.get("result_info"), envelope.get("result")):
+    if status == 200 and not holds_every_row(envelope.get("result_info"), envelope.get("result")):
         raise RuntimeError(f"Cloudflare {method} {path} returned part of a list, so it cannot be checked")
     return status, envelope.get("result")
 
 
-def whole(info, result):
-    """Whether a list holds every row, as far as its result_info says. No later page is fetched, so a cursor,
-    a page after the first, more than one page or a count the rows do not match means part of a list.
-
-    Only lists are checked. Of the deployments, which come as an object, the release reads the first.
-    """
+def holds_every_row(info, result):
     if not isinstance(info, dict) or not isinstance(result, list):
         return True
     pages, counts = (info.get("page"), info.get("total_pages")), (info.get("count"), info.get("total_count"))
@@ -97,10 +92,13 @@ def note(message):
 def create_database(name):
     _, created = cloudflare("POST", "d1/database", {"name": name}, statuses=(200, 201), secret=api_secret())
     database_id = str(uuid.UUID(created["uuid"]))
-    # The workflow adds this to the journal even when the release fails, so a retry is held to it.
-    Path(os.environ["RUNNER_TEMP"], "release-database").write_text(database_id)
+    keep_for_retries(database_id)
     note(f"Created production D1 database {name} ({database_id}).")
     return database_id
+
+
+def keep_for_retries(database_id):
+    Path(os.environ["RUNNER_TEMP"], "release-database").write_text(database_id)
 
 
 def require_production_workflow(env, sha):
@@ -113,7 +111,6 @@ def require_production_workflow(env, sha):
 
 
 def missing_settings(env):
-    """Every production secret and variable the release needs that is blank or malformed."""
     missing = []
     if not env.get("CLOUDFLARE_API_TOKEN"):
         missing.append("secret CLOUDFLARE_API_TOKEN is blank")
@@ -136,13 +133,11 @@ def missing_settings(env):
 
 
 def api_secret():
-    """The API publishes with its own secret, or with the web one when it has none."""
     dedicated = "CORE_API_CLOUDFLARE_API_TOKEN"
     return dedicated if os.environ.get(dedicated) else "CLOUDFLARE_API_TOKEN"
 
 
 def inspect(sha, journal):
-    """Check the settings and what production holds now. Sends only reads."""
     env = dict(os.environ)
     if missing := missing_settings(env):
         raise SystemExit("The production environment is not ready:\n" + "\n".join(f"- {item}" for item in missing))
@@ -169,7 +164,6 @@ def journal_from_workflow():
 
 
 def plan(sha, path):
-    """Record what production holds before this release, for the drift check and for recovery."""
     journal = journal_from_workflow()
     _, web, api, live, kind = inspect(sha, journal)
     before = f"db={live.database or 'new'} web={live.web or 'none'} api={live.api or 'none'}"
@@ -190,8 +184,7 @@ def plan(sha, path):
              "then the web Worker. Keep the database.")
 
 
-def deployed(service, command, **kwargs):
-    """Runs a command that deploys the Worker, and returns the version ID Wrangler reports for it."""
+def run_deploy(service, command, **kwargs):
     with tempfile.TemporaryDirectory() as folder:
         output = Path(folder, "wrangler-output.json")
         env = kwargs.pop("env", os.environ) | {"WRANGLER_OUTPUT_FILE_PATH": str(output)}
@@ -209,16 +202,12 @@ def web_script(step, *args):
 
 
 def upload_web(web, before_upload):
-    """Runs the web checks, then before_upload(), then hands the upload they prepared to Wrangler.
-
-    The checks include network lookups, so they finish before the last read of production, not after it.
-    """
     with tempfile.TemporaryDirectory() as folder:
         prepared = Path(folder, "upload")
         web_script("prepare", str(prepared))
         command = prepared.read_text().split("\0")[:-1]
     before_upload()
-    return deployed(web.service, command, cwd=ROOT)
+    return run_deploy(web.service, command, cwd=ROOT)
 
 
 def described(version):
@@ -226,9 +215,9 @@ def described(version):
 
 
 def attach(target):
-    """Gives a free hostname to the Worker. With every override off, Cloudflare is left to refuse a taken one.
-
-    This is the request Wrangler sends, without the overrides it turns on whenever it cannot ask a person.
+    """Wrangler sends this request too, but with stdout not a TTY it sets override_existing_origin and
+    override_existing_dns_record, taking a hostname from another Worker or DNS record. With every override
+    off, the request leaves Cloudflare to refuse a taken hostname.
     """
     cloudflare("PUT", f"workers/scripts/{target.service}/domains/records", {
         "override_scope": False, "override_existing_origin": False, "override_existing_dns_record": False,
@@ -237,55 +226,47 @@ def attach(target):
 
 
 def publish(sha, path):
-    """Migrate, publish the API, then publish the web shell, and verify both hostnames."""
     planned = json.loads(Path(path).read_text())
     config, web, api, live, _ = inspect(sha, journal_from_workflow())
     if planned["sha"] != sha or planned["live"] != asdict(live):
         raise SystemExit(f"Production changed since this release was planned. Planned {planned['live']}, "
                          f"found {asdict(live)}. Nothing was written.")
     attached = {api: live.api_attached, web: live.web_attached}
-    # The version each Worker should run: what planning read, then what this release uploaded.
-    running = {web: live.web, api: live.api}
-    # Nothing may route to a Worker that had no deployment at planning until the release deploys it, and
-    # nothing to the web Worker until the API passes.
-    unreachable = [target for target, version in running.items() if version is None]
+    expected_versions = {web: live.web, api: live.api}
+    unreachable = [target for target, version in expected_versions.items() if version is None]
 
-    def recheck():
-        """Stops on a competing owner, route or record on either hostname, a lost attachment, anything that
-        routes to an unreachable Worker in either hostname's zone, or a Worker running another version."""
+    def check_unchanged():
         now = release_state.attachments(read, (web, api), unreachable)
         for target, held in attached.items():
             if held and not now[target]:
                 raise SystemExit(f"{target.host} is no longer attached to {target.service}.")
-        for target, version in running.items():
+        for target, version in expected_versions.items():
             if (found := release_state.deployed_version(read, target)) != version:
                 raise SystemExit(f"{target.service} has {described(found)} where this release expected "
                                  f"{described(version)}. Another change reached it, so nothing more is written.")
 
     def claim(target):
         if not attached[target]:
-            recheck()
+            check_unchanged()
             attach(target)
             attached[target] = True
 
     if live.web is None:
-        # The API binds the web Worker, so it must exist, and nothing may route to it yet. An existing one is
-        # left alone until the API passes.
-        running[web] = upload_web(web, before_upload=recheck)
+        expected_versions[web] = upload_web(web, before_upload=check_unchanged)
     name = config["d1_databases"][0]["database_name"]
     database_id = live.database or create_database(name)
-    recheck()
-    running[api] = deploy(config, database_id, token=os.environ[api.secret], before_upload=recheck)
+    check_unchanged()
+    expected_versions[api] = deploy(config, database_id, token=os.environ[api.secret],
+                                    before_upload=check_unchanged)
     unreachable = [target for target in unreachable if target is web]
     claim(api)
     smoke(f"https://{api.host}", sha, attempts=60)
     unreachable = []
-    running[web] = upload_web(web, before_upload=recheck)
+    expected_versions[web] = upload_web(web, before_upload=check_unchanged)
     claim(web)
     web_script("smoke")
     smoke(f"https://{api.host}", sha)
-    # The smoke checks show the commit, not that this upload still serves it. Only the uploads count.
-    expected = release_state.Live(running[web], running[api], True, True, database_id)
+    expected = release_state.Live(expected_versions[web], expected_versions[api], True, True, database_id)
     found = release_state.observe(read, web, api, name, "", database_id)
     if changed := [f"{key} is {value}, not {asdict(expected)[key]}"
                    for key, value in asdict(found).items() if value != asdict(expected)[key]]:
@@ -294,7 +275,7 @@ def publish(sha, path):
 
 
 def deploy(config, database_id, *, token=None, dry_run=False, before_upload=lambda: None):
-    # Wrangler in CI replaces whatever holds a hostname it is given, so it gets none. See attach().
+    # Wrangler without a TTY replaces whatever holds a hostname it is given, so it gets none. See attach().
     config = {key: value for key, value in config.items() if key not in ("route", "routes")}
     database = config["d1_databases"][0]
     database["database_id"] = str(uuid.UUID(database_id))
@@ -314,7 +295,7 @@ def deploy(config, database_id, *, token=None, dry_run=False, before_upload=lamb
             cwd=API, env=env, check=True,
         )
         before_upload()
-        return deployed(config["name"], [WRANGLER, "deploy", "--no-bundle", *args], cwd=API, env=env)
+        return run_deploy(config["name"], [WRANGLER, "deploy", "--no-bundle", *args], cwd=API, env=env)
 
 
 def smoke_request(url):

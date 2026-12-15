@@ -28,7 +28,6 @@ OTHER = "aaaaaaaa-2222-4333-8444-555555555555"
 FIRST_WRITES = ["web upload", "create database", "migrate to 14", "api publish", "attach api", "web upload",
                 "attach web"]
 UPGRADE_WRITES = ["migrate to 14", "api publish", "web upload"]
-# Runs one real journal function against an in-memory list of commit statuses.
 JOURNAL = """
 const [file, action, saved, run] = process.argv.slice(1);
 const statuses = JSON.parse(saved);
@@ -132,8 +131,6 @@ class HostnameRequestTest(unittest.TestCase):
 
 
 class Account:
-    """One synthetic Cloudflare account, its release journal and a checkout to release from."""
-
     def __init__(self, directory, live=False):
         self.tree = Path(directory)
         for file in FILES:
@@ -185,9 +182,8 @@ class Account:
         return self.command(["bash", "scripts/release-deploy.sh", phase], RELEASE_JOURNAL=self.journal(), **env)
 
     def release(self, between=None, **env):
-        """The workflow's steps: plan and build, open the journal entry, publish, record, close."""
         self.run += 1
-        (self.tree / "release-database").unlink(missing_ok=True)  # Every run gets a fresh runner.
+        (self.tree / "release-database").unlink(missing_ok=True)
         self.world["api_published"] = False
         self.world.pop("lookups_fail", None)
         self.world.pop("drifted", None)
@@ -273,7 +269,7 @@ class ReleaseFlowTest(unittest.TestCase):
         account = self.account(live=True)
         code, _ = account.release(FAULT="web-smoke")
         self.assertNotEqual(code, 0)
-        for entry in account.statuses:  # An entry from an earlier month still counts.
+        for entry in account.statuses:
             entry["context"] = "release / production 2000-01"
         self.assertEqual((account.open_entry()["web"], account.open_entry()["api"]), ("web-old", "api-old"))
 
@@ -485,8 +481,6 @@ class ReleaseFlowTest(unittest.TestCase):
                              "no readable deployment")
 
     def test_a_route_to_a_worker_with_no_deployment_stops_a_retry_before_any_write(self):
-        # Each Worker's own zone, the other hostname's zone, and both again for a route that appears only
-        # after the publish step's first route read.
         for service, own, other, fault in ((WEB, "example.test", "riaklo.com", "migrate"),
                                            (API, "riaklo.com", "example.test", "attach-api")):
             for hide in ("gone", "unreadable"):
@@ -540,8 +534,7 @@ class ReleaseFlowTest(unittest.TestCase):
                 self.assertEqual(account.world["writes"], writes)
                 self.assertIsNotNone(account.open_entry())
 
-    def failed_bootstrap(self, hide):
-        """A first release that stopped at migration 11, then lost sight of its web Worker."""
+    def stopped_first_release_without_web(self, hide):
         account = self.account()
         account.release(FAULT="migrate")
         if hide == "gone":
@@ -551,14 +544,12 @@ class ReleaseFlowTest(unittest.TestCase):
         return account, account.open_entry()
 
     def test_a_restoration_during_the_web_checks_stops_the_early_upload(self):
-        # The support DNS check and the other web checks are slow, so routing is read after them. Whatever
-        # appears meanwhile stops the release: the site, the database and the open entry stay as they were.
         for kind, name, hide in (("restored", f"{WEB}@{SITE}", "gone"),
                                  ("attached", f"{WEB}@{SITE}", "unreadable"),
                                  ("routed", f"{WEB}@sibling.example.test", "unreadable"),
                                  ("routed", f"{WEB}@sibling.riaklo.com", "unreadable")):
             with self.subTest(kind=kind, name=name):
-                account, entry = self.failed_bootstrap(hide)
+                account, entry = self.stopped_first_release_without_web(hide)
                 site = {"version": f"{WEB}-restored"} if kind == "restored" else account.world["workers"][WEB]
                 writes, databases = list(account.world["writes"]), json.dumps(account.world["databases"])
                 code, output = account.release(CORE_API_RELEASE_RESUME=entry["run"],
@@ -570,7 +561,6 @@ class ReleaseFlowTest(unittest.TestCase):
                 self.assertNotIn(API, account.world["workers"])
                 self.assertEqual(json.dumps(account.world["databases"]), databases)
                 self.assertEqual(account.open_entry(), entry)
-                # Once the web Worker reads as deployed, the same entry finishes, API first.
                 account.world["unreadable"] = []
                 code, output = account.release(CORE_API_RELEASE_RESUME=entry["run"])
                 self.assertEqual(code, 0, output)
@@ -583,9 +573,6 @@ class ReleaseFlowTest(unittest.TestCase):
                                  ["migrate to 14", "api publish", "attach api", "web upload", *attach])
 
     def test_a_worker_changed_during_a_release_keeps_its_version_and_stops_the_release(self):
-        # One deployment by someone else, under the same hostname or none: after an upgrade's API, during its
-        # migration, after a first release's own uploads, and on a retry whose web Worker was gone. The
-        # release reads it after its checks, writes nothing more and keeps its entry open.
         published = FIRST_WRITES[:5]
         for live, point, service, writes, retry in (
                 (True, "support check", WEB, ["migrate to 14", "api publish"], UPGRADE_WRITES),
@@ -596,7 +583,7 @@ class ReleaseFlowTest(unittest.TestCase):
                                                   "attach web"])):
             with self.subTest(live=live, point=point, service=service):
                 if live is None:
-                    account, entry = self.failed_bootstrap("gone")
+                    account, entry = self.stopped_first_release_without_web("gone")
                     env = {"CORE_API_RELEASE_RESUME": entry["run"]}
                 else:
                     account, env = self.account(live=live), {}
@@ -613,7 +600,6 @@ class ReleaseFlowTest(unittest.TestCase):
                 self.assertIsNotNone(entry)
                 if live:
                     self.assertEqual((entry["web"], entry["api"]), ("web-old", "api-old"))
-                # Once whoever changed it is done, the same entry finishes from what production holds now.
                 done = len(account.world["writes"])
                 code, output = account.release(CORE_API_RELEASE_RESUME=entry["run"])
                 self.assertEqual(code, 0, output)
@@ -622,13 +608,11 @@ class ReleaseFlowTest(unittest.TestCase):
                 self.assertEqual(account.world["writes"][done:], retry)
 
     def test_a_change_inside_wrangler_is_overwritten_but_stops_the_release_before_the_api(self):
-        # No read can cover the time between handing the upload to Wrangler and Cloudflare taking it. What
-        # changes then is replaced, and the next read stops the release before anything else is written.
         for point, kind, name, hide in (("web handoff", "restored", f"{WEB}@{SITE}", "gone"),
                                         ("web upload", "attached", f"{WEB}@{SITE}", "unreadable"),
                                         ("web handoff", "routed", f"{WEB}@sibling.riaklo.com", "unreadable")):
             with self.subTest(point=point, kind=kind, name=name):
-                account, entry = self.failed_bootstrap(hide)
+                account, entry = self.stopped_first_release_without_web(hide)
                 writes, databases = list(account.world["writes"]), json.dumps(account.world["databases"])
                 code, output = account.release(CORE_API_RELEASE_RESUME=entry["run"], DRIFT=f"{point}|{kind}|{name}")
                 self.assertNotEqual(code, 0)
@@ -639,8 +623,6 @@ class ReleaseFlowTest(unittest.TestCase):
                 self.assertEqual(account.open_entry(), entry)
 
     def test_a_deployment_list_that_contradicts_its_order_stops_before_any_write(self):
-        # Cloudflare lists the deployment that takes traffic first. A newer one further down, or dates that
-        # cannot be compared, leave the current version and the rollback point unclear.
         def listed(service, *dates):
             def change(world):
                 current = world["workers"][service]["version"]
@@ -676,7 +658,6 @@ class ReleaseFlowTest(unittest.TestCase):
         self.assertEqual(account.world["writes"], UPGRADE_WRITES)
 
     def test_a_list_that_says_more_rows_follow_stops_before_any_write(self):
-        # A later page, more than one page, or a count the rows do not match: any of them leaves rows unread.
         more = ({"cursor": "next"}, {"cursors": {"after": "next"}}, {"page": 1, "total_pages": 2},
                 {"page": 1, "per_page": 20, "count": "rows", "total_count": 21}, {"total_pages": 2},
                 {"page": 2, "total_pages": 2}, {"page": 2}, {"count": 7})

@@ -8,7 +8,6 @@ plan="${RUNNER_TEMP:?}/release-plan.json"
 
 case "${1:?missing release phase}" in
   build)
-    # Refuses a wrong workflow run, then reads production. Nothing is written in this phase.
     python3 -B .github/scripts/deploy_core_api.py --plan "$plan"
     (cd workers/api && worker-build --release . --locked)
     python3 -B .github/scripts/wasm_budget.py check

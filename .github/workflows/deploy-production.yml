@@ -26,7 +26,6 @@ jobs:
       statuses: write
     environment:
       name: production
-    # Settings only. Secrets reach just the two release steps.
     env:
       CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
       CF_WEB_ANALYTICS_TOKEN: ${{ vars.CF_WEB_ANALYTICS_TOKEN }}

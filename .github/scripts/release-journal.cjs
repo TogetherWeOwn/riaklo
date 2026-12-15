@@ -1,10 +1,3 @@
-// The production release journal: commit statuses on the repository's first commit, which every
-// later commit reaches. A release adds "pending" before its first write and "success" once both
-// hostnames are verified. The oldest pending entry since the last success still describes
-// production from before anything unfinished touched it, however many retries follow. A database
-// that release created is added to the journal, so every retry is held to the same one.
-// The hostnames go in the run link's query, because a description holds only 140 characters.
-// GitHub keeps 1,000 statuses per commit and context, so each month gets its own context.
 const { existsSync, readFileSync } = require("node:fs");
 
 const ANCHOR = "282e0a621925426acc1ec62d807445accb8e5e5c";
@@ -47,9 +40,11 @@ async function record({ github, context }, state, description, hosts) {
   await github.rest.repos.createCommitStatus({
     ...context.repo,
     sha: ANCHOR,
+    // GitHub keeps at most 1,000 statuses per commit and context.
     context: `${CONTEXT} ${new Date().toISOString().slice(0, 7)}`,
     state,
     description,
+    // A status description holds at most 140 characters, so the hostnames ride in the link.
     target_url: hosts ? `${run}?${new URLSearchParams(hosts)}` : run,
   });
 }

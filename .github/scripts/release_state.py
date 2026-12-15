@@ -1,5 +1,3 @@
-"""What production holds now, and whether a release may write to it. Sends only GETs."""
-
 from dataclasses import dataclass
 from datetime import datetime
 from fnmatch import fnmatch
@@ -9,7 +7,6 @@ import uuid
 
 @dataclass(frozen=True)
 class Target:
-    """One public Worker: its name, its only hostname and the secret that publishes it."""
     service: str
     host: str
     secret: str
@@ -17,11 +14,11 @@ class Target:
 
 @dataclass(frozen=True)
 class Live:
-    web: str | None  # deployed version; None when the Worker does not exist
+    web: str | None
     api: str | None
-    web_attached: bool  # the hostname already routes to this Worker
+    web_attached: bool
     api_attached: bool
-    database: str | None  # verified D1 ID; None only when the release may create it
+    database: str | None
 
 
 def stop(message):
@@ -29,13 +26,6 @@ def stop(message):
 
 
 def deployed_version(read, target):
-    """The version that takes all traffic, or None when the deployment reads as missing.
-
-    Cloudflare lists the deployment that takes traffic first, so later pages do not matter. A list whose
-    dates say otherwise stops the release. A missing deployment does not show that nothing routes to the
-    Worker. attachments() checks that.
-    https://developers.cloudflare.com/api/resources/workers/subresources/scripts/subresources/deployments/methods/list/
-    """
     status, result = read(target.secret, f"workers/scripts/{target.service}/deployments", statuses=(200, 404))
     if status == 404:
         return None
@@ -44,6 +34,8 @@ def deployed_version(read, target):
     if len(deployments) > 1 and not newest_first(deployments):
         stop(f"{target.service} lists a deployment newer than the first, or one without a comparable date, so "
              "the version that takes traffic is unclear.")
+    # "The first deployment in the list is the latest deployment actively serving traffic."
+    # https://developers.cloudflare.com/api/resources/workers/subresources/scripts/subresources/deployments/methods/list/
     versions = deployments[0]["versions"]
     if len(versions) != 1 or versions[0]["percentage"] != 100:
         stop(f"{target.service} is split between versions. Finish that deployment before releasing.")
@@ -61,7 +53,6 @@ def newest_first(deployments):
 
 
 def bound_database(read, api):
-    """The D1 ID that the deployed API Worker's ACCOUNTS_DB binding points at."""
     _, settings = read(api.secret, f"workers/scripts/{api.service}/settings")
     for binding in settings["bindings"]:
         if binding.get("type") == "d1" and binding.get("name") == "ACCOUNTS_DB":
@@ -71,7 +62,6 @@ def bound_database(read, api):
 
 
 def database(read, secret, name, bound, pinned, recorded):
-    """The one database this release may use, identified by ID and never adopted by name."""
     sources = {"ACCOUNTS_DB is bound to": bound, "CORE_API_D1_ID is": pinned,
                "the unfinished release used": recorded}
     known = {source: str(uuid.UUID(value)) for source, value in sources.items() if value}
@@ -94,9 +84,9 @@ def database(read, secret, name, bound, pinned, recorded):
 
 
 def route_covers(pattern, host):
-    """Whether a zone route can take any request for the host, whatever its scheme or path.
+    """A Cloudflare route host starting with * matches the host itself and any characters before it.
 
-    https://developers.cloudflare.com/workers/configuration/routing/routes/#matching-behavior
+    https://developers.cloudflare.com/workers/configuration/routing/routes/
     """
     pattern = pattern.lower().removeprefix("https://").removeprefix("http://")
     return fnmatch(host.lower(), pattern.split("/")[0])
@@ -112,19 +102,13 @@ def zone_of(read, target):
 
 
 def attachments(read, targets, unreachable):
-    """Whether each hostname routes to its own Worker, from every route, Custom Domain and record read now.
-
-    Stops when publishing would take a hostname from anything else, and when anything routes to a Worker
-    in `unreachable`: one that had no readable deployment, until the release attaches its hostname. Every
-    route in the zones of both hostnames counts, because a route in either can reach either Worker.
-    """
     def reaches(names, service):
         if names:
             stop(f"{', '.join(names)} routes to {service}, which had no readable deployment when this "
                  "release was planned.")
 
     zones = {target: zone_of(read, target) for target in targets}
-    secrets = {}  # One read per zone, with the secret of the first hostname in it.
+    secrets = {}
     for target, zone in zones.items():
         secrets.setdefault(zone, target.secret)
     routes = [route for zone, secret in secrets.items() for route in read(secret, f"zones/{zone}/workers/routes")[1]]
@@ -154,7 +138,6 @@ def attachments(read, targets, unreachable):
 
 
 def observe(read, web, api, database_name, pinned, recorded):
-    """Both Workers, both hostnames and the database. Stops when the reads disagree."""
     versions = {target: deployed_version(read, target) for target in (web, api)}
     held = attachments(read, (web, api), [target for target in (web, api) if versions[target] is None])
     bound = bound_database(read, api) if versions[api] else None
@@ -168,7 +151,6 @@ def observe(read, web, api, database_name, pinned, recorded):
 
 
 def decide(live, journal, resume, hosts):
-    """'first', 'upgrade' or 'resume'. Anything else stops the release before it writes."""
     if opened := journal["open"]:
         original = (opened.get("web_host"), opened.get("api_host"))
         if original != hosts:
