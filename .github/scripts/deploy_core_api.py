@@ -254,7 +254,9 @@ def publish(sha, path):
     if live.web is None:
         expected_versions[web] = upload_web(web, before_upload=check_unchanged)
     name = config["d1_databases"][0]["database_name"]
-    database_id = live.database or create_database(name)
+    if not (database_id := live.database):
+        check_unchanged()
+        database_id = create_database(name)
     check_unchanged()
     expected_versions[api] = deploy(config, database_id, token=os.environ[api.secret],
                                     before_upload=check_unchanged)
