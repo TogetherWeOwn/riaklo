@@ -109,6 +109,7 @@ fn presigns_encoded_path_and_port_without_sending_a_request() {
             KEY,
             Duration::from_secs(86_400),
             UNIX_EPOCH + Duration::from_secs(1_369_353_600),
+            None,
         )
         .unwrap();
     assert_eq!(url.path(), PATH);
@@ -124,6 +125,11 @@ fn presigns_encoded_path_and_port_without_sending_a_request() {
     assert!(client
         .presign_get(BUCKET, KEY, Duration::from_secs(1))
         .is_ok());
+    let download = client
+        .presign_get_no_store(BUCKET, KEY, Duration::from_secs(1))
+        .unwrap();
+    let query: std::collections::BTreeMap<_, _> = download.query_pairs().collect();
+    assert_eq!(query["X-Amz-SignedHeaders"], "cache-control;host");
     for expiry in [
         Duration::ZERO,
         Duration::from_millis(1500),
