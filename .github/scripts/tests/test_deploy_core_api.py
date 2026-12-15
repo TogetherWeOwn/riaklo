@@ -44,6 +44,20 @@ const journal = require(file);
 })();
 """
 
+READER = """
+const [file, saved, main, sha, fail] = process.argv.slice(1);
+const github = {
+  rest: { git: { getRef: async () => ({ data: { object: { sha: main } } }) }, repos: {} },
+  paginate: async () => {
+    if (fail) throw new Error("HTTP 403 listing commit statuses");
+    return JSON.parse(saved);
+  },
+};
+const core = { exportVariable: (name, value) => console.log(JSON.stringify({ [name]: value })) };
+require(file).read({ github, context: { repo: { owner: "o", repo: "r" }, sha }, core })
+  .catch((error) => { console.error(error.message); process.exit(1); });
+"""
+
 
 def git(*args):
     return subprocess.check_output(["git", *args], cwd=ROOT, text=True).strip()
@@ -915,6 +929,29 @@ class InspectionJournalTest(unittest.TestCase):
         account = self.account(live=True)
         account.statuses = []
         self.passes(account, "upgrade release", ready=False)
+
+    @staticmethod
+    def workflow_journal(account, main="abc", fail=""):
+        """The workflow's journal read step. When it fails, RELEASE_JOURNAL stays unset for the preflight."""
+        result = subprocess.run(["node", "-e", READER, str(ROOT / ".github/scripts/release-journal.cjs"),
+                                 json.dumps(account.statuses), main, "abc", fail], capture_output=True, text=True)
+        if result.returncode:
+            return "", result.stderr
+        return json.loads(result.stdout)["RELEASE_JOURNAL"], ""
+
+    def test_the_workflow_journal_read_feeds_the_inspection_and_a_failed_read_refuses(self):
+        account = self.account()
+        account.release(FAULT="attach-web")
+        entry = account.open_entry()
+        self.unwind(account)
+        journal, _ = self.workflow_journal(account)
+        self.assertEqual(json.loads(journal), json.loads(account.journal()))
+        self.stops(account, "did not finish", journal, CORE_API_D1_ID=entry["db"])
+        for main, fail, why in (("def", "", "main has moved"), ("abc", "1", "HTTP 403")):
+            with self.subTest(why=why):
+                journal, error = self.workflow_journal(account, main=main, fail=fail)
+                self.assertIn(why, error)
+                self.stops(account, "readable release journal", journal, CORE_API_D1_ID=entry["db"])
 
     def test_the_inspection_workflow_reads_the_journal_with_read_only_permissions(self):
         steps = (ROOT / ".github/workflows/core-prod-inspect.yml").read_text()
