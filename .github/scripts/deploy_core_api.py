@@ -158,9 +158,29 @@ def inspect(sha, journal):
 
 
 def journal_from_workflow():
-    if not os.environ.get("RELEASE_JOURNAL"):
-        raise SystemExit("The workflow did not supply the release journal, so nothing may be written.")
-    return json.loads(os.environ["RELEASE_JOURNAL"])
+    """The journal summary the workflow read from GitHub. A missing or malformed one is unknown history, never
+    an empty one."""
+    try:
+        journal = json.loads(os.environ.get("RELEASE_JOURNAL") or "null")
+        opened = journal["open"]
+        if not isinstance(journal["released"], bool) or not (opened is None or str(opened.get("run", "")).strip()):
+            raise TypeError
+    except (AttributeError, KeyError, TypeError, ValueError):
+        raise SystemExit("The workflow did not supply a readable release journal, so production history is "
+                         "unknown. Nothing was inspected and nothing may be written.") from None
+    return journal
+
+
+def inspection_verdict(sha, kind, journal):
+    """Only a closed release over a deployed pair clears consumers. A resume is recovery, not readiness."""
+    if kind == "resume":
+        return (f"Inspection passed at {sha}: resume of run {journal['open']['run']}, a recovery. Its journal "
+                "entry stays open until the resumed release closes it. Consumer ready: no.")
+    if kind == "upgrade" and journal["released"]:
+        return (f"Inspection passed at {sha}: upgrade release. The journal's last release closed and none is "
+                "unfinished. Consumer ready: yes.")
+    reason = "no release has closed yet" if kind == "first" else "no release in the journal closed over this pair"
+    return f"Inspection passed at {sha}: {kind} release. Consumer ready: no, {reason}."
 
 
 def plan(sha, path):
@@ -350,9 +370,8 @@ def main():
     args = parser.parse_args()
     sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
     if args.preflight:
-        kind = inspect(sha, {"released": False, "open": None})[-1]
-        note(f"Inspection passed at {sha}: {kind} release. The release journal was not read "
-             "and nothing was changed.")
+        journal = journal_from_workflow()
+        note(inspection_verdict(sha, inspect(sha, journal)[-1], journal) + " Nothing was changed.")
         return
     if not args.dry_run:
         require_production_workflow(os.environ, sha)

@@ -793,18 +793,136 @@ class ReleaseFlowTest(unittest.TestCase):
     def test_inspection_sends_only_reads_and_names_every_blank_setting(self):
         inspect = ["python3", "-B", ".github/scripts/deploy_core_api.py", "--preflight"]
         account = self.account(live=True)
-        code, output = account.command(inspect)
+        code, output = account.command(inspect, RELEASE_JOURNAL=account.journal())
         self.assertEqual(code, 0, output)
         self.assertEqual((account.world["calls"], account.world["writes"]), ([], []))
 
         blank = dict.fromkeys(("CLOUDFLARE_API_TOKEN", "CORE_API_CLOUDFLARE_API_TOKEN", "CLOUDFLARE_ACCOUNT_ID",
                                "WEB_URL", "CF_WEB_ANALYTICS_TOKEN"), "")
         account = self.account()
-        code, output = account.command(inspect, **blank)
+        code, output = account.command(inspect, RELEASE_JOURNAL=account.journal(), **blank)
         self.assertNotEqual(code, 0)
         for name in blank:
             self.assertIn(name, output)
         self.assertEqual(account.world["reads"], [])
+
+
+class InspectionJournalTest(unittest.TestCase):
+    """The read-only inspection agrees with the production journal. Unknown history is never empty history, a
+    resume is recovery, and only a closed release over a deployed pair clears consumers."""
+
+    def account(self, **kwargs):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        return Account(directory.name, **kwargs)
+
+    def inspect(self, account, journal=None, **env):
+        before = (len(account.world["calls"]), len(account.world["writes"]), json.dumps(account.statuses))
+        code, output = account.command(["python3", "-B", ".github/scripts/deploy_core_api.py", "--preflight"],
+                                       RELEASE_JOURNAL=account.journal() if journal is None else journal, **env)
+        after = (len(account.world["calls"]), len(account.world["writes"]), json.dumps(account.statuses))
+        self.assertEqual(after, before, "the inspection must only read")
+        return code, output
+
+    def passes(self, account, verdict, ready, **env):
+        code, output = self.inspect(account, **env)
+        self.assertEqual(code, 0, output)
+        self.assertIn(f": {verdict}", output)
+        self.assertIn(f"Consumer ready: {'yes' if ready else 'no'}", output)
+
+    def stops(self, account, reason, journal=None, **env):
+        code, output = self.inspect(account, journal, **env)
+        self.assertNotEqual(code, 0, output)
+        self.assertIn(reason, output)
+        self.assertNotIn("Inspection passed", output)
+
+    @staticmethod
+    def unwind(account):
+        """docs/operations/03_release.md, undo a first release: hostnames, then the API, then the web Worker."""
+        account.world["domains"] = {}
+        account.world["workers"].pop(API, None)
+        account.world["workers"].pop(WEB, None)
+
+    def test_a_missing_or_unreadable_journal_is_never_empty_history(self):
+        for journal in ("", "null", "not json", "{}", '{"released": false}', '{"released": "no", "open": null}',
+                        '{"released": false, "open": {"db": "new"}}', '{"released": false, "open": "101"}'):
+            with self.subTest(journal=journal):
+                account = self.account()
+                self.stops(account, "readable release journal", journal)
+                self.assertEqual(account.world["reads"], [])
+
+    def test_a_real_first_release_does_not_clear_consumers(self):
+        self.passes(self.account(), "first release", ready=False)
+
+    def test_an_unfinished_launch_passes_only_as_its_named_resume(self):
+        account = self.account()
+        account.release(FAULT="migrate")
+        entry = account.open_entry()
+        self.assertNotEqual(entry["db"], "new")
+        self.stops(account, f"set CORE_API_RELEASE_RESUME to {entry['run']}")
+        self.stops(account, "did not finish", CORE_API_RELEASE_RESUME="999")
+        self.passes(account, f"resume of run {entry['run']}", ready=False, CORE_API_RELEASE_RESUME=entry["run"])
+
+    def test_an_unfinished_launch_that_lost_its_database_identity_adopts_nothing(self):
+        account = self.account()
+        account.release(FAULT="migrate")
+        account.statuses = account.statuses[:1]  # the runner was lost before the journal recorded the database
+        entry = account.open_entry()
+        self.assertEqual(entry["db"], "new")
+        (database,) = account.world["databases"]
+        self.stops(account, "nothing identifies it as this service's", CORE_API_RELEASE_RESUME=entry["run"])
+        self.passes(account, f"resume of run {entry['run']}", ready=False, CORE_API_RELEASE_RESUME=entry["run"],
+                    CORE_API_D1_ID=database)
+
+    def test_a_partial_attachment_is_recovery_not_readiness(self):
+        account = self.account()
+        account.release(FAULT="attach-web")
+        self.assertEqual(account.world["domains"], {ACCOUNT: API})
+        entry = account.open_entry()
+        self.stops(account, "did not finish")
+        self.passes(account, f"resume of run {entry['run']}", ready=False, CORE_API_RELEASE_RESUME=entry["run"])
+        self.stops(account, "partly deployed", journal='{"released": false, "open": null}')
+
+    def test_an_unwound_first_release_is_not_a_first_release(self):
+        account = self.account()
+        account.release(FAULT="attach-web")
+        entry = account.open_entry()
+        self.unwind(account)
+        self.stops(account, "did not finish", CORE_API_D1_ID=entry["db"])
+        self.passes(account, f"resume of run {entry['run']}", ready=False, CORE_API_RELEASE_RESUME=entry["run"])
+
+    def test_a_closed_release_whose_workers_are_gone_stops(self):
+        account = self.account()
+        code, output = account.release()
+        self.assertEqual(code, 0, output)
+        (database,) = account.world["databases"]
+        self.unwind(account)
+        self.stops(account, "A release succeeded before but its Workers are gone", CORE_API_D1_ID=database)
+
+    def test_only_a_healthy_upgrade_clears_consumers(self):
+        self.passes(self.account(live=True), "upgrade release", ready=True)
+
+    def test_an_open_entry_over_a_working_pair_clears_nothing(self):
+        account = self.account(live=True)
+        code, _ = account.release(FAULT="web-smoke")
+        self.assertNotEqual(code, 0)
+        self.assertEqual(account.world["domains"], {SITE: WEB, ACCOUNT: API})
+        entry = account.open_entry()
+        self.stops(account, "did not finish")
+        self.passes(account, f"resume of run {entry['run']}", ready=False, CORE_API_RELEASE_RESUME=entry["run"])
+
+    def test_a_deployed_pair_without_a_closed_release_does_not_clear_consumers(self):
+        account = self.account(live=True)
+        account.statuses = []
+        self.passes(account, "upgrade release", ready=False)
+
+    def test_the_inspection_workflow_reads_the_journal_with_read_only_permissions(self):
+        steps = (ROOT / ".github/workflows/core-prod-inspect.yml").read_text()
+        order = ["inspect_production.py", "release-journal.cjs').read(", "deploy_core_api.py --preflight"]
+        self.assertEqual(sorted(order, key=steps.index), order)
+        self.assertIn("permissions:\n  contents: read\n  statuses: read\n\n", steps)
+        self.assertNotIn("write", steps)
+        self.assertIn("CORE_API_RELEASE_RESUME: ${{ vars.CORE_API_RELEASE_RESUME }}", steps)
 
 
 if __name__ == "__main__":
