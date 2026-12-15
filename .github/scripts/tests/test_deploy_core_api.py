@@ -526,10 +526,14 @@ class ReleaseFlowTest(unittest.TestCase):
                 self.assertEqual(account.world["routes"], unrelated)
 
     def test_a_route_to_a_worker_new_to_this_release_stops_it_before_the_next_upload(self):
-        for point, service, writes in (("web upload", WEB, FIRST_WRITES[:2]), ("migrate", API, FIRST_WRITES[:3])):
-            with self.subTest(service=service):
+        for point, kind, name, writes in (
+                ("web upload", "routed", f"{WEB}@secondary.riaklo.com", FIRST_WRITES[:2]),
+                ("migrate", "routed", f"{API}@secondary.riaklo.com", FIRST_WRITES[:3]),
+                ("migrate", "attached", f"{WEB}@{SITE}", FIRST_WRITES[:3])):
+            service = name.split("@")[0]
+            with self.subTest(kind=kind, name=name):
                 account = self.account()
-                code, output = account.release(DRIFT=f"{point}|routed|{service}@secondary.riaklo.com")
+                code, output = account.release(DRIFT=f"{point}|{kind}|{name}")
                 self.assertNotEqual(code, 0)
                 self.assertIn(f"routes to {service}", output)
                 self.assertEqual(account.world["writes"], writes)

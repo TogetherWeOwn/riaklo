@@ -48,6 +48,9 @@ def drift(point, host=None):
     elif kind == "routed":  # A route on another name to one of the release's Workers: "service@host".
         service, host = name.split("@")
         world["routes"].append({"pattern": f"https://{host}/*", "script": service})
+    elif kind == "attached":  # Someone else attaches a hostname to one of the release's Workers.
+        service, host = name.split("@")
+        world["domains"][host] = service
     elif kind == "lookup":
         world["lookups_fail"] = True
     elif kind == "unreadable":  # Its deployment reads 404 while everything else about it stays.

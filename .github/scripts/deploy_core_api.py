@@ -31,7 +31,19 @@ def cloudflare(method, path, body=None, *, statuses=(200,), secret="CLOUDFLARE_A
     status, envelope = http(method, f"{base}/{path}", os.environ[secret], body)
     if status not in statuses:
         raise RuntimeError(f"Cloudflare {method} {path} returned HTTP {status} with the secret {secret}")
+    if status == 200 and not whole(envelope.get("result_info"), envelope.get("result")):
+        raise RuntimeError(f"Cloudflare {method} {path} returned part of a list, so it cannot be checked")
     return status, envelope.get("result")
+
+
+def whole(info, result):
+    """Whether a response holds every row, as far as its result_info says. No later page is fetched."""
+    if not isinstance(info, dict):
+        return True
+    page, pages, total = info.get("page"), info.get("total_pages"), info.get("total_count")
+    return not (info.get("cursor") or (info.get("cursors") or {}).get("after")
+                or (isinstance(page, int) and isinstance(pages, int) and page < pages)
+                or (isinstance(total, int) and isinstance(result, list) and len(result) < total))
 
 
 def read(secret, path, *, statuses=(200,)):
@@ -183,7 +195,7 @@ def deployed(service, command, **kwargs):
         lines = output.read_text().splitlines() if output.exists() else []
     versions = {entry.get("version_id") for entry in map(json.loads, lines)
                 if entry.get("type") == "deploy" and entry.get("worker_name") == service}
-    if len(versions) != 1 or None in versions:
+    if len(versions) != 1 or not all(isinstance(version, str) and version.strip() for version in versions):
         raise SystemExit(f"Wrangler did not report which version of {service} it deployed.")
     return versions.pop()
 
@@ -214,11 +226,16 @@ def publish(sha, path):
         raise SystemExit(f"Production changed since this release was planned. Planned {planned['live']}, "
                          f"found {asdict(live)}. Nothing was written.")
     attached = {api: live.api_attached, web: live.web_attached}
+    # Nothing may route to a Worker that had no deployment at planning until the release deploys it, and
+    # nothing to the web Worker until the API passes.
+    unreachable = [target for target, version in ((web, live.web), (api, live.api)) if version is None]
 
     def recheck():
-        """Stops if either hostname gained a competing owner, route or record, or lost its attachment."""
+        """Stops on a competing owner, route or record on either hostname, a lost attachment, or anything
+        that routes to an unreachable Worker, in either hostname's zone."""
+        now = release_state.attachments(read, (web, api), unreachable)
         for target, held in attached.items():
-            if not release_state.attached(read, target) and held:
+            if held and not now[target]:
                 raise SystemExit(f"{target.host} is no longer attached to {target.service}.")
 
     def claim(target):
@@ -228,15 +245,18 @@ def publish(sha, path):
             attached[target] = True
 
     if live.web is None:
-        # The API binds the web Worker, so it must exist. observe() found no hostname routing to it, so
-        # nobody can reach this upload. An existing one is left alone until the API passes.
+        # The API binds the web Worker, so it must exist. Read again just before the upload: nothing may
+        # route to it. An existing one is left alone until the API passes.
+        recheck()
         deploy_web("upload", web)
     name = config["d1_databases"][0]["database_name"]
     database_id = live.database or create_database(name)
     recheck()
     api_version = deploy(config, database_id, token=os.environ[api.secret], before_upload=recheck)
+    unreachable = [target for target in unreachable if target is web]
     claim(api)
     smoke(f"https://{api.host}", sha, attempts=60)
+    unreachable = []
     recheck()
     web_version = deploy_web("upload", web)
     claim(web)
