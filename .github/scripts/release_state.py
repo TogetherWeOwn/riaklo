@@ -70,6 +70,15 @@ def database(read, secret, name, bound, pinned, recorded):
     return None
 
 
+def route_covers(pattern, host):
+    """Whether a zone route can take any request for the host, whatever its scheme or path.
+
+    https://developers.cloudflare.com/workers/configuration/routing/routes/#matching-behavior
+    """
+    pattern = pattern.lower().removeprefix("https://").removeprefix("http://")
+    return fnmatch(host.lower(), pattern.split("/")[0])
+
+
 def attached(read, target):
     """Whether the hostname routes to this Worker. Stops when publishing would take it from anything else."""
     host = urllib.parse.quote(target.host)
@@ -87,7 +96,7 @@ def attached(read, target):
     zone = zones[0]["id"]
     _, routes = read(target.secret, f"zones/{zone}/workers/routes")
     for route in routes:
-        if fnmatch(target.host, route["pattern"].split("/")[0]) and route.get("script") != target.service:
+        if route_covers(route["pattern"], target.host) and route.get("script") != target.service:
             stop(f"The route {route['pattern']} would intercept {target.host}.")
     if not owners:
         _, records = read(target.secret, f"zones/{zone}/dns_records?name={host}&per_page=100")
