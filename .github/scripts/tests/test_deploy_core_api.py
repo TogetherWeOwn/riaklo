@@ -2,7 +2,9 @@ import io
 import json
 import os
 from pathlib import Path
+import resource
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -16,6 +18,7 @@ import deploy_core_api as release
 SHA = "a" * 40
 ROOT = release.ROOT
 FAKE = Path(__file__).with_name("fake_cloudflare.py")
+ABSENT = object()
 FILES = ("scripts/release-deploy.sh", "scripts/deploy-web.sh", "wrangler.toml", "workers/api/wrangler.toml",
          ".github/wasm-budget.json", ".github/scripts/deploy_core_api.py", ".github/scripts/release_state.py",
          ".github/scripts/release_preflight.py", ".github/scripts/test_site_sweep.py",
@@ -830,19 +833,26 @@ class InspectionJournalTest(unittest.TestCase):
         return Account(directory.name, **kwargs)
 
     @staticmethod
-    def journal_step(account, action, main="abc", fail="", **env):
-        """A github-script step of core-prod-inspect.yml against a fake GitHub holding the account's statuses."""
+    def journal_step(account, action, main="abc", fail="", limit=None, **env):
+        """A github-script step of core-prod-inspect.yml against a fake GitHub holding the account's statuses. limit
+        caps the size of any file the step writes, in bytes. GITHUB_STEP_SUMMARY comes only from env."""
+        def cap():
+            signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
+            resource.setrlimit(resource.RLIMIT_FSIZE, (limit, limit))
+
+        base = {key: value for key, value in os.environ.items() if key != "GITHUB_STEP_SUMMARY"}
         result = subprocess.run(["node", "-e", JOURNAL_STEP, str(ROOT / ".github/scripts/release-journal.cjs"), action,
                                  json.dumps(account.statuses), main, fail],
-                                env=os.environ | {"RUNNER_TEMP": str(account.tree)} | env, capture_output=True,
-                                text=True)
+                                env=base | {"RUNNER_TEMP": str(account.tree)} | env, capture_output=True,
+                                text=True, preexec_fn=cap if limit is not None else None)
         return result.returncode, result.stdout, result.stderr
 
     def inspect(self, account, journal=None, before_preflight=None, before_recheck=None, main="abc", fail="",
-                summary_file=None, **env):
+                summary_file=None, summary_limit=None, **env):
         """core-prod-inspect.yml after its inventory: read the journal, run the preflight, then recheck main and the
         journal and report. A failed step ends the job, as in Actions. summary_file replaces the last step's summary
-        file. Returns the job's code and output."""
+        file, and ABSENT leaves it unset. summary_limit caps its size. Returns the job's code, its output and the
+        summary the last step saved."""
         summary = account.tree / "step-summary.md"
         summary.unlink(missing_ok=True)
         if journal is None:
@@ -865,10 +875,17 @@ class InspectionJournalTest(unittest.TestCase):
             return code, output
         if before_recheck:
             before_recheck(account)
-        code, out, err = self.journal_step(account, "recheck", main, fail,
-                                           GITHUB_STEP_SUMMARY=summary_file or str(summary), **exported)
-        reported = summary.read_text() if summary.exists() else ""
-        self.assertEqual(reported, out if not code else "", "only a confirmed verdict reaches the summary")
+        destination = {} if summary_file is ABSENT else {"GITHUB_STEP_SUMMARY": str(summary) if summary_file is None else summary_file}
+        code, out, err = self.journal_step(account, "recheck", main, fail, summary_limit, **destination, **exported)
+        saved = summary.read_text() if summary.exists() else ""
+        for word in ("passed", "ready", "success", "yes"):
+            self.assertNotIn(word, saved.lower(), "the summary holds no result, whole or cut")
+        if code:
+            self.assertEqual(out, "", "a failed last step prints no verdict")
+        else:
+            self.assertIn('"Recheck main and the release journal, then report"', saved)
+            self.assertEqual(out.strip().splitlines()[-1:], [out.strip()], "the verdict is the step's one log line")
+        self.last_summary = saved
         return code, output + out + err
 
     def passes(self, account, verdict, ready, **env):
@@ -1016,11 +1033,19 @@ class InspectionJournalTest(unittest.TestCase):
                 self.stops(self.account(live=True), why, main=main, fail=fail)
 
     def test_a_verdict_the_job_summary_cannot_keep_is_never_reported(self):
-        code, output = self.inspect(self.account(live=True), summary_file="/dev/full")
-        self.assertNotEqual(code, 0, output)
-        self.assertIn("ENOSPC", output)
-        self.assertNotIn("Inspection passed", output)
-        self.assertNotIn("Consumer ready", output)
+        self.passes(self.account(live=True), "upgrade release", ready=True)
+        note = self.last_summary
+        for label, destination, limit, error in (
+                ("absent", ABSENT, None, "job summary is unavailable"), ("empty", "", None, "job summary is unavailable"),
+                ("full device", "/dev/full", None, "ENOSPC"), ("missing folder", "/nonexistent/summary.md", None, "ENOENT"),
+                *((f"cut at {size} bytes", None, size, "EFBIG") for size in (1, len(note) // 2, len(note) - 1))):
+            with self.subTest(destination=label):
+                code, output = self.inspect(self.account(live=True), summary_file=destination, summary_limit=limit)
+                self.assertNotEqual(code, 0, output)
+                self.assertIn(error, output)
+                self.assertNotIn("Inspection passed", output)
+                self.assertNotIn("Consumer ready", output)
+                self.assertEqual(self.last_summary, note[:limit or 0], "only a cut pointer, never a result, is saved")
 
     def test_a_verdict_left_from_an_earlier_inspection_is_never_reported(self):
         account = self.account(live=True)

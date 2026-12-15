@@ -43,6 +43,11 @@ async function read(kit) {
   kit.core.exportVariable("RELEASE_JOURNAL_LATEST", latest);
 }
 
+// The job summary only points at the log and holds no result, so a cut or failed write leaves none there. The
+// verdict is printed only after that write succeeds.
+const SUMMARY_NOTE = 'This inspection\'s verdict is the last log line of its step "Recheck main and the release journal, ' +
+  'then report". Only a run whose every step ended without an error has one.';
+
 // The inspection's last step. Its verdict was formed from the journal read before the provider reads, so it is
 // reported only when main and the journal still match that read.
 async function recheck(kit) {
@@ -56,10 +61,9 @@ async function recheck(kit) {
       `First read ${process.env.RELEASE_JOURNAL} (newest ${process.env.RELEASE_JOURNAL_LATEST}), now ${journal} ` +
       `(newest ${latest}). Inspect again once no release runs.`);
   }
-  const line = readFileSync(verdict, "utf8").trim();
-  // The summary is written first, so a step that cannot keep the verdict fails without printing it.
-  if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${line}\n`);
-  console.log(line);
+  if (!process.env.GITHUB_STEP_SUMMARY) throw new Error("The job summary is unavailable, so nothing is reported.");
+  appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${SUMMARY_NOTE}\n`);
+  console.log(readFileSync(verdict, "utf8").trim());
 }
 
 async function record({ github, context }, state, description, hosts) {
