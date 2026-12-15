@@ -298,9 +298,45 @@ class ReleaseFlowTest(unittest.TestCase):
         for host in (SITE, ACCOUNT):
             self.refused(lambda w: w["dns"].update({host: ["CNAME"]}), f"{host} has a CNAME record")
             self.refused(lambda w: w["domains"].update({host: "someone-else"}), "belongs to Worker someone-else")
-        self.refused(lambda w: w["routes"].append({"pattern": "*.example.test/*", "script": "other"}), "would intercept")
         self.refused(lambda w: w["domains"].pop(SITE), "partly deployed", live=True)
         self.refused(lambda w: w.update(zones=False), "No zone")
+
+    def test_another_workers_route_on_either_host_stops_the_release_before_any_write(self):
+        for host in (SITE, ACCOUNT):
+            parent = host.split(".", 1)[1]
+            first = (f"{host}/*", f"http://{host}/*", f"https://{host}/*", f"https://{host}",
+                     f"https://{host}/docs/*", f"*.{parent}/*", f"https://*{parent}/*", f"HTTPS://{host.upper()}/*")
+            upgrade = (f"{host}/*", f"https://{host}/docs/*")
+            for live, patterns in ((False, first), (True, upgrade)):
+                for pattern in patterns:
+                    with self.subTest(live=live, pattern=pattern):
+                        self.refused(lambda w: w["routes"].append({"pattern": pattern, "script": "other"}),
+                                     "would intercept", live=live)
+
+    def test_routes_that_leave_both_hosts_alone_do_not_stop_a_release(self):
+        unrelated = [{"pattern": pattern, "script": "other"} for pattern in (
+            "different.example.test/*", "https://different.example.test/*", f"https://*.{SITE}/*",
+            f"https://{SITE}.other.test/*", f"https://different.example.test/to/https://{SITE}/*")]
+        own = [{"pattern": f"https://{SITE}/*", "script": WEB}, {"pattern": f"https://{ACCOUNT}/*", "script": API}]
+        for live, routes, writes in ((False, unrelated, FIRST_WRITES), (True, unrelated + own, UPGRADE_WRITES)):
+            with self.subTest(live=live):
+                account = self.account(live=live)
+                account.world["routes"] = routes
+                code, output = account.release()
+                self.assertEqual(code, 0, output)
+                self.assertEqual(account.world["writes"], writes)
+                self.assert_both_hosts(account)
+
+    def test_a_route_added_between_planning_and_publishing_stops_before_any_write(self):
+        for live in (False, True):
+            for host in (SITE, ACCOUNT):
+                with self.subTest(live=live, host=host):
+                    account = self.account(live=live)
+                    route = {"pattern": f"https://{host}/docs/*", "script": "other"}
+                    code, output = account.release(between=lambda world: world["routes"].append(route))
+                    self.assertNotEqual(code, 0, output)
+                    self.assertIn("would intercept", output)
+                    self.assertEqual((account.world["writes"], account.world["calls"]), ([], []))
 
     def test_names_the_secret_that_cloudflare_rejects(self):
         for token, secret in (("web-token", "CLOUDFLARE_API_TOKEN"), ("api-token", "CORE_API_CLOUDFLARE_API_TOKEN")):
