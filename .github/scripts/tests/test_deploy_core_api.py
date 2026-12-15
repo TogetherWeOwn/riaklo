@@ -1,3 +1,4 @@
+import io
 import json
 import os
 from pathlib import Path
@@ -8,6 +9,7 @@ import tempfile
 import tomllib
 import unittest
 import urllib.parse
+from unittest import mock
 
 import deploy_core_api as release
 
@@ -23,8 +25,9 @@ SITE = "site.example.test"
 ACCOUNT = tomllib.loads((ROOT / "workers/api/wrangler.toml").read_text())["env"]["production"]["routes"][0]["pattern"]
 DB = "11111111-2222-4333-8444-555555555555"
 OTHER = "aaaaaaaa-2222-4333-8444-555555555555"
-FIRST_WRITES = ["web target", "create database", "migrate to 14", "api publish", "web publish"]
-UPGRADE_WRITES = ["migrate to 14", "api publish", "web publish"]
+FIRST_WRITES = ["web upload", "create database", "migrate to 14", "api publish", "attach api", "web upload",
+                "attach web"]
+UPGRADE_WRITES = ["migrate to 14", "api publish", "web upload"]
 # Runs one real journal function against an in-memory list of commit statuses.
 JOURNAL = """
 const [file, action, saved, run] = process.argv.slice(1);
@@ -108,6 +111,26 @@ class ProductionWorkflowTest(unittest.TestCase):
             release.require_production_workflow({}, SHA)
 
 
+class HostnameRequestTest(unittest.TestCase):
+    def test_asks_for_a_free_hostname_without_permission_to_replace_anything(self):
+        sent = []
+
+        def transport(request, timeout):
+            sent.append((request.get_method(), request.full_url, json.loads(request.data)))
+            response = io.BytesIO(b'{"success": true, "result": null}')
+            response.status = 200
+            return response
+
+        target = release.release_state.Target("web-worker", "site.example.test", "CLOUDFLARE_API_TOKEN")
+        env = {"CLOUDFLARE_API_TOKEN": "t", "CLOUDFLARE_ACCOUNT_ID": "a"}
+        with mock.patch("urllib.request.urlopen", transport), mock.patch.dict(os.environ, env):
+            release.attach(target)
+        self.assertEqual(sent, [(
+            "PUT", "https://api.cloudflare.com/client/v4/accounts/a/workers/scripts/web-worker/domains/records",
+            {"override_scope": False, "override_existing_origin": False, "override_existing_dns_record": False,
+             "origins": [{"hostname": "site.example.test"}]})])
+
+
 class Account:
     """One synthetic Cloudflare account, its release journal and a checkout to release from."""
 
@@ -165,6 +188,8 @@ class Account:
         """The workflow's steps: plan and build, open the journal entry, publish, record, close."""
         self.run += 1
         (self.tree / "release-database").unlink(missing_ok=True)  # Every run gets a fresh runner.
+        self.world["api_published"] = False
+        self.world.pop("lookups_fail", None)
         code, output = self.phase("build", **env)
         if code:
             return code, output
@@ -252,7 +277,7 @@ class ReleaseFlowTest(unittest.TestCase):
         self.assertEqual((account.open_entry()["web"], account.open_entry()["api"]), ("web-old", "api-old"))
 
     def test_a_failed_first_release_never_publishes_the_web_hostname_and_resumes(self):
-        for fault in ("create", "migrate", "api-publish", "api-smoke", "web-publish"):
+        for fault in ("create", "migrate", "api-publish", "attach-api", "api-smoke", "web-publish", "attach-web"):
             with self.subTest(fault=fault):
                 account = self.account()
                 code, output = account.release(FAULT=fault)
@@ -337,6 +362,76 @@ class ReleaseFlowTest(unittest.TestCase):
                     self.assertNotEqual(code, 0, output)
                     self.assertIn("would intercept", output)
                     self.assertEqual((account.world["writes"], account.world["calls"]), ([], []))
+
+    def assert_competitor_kept(self, account, kind, host):
+        if kind == "owner":
+            self.assertEqual(account.world["domains"][host], "someone-else")
+        elif kind == "dns":
+            self.assertEqual(account.world["dns"][host], ["CNAME"])
+            self.assertNotIn(host, account.world["domains"])
+        else:
+            self.assertEqual(account.world["routes"][0]["script"], "someone-else")
+
+    def test_a_competing_change_during_a_release_survives_and_fails_the_release(self):
+        first = [("migrate", "owner"), ("migrate", "dns"), ("migrate", "route"), ("support check", "owner"),
+                 ("domain write", "owner"), ("domain write", "dns"), ("domain write", "route")]
+        upgrade = [("migrate", "owner"), ("migrate", "route"), ("support check", "owner"), ("web upload", "owner"),
+                   ("web upload", "route")]
+        for live, cases in ((False, first), (True, upgrade)):
+            for host in (SITE, ACCOUNT):
+                for point, kind in cases:
+                    with self.subTest(live=live, host=host, point=point, kind=kind):
+                        account = self.account(live=live)
+                        code, output = account.release(DRIFT=f"{point}|{kind}|{host}")
+                        self.assertNotEqual(code, 0, output)
+                        self.assert_competitor_kept(account, kind, host)
+                        self.assertIsNotNone(account.open_entry())
+
+    def test_a_failed_ownership_lookup_publishes_nothing_more(self):
+        for live, point, writes in ((False, "migrate", FIRST_WRITES[:3]), (False, "api smoke", FIRST_WRITES[:5]),
+                                    (True, "migrate", UPGRADE_WRITES[:1]), (True, "api smoke", UPGRADE_WRITES[:2])):
+            with self.subTest(live=live, point=point):
+                account = self.account(live=live)
+                code, output = account.release(DRIFT=f"{point}|lookup|{SITE}")
+                self.assertNotEqual(code, 0)
+                self.assertIn("returned HTTP 503", output)
+                self.assertEqual(account.world["writes"], writes)
+
+    def test_a_retry_must_target_the_original_hostnames(self):
+        def move_api(account):
+            config = account.tree / "workers/api/wrangler.toml"
+            config.write_text(config.read_text().replace(f'pattern = "{ACCOUNT}"', 'pattern = "moved.example.test"'))
+
+        def forget_hosts(account):
+            for entry in account.statuses:
+                entry["target_url"] = entry["target_url"].split("?")[0]
+
+        for live, fault in ((True, "api-publish"), (False, "web-smoke")):
+            for change, env in ((lambda account: None, {"WEB_URL": "https://alternate.example.test"}),
+                                (move_api, {}), (forget_hosts, {})):
+                with self.subTest(live=live, change=change.__name__, env=env):
+                    account = self.account(live=live)
+                    account.release(FAULT=fault)
+                    entry = account.open_entry()
+                    self.assertEqual((entry["web_host"], entry["api_host"]), (SITE, ACCOUNT))
+                    before = (list(account.world["writes"]), account.world["workers"][WEB])
+                    change(account)
+                    code, output = account.release(CORE_API_RELEASE_RESUME=entry["run"], **env)
+                    self.assertNotEqual(code, 0)
+                    self.assertIn("Finish that release on its own hostnames", output)
+                    self.assertEqual((account.world["writes"], account.world["workers"][WEB]), before)
+
+    def test_an_attached_site_gets_no_new_web_until_the_api_passes(self):
+        for live, fault in ((True, "api-publish"), (False, "web-smoke")):
+            with self.subTest(live=live):
+                account = self.account(live=live)
+                account.release(FAULT=fault)
+                resume = {"CORE_API_RELEASE_RESUME": account.open_entry()["run"]}
+                version = account.world["workers"][WEB]
+                for again in ("migrate", "api-publish", "api-smoke"):
+                    code, _ = account.release(FAULT=again, **resume)
+                    self.assertNotEqual(code, 0)
+                    self.assertEqual(account.world["workers"][WEB], version, again)
 
     def test_names_the_secret_that_cloudflare_rejects(self):
         for token, secret in (("web-token", "CLOUDFLARE_API_TOKEN"), ("api-token", "CORE_API_CLOUDFLARE_API_TOKEN")):

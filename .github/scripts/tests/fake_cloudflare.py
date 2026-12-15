@@ -31,6 +31,36 @@ def fail_if(fault):
         sys.exit(f"synthetic failure: {fault}")
 
 
+def drift(point, host=None):
+    """A competing change, made when the release reaches a point. DRIFT is "point|kind|host"."""
+    wanted, kind, name = os.environ.get("DRIFT", "||").split("|")
+    if point != wanted or host not in (None, name):
+        return
+    world = load()
+    if kind == "owner":
+        world["domains"][name] = "someone-else"
+    elif kind == "dns":
+        world["dns"][name] = ["CNAME"]
+    elif kind == "route":
+        world["routes"].append({"pattern": f"https://{name}/docs/*", "script": "someone-else"})
+    elif kind == "lookup":
+        world["lookups_fail"] = True
+    save(world)
+
+
+def write_domain(host, service, replace_origin, replace_dns):
+    """Cloudflare's answer to a hostname request. It replaces only what the request allows."""
+    drift("domain write", host)
+    world = load()
+    taken = world["domains"].get(host) not in (None, service)
+    if (taken and not replace_origin) or (world["dns"].get(host) and not replace_dns):
+        return 409, {}
+    world["domains"][host] = service
+    world["dns"].pop(host, None)
+    write(world, f"attach {'web' if service == WEB else 'api'}")
+    return 200, {"result": None}
+
+
 def http(method, url, token, body=None, ctype=None):
     world = load()
     parts = urllib.parse.urlsplit(url)
@@ -42,6 +72,12 @@ def http(method, url, token, body=None, ctype=None):
     if token == os.environ.get("REJECTED"):
         return 401, {}
     found = lambda result: (200, {"result": result})
+    if method == "PUT" and path.endswith("/domains/records"):
+        service = path.split("/")[2]
+        fail_if(f"attach-{'web' if service == WEB else 'api'}")
+        (origin,) = body["origins"]
+        return write_domain(origin["hostname"], service, body["override_existing_origin"],
+                            body["override_existing_dns_record"])
     if path.startswith("workers/scripts/"):
         worker = world["workers"].get(path.split("/")[2])
         if not worker:
@@ -50,6 +86,8 @@ def http(method, url, token, body=None, ctype=None):
             return found({"bindings": [{"type": "d1", "name": "ACCOUNTS_DB", "id": worker["db"]}]})
         return found({"deployments": [{"versions": [{"version_id": worker["version"], "percentage": 100}]}]})
     if path == "workers/domains":
+        if world.get("lookups_fail"):
+            return 503, {}
         owner = world["domains"].get(query["hostname"])
         return found([{"hostname": query["hostname"], "service": owner}] if owner else [])
     if path == "zones":
@@ -71,19 +109,21 @@ def http(method, url, token, body=None, ctype=None):
 
 
 def api_smoke(url, sha, attempts=12):
+    drift("api smoke")
     fail_if("api-smoke")
 
 
 def npm(args):
     if args != ["run", "build"]:
         world = load()
-        if "--domain" in args:
+        if world["api_published"]:  # Not the binding target, which goes up before the API.
             fail_if("web-publish")
-            host = args[args.index("--domain") + 1]
-            world["domains"][host] = WEB
-            world["dns"].pop(host, None)  # Wrangler replaces the record without asking.
         world["workers"][WEB] = {"version": f"web-{len(world['writes'])}"}
-        write(world, "web publish" if "--domain" in args else "web target")
+        write(world, "web upload")
+        drift("web upload")
+        # Wrangler in CI replaces whatever holds a hostname it is given.
+        if "--domain" in args:
+            write_domain(args[args.index("--domain") + 1], WEB, True, True)
 
 
 def wrangler(args):
@@ -95,19 +135,24 @@ def wrangler(args):
         applied = 11 if os.environ.get("FAULT") == "migrate" else total
         world["databases"][database_id]["applied"] = applied
         write(world, f"migrate to {applied}")
+        drift("migrate")
         fail_if("migrate")
     else:
         fail_if("api-publish")
         if config["services"][0]["service"] not in world["workers"]:
             sys.exit("service binding target does not exist")
         world["workers"][API] = {"version": f"api-{len(world['writes'])}", "db": database_id}
-        world["domains"][config["routes"][0]["pattern"]] = API
+        world["api_published"] = True
         write(world, "api publish")
+        for route in config.get("routes", []):
+            write_domain(route["pattern"], API, True, True)
 
 
 def main():
     name, args = Path(sys.argv[1]).name, sys.argv[2:]
-    if name == "python3":
+    if name == "node" and args == ["scripts/check-support-dns.mjs"]:
+        drift("support check")
+    elif name == "python3":
         script = next((arg for arg in args if arg.endswith(".py")), "")
         if script.endswith("deploy_core_api.py"):
             sys.path.insert(0, str(Path(script).resolve().parent))
