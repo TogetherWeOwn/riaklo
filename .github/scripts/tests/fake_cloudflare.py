@@ -51,6 +51,11 @@ def drift(point, host=None):
     elif kind == "attached":  # Someone else attaches a hostname to one of the release's Workers.
         service, host = name.split("@")
         world["domains"][host] = service
+    elif kind == "restored":  # Someone else restores a working Worker and attaches its hostname.
+        service, host = name.split("@")
+        world["workers"][service] = {"version": f"{service}-restored"}
+        world["domains"][host] = service
+        world["unreadable"] = [other for other in world["unreadable"] if other != service]
     elif kind == "lookup":
         world["lookups_fail"] = True
     elif kind == "unreadable":  # Its deployment reads 404 while everything else about it stays.
@@ -106,8 +111,16 @@ def http(method, url, token, body=None, ctype=None):
     if token == os.environ.get("REJECTED"):
         return 401, {}
     # result_info as Cloudflare pages a list, for every request whose URL holds a key of world["result_info"].
+    # A count of "rows" is the number of rows returned.
     info = next((info for key, info in world.get("result_info", {}).items() if key in url), None)
-    found = lambda result: (200, {"result": result, **({"result_info": info} if info else {})})
+
+    def found(result):
+        if not info:
+            return 200, {"result": result}
+        rows = len(result) if isinstance(result, list) else None
+        return 200, {"result": result, "result_info": {key: rows if value == "rows" else value
+                                                       for key, value in info.items()}}
+
     if method == "PUT" and path.endswith("/domains/records"):
         service = path.split("/")[2]
         fail_if(f"attach-{'web' if service == WEB else 'api'}")
@@ -121,7 +134,9 @@ def http(method, url, token, body=None, ctype=None):
             return 404, {}
         if path.endswith("/settings"):
             return found({"bindings": [{"type": "d1", "name": "ACCOUNTS_DB", "id": worker["db"]}]})
-        return found({"deployments": [{"versions": [{"version_id": worker["version"], "percentage": 100}]}]})
+        # Newest first, as Cloudflare documents, unless a test lists them itself.
+        return found({"deployments": worker.get("deployments") or [
+            {"versions": [{"version_id": worker["version"], "percentage": 100}]}]})
     if path == "workers/domains":
         if world.get("lookups_fail"):
             return 503, {}
@@ -155,6 +170,7 @@ def api_smoke(url, sha, attempts=12):
 
 def npm(args):
     if args != ["run", "build"]:
+        drift("web handoff")  # Inside Wrangler, after the release's last read and before the upload.
         world = load()
         if world["api_published"]:  # Not the binding target, which goes up before the API.
             fail_if("web-publish")

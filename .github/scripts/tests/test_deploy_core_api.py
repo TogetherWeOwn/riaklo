@@ -539,9 +539,106 @@ class ReleaseFlowTest(unittest.TestCase):
                 self.assertEqual(account.world["writes"], writes)
                 self.assertIsNotNone(account.open_entry())
 
+    def failed_bootstrap(self, hide):
+        """A first release that stopped at migration 11, then lost sight of its web Worker."""
+        account = self.account()
+        account.release(FAULT="migrate")
+        if hide == "gone":
+            account.world["workers"].pop(WEB)
+        else:
+            account.world["unreadable"].append(WEB)
+        return account, account.open_entry()
+
+    def test_a_restoration_during_the_web_checks_stops_the_early_upload(self):
+        # The support DNS check and the other web checks are slow, so routing is read after them. Whatever
+        # appears meanwhile stops the release: the site, the database and the open entry stay as they were.
+        for kind, name, hide in (("restored", f"{WEB}@{SITE}", "gone"),
+                                 ("attached", f"{WEB}@{SITE}", "unreadable"),
+                                 ("routed", f"{WEB}@sibling.example.test", "unreadable"),
+                                 ("routed", f"{WEB}@sibling.riaklo.com", "unreadable")):
+            with self.subTest(kind=kind, name=name):
+                account, entry = self.failed_bootstrap(hide)
+                site = {"version": f"{WEB}-restored"} if kind == "restored" else account.world["workers"][WEB]
+                writes, databases = list(account.world["writes"]), json.dumps(account.world["databases"])
+                code, output = account.release(CORE_API_RELEASE_RESUME=entry["run"],
+                                               DRIFT=f"support check|{kind}|{name}")
+                self.assertNotEqual(code, 0)
+                self.assertIn(f"routes to {WEB}", output)
+                self.assertEqual(account.world["writes"], writes)
+                self.assertEqual(account.world["workers"].get(WEB), site)
+                self.assertNotIn(API, account.world["workers"])
+                self.assertEqual(json.dumps(account.world["databases"]), databases)
+                self.assertEqual(account.open_entry(), entry)
+                # Once the web Worker reads as deployed, the same entry finishes, API first.
+                account.world["unreadable"] = []
+                code, output = account.release(CORE_API_RELEASE_RESUME=entry["run"])
+                self.assertEqual(code, 0, output)
+                self.assertIsNone(account.open_entry())
+                self.assert_both_hosts(account)
+                self.assertEqual(account.world["workers"][API]["db"], entry["db"])
+                self.assertEqual(account.world["databases"][entry["db"]]["applied"], 14)
+                attach = [] if kind in ("restored", "attached") else ["attach web"]
+                self.assertEqual(account.world["writes"][len(writes):],
+                                 ["migrate to 14", "api publish", "attach api", "web upload", *attach])
+
+    def test_a_change_inside_wrangler_is_overwritten_but_stops_the_release_before_the_api(self):
+        # No read can cover the time between handing the upload to Wrangler and Cloudflare taking it. What
+        # changes then is replaced, and the next read stops the release before anything else is written.
+        for point, kind, name, hide in (("web handoff", "restored", f"{WEB}@{SITE}", "gone"),
+                                        ("web upload", "attached", f"{WEB}@{SITE}", "unreadable"),
+                                        ("web handoff", "routed", f"{WEB}@sibling.riaklo.com", "unreadable")):
+            with self.subTest(point=point, kind=kind, name=name):
+                account, entry = self.failed_bootstrap(hide)
+                writes, databases = list(account.world["writes"]), json.dumps(account.world["databases"])
+                code, output = account.release(CORE_API_RELEASE_RESUME=entry["run"], DRIFT=f"{point}|{kind}|{name}")
+                self.assertNotEqual(code, 0)
+                self.assertNotIn("Release verified", output)
+                self.assertEqual(account.world["writes"][len(writes):], ["web upload"])
+                self.assertNotIn(API, account.world["workers"])
+                self.assertEqual(json.dumps(account.world["databases"]), databases)
+                self.assertEqual(account.open_entry(), entry)
+
+    def test_a_deployment_list_that_contradicts_its_order_stops_before_any_write(self):
+        # Cloudflare lists the deployment that takes traffic first. A newer one further down, or dates that
+        # cannot be compared, leave the current version and the rollback point unclear.
+        def listed(service, *dates):
+            def change(world):
+                current = world["workers"][service]["version"]
+                world["workers"][service]["deployments"] = [
+                    {"created_on": date, "versions": [{"version_id": f"older-{index}" if index else current,
+                                                        "percentage": 100}]} for index, date in enumerate(dates)]
+            return change
+
+        for service in (WEB, API):
+            for dates in (("2026-01-02T03:04:05Z", "2026-01-02T03:04:06Z"), ("2026-01-02T03:04:05Z", None),
+                          (None, "2026-01-02T03:04:05Z"), ("2026-01-02T03:04:05Z", "2026-01-02T03:04:04")):
+                with self.subTest(service=service, dates=dates, when="planning"):
+                    self.refused(listed(service, *dates), "deployment", live=True)
+                with self.subTest(service=service, dates=dates, when="publication"):
+                    account = self.account(live=True)
+                    code, output = account.release(between=listed(service, *dates))
+                    self.assertNotEqual(code, 0)
+                    self.assertIn("deployment", output)
+                    self.assertEqual(account.world["writes"], [])
+
+    def test_only_the_first_deployment_counts_so_later_pages_do_not_matter(self):
+        account = self.account(live=True)
+        for service in (WEB, API):
+            account.world["workers"][service]["deployments"] = [
+                {"created_on": f"2026-01-02T03:04:0{9 - index}.123Z",
+                 "versions": [{"version_id": f"{service[12:]}-old" if index == 0 else f"older-{index}",
+                               "percentage": 100}]} for index in range(3)]
+        account.world["result_info"] = {"/deployments": {"page": 1, "per_page": 3, "count": 9, "total_pages": 3}}
+        code, output = account.release()
+        self.assertEqual(code, 0, output)
+        self.assertIn("web=web-old api=api-old", output)
+        self.assertEqual(account.world["writes"], UPGRADE_WRITES)
+
     def test_a_list_that_says_more_rows_follow_stops_before_any_write(self):
+        # A later page, more than one page, or a count the rows do not match: any of them leaves rows unread.
         more = ({"cursor": "next"}, {"cursors": {"after": "next"}}, {"page": 1, "total_pages": 2},
-                {"page": 1, "per_page": 20, "count": 0, "total_count": 21})
+                {"page": 1, "per_page": 20, "count": "rows", "total_count": 21}, {"total_pages": 2},
+                {"page": 2, "total_pages": 2}, {"page": 2}, {"count": 7})
         for live, key in ((False, "workers/routes"), (True, "workers/routes"), (False, "workers/domains"),
                           (True, "workers/domains"), (False, "dns_records")):
             for info in more:
@@ -552,7 +649,8 @@ class ReleaseFlowTest(unittest.TestCase):
                 account = self.account(live=live)
                 account.world["result_info"] = dict.fromkeys(
                     ("workers/routes", "workers/domains", "dns_records"),
-                    {"page": 1, "per_page": 20, "count": 0, "total_count": 0, "total_pages": 1, "cursor": ""})
+                    {"page": 1, "per_page": 20, "count": "rows", "total_count": "rows", "total_pages": 1,
+                     "cursor": ""})
                 code, output = account.release()
                 self.assertEqual(code, 0, output)
 
