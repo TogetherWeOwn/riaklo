@@ -1045,6 +1045,89 @@ class ReleaseFlowTest(unittest.TestCase):
                 self.assertEqual(code, 0, output)
                 self.assertIsNone(account.open_entry())
 
+    def test_a_put_back_that_may_have_landed_claims_no_refusal_owner_or_target(self):
+        """A server error, a timeout, an unreadable answer or an answer without a deployment ID leaves open whether the
+        put-back landed, whether or not it did and whether or not another change came just before or after it. Only a
+        4xx status refuses it, and only then may a complete list name what serves and what to restore."""
+        upload = {"web": "web upload", "api": "api publish"}
+        answers = ("500", "502", "503", "timeout", "envelope", "noid")
+        cases = [(scenario, point, service, answer, landed, change) for scenario, point, service in self.OVERLAPS[:2]
+                 for answer in answers for landed in (True, False) for change in ("none", "before", "after")
+                 if (landed or (answer != "noid" and change != "after"))]
+        cases += [(scenario, point, service, answer, landed, "before") for scenario, point, service in self.OVERLAPS[2:]
+                  for answer, landed in (("500", True), ("500", False))]
+        cases += [(scenario, point, service, answer, False, change) for scenario, point, service in self.OVERLAPS[:2]
+                  for answer in ("400", "409") for change in ("none", "before")]
+        for scenario, point, service, answer, landed, change in cases:
+            role = "web" if service == WEB else "api"
+            with self.subTest(scenario=scenario, service=service, answer=answer, landed=landed, change=change):
+                account, env, entry = self.overlapped(scenario)
+                drift = f"{point}|redeployed|{service}"
+                if change != "none":
+                    drift += f";{'put back' if change == 'before' else 'after put back'}|newer|{service}"
+                where = "post" if landed else "post unapplied"
+                code, output = account.release(DRIFT=drift, BROKEN=f"{where}|{answer}|{service}", **env)
+                self.assertNotEqual(code, 0, output)
+                message = output.strip().splitlines()[-1]
+                self.assertTrue(message.startswith(f"{service} changed after this release last read it"), message)
+                for sentence in ("Nothing more is written to either Worker and the journal entry stays open.",):
+                    self.assertIn(sentence, message)
+                for absent in ("Release verified", "back as deployment", "Traceback", "web-token", "api-token"):
+                    self.assertNotIn(absent, output)
+                named = re.findall(r"`wrangler versions deploy ([^<`][^`]*)`", output)
+                if answer.startswith("4"):
+                    # A definitive refusal: nothing landed, and the complete list says what serves.
+                    self.assertIn(f"Cloudflare refused the put-back: Cloudflare POST workers/scripts/{service}/"
+                                  f"deployments returned HTTP {answer}", message)
+                    self.assertIn("The list shows the whole history since this release's last read", message)
+                    if change == "before":
+                        self.assertIn(f"Deployment {service}@{service}-newer#", message)
+                        self.assertIn("serves and is newer than this release's deployments, so leave it", message)
+                        self.assertEqual(named, [])
+                    else:
+                        self.assertEqual(named, [f"{service}-restored@100% --name {service}"])
+                else:
+                    self.assertNotIn("refused", output)
+                    self.assertIn("because whether the put-back landed is unknown." if answer != "noid" else
+                                  "because Cloudflare did not say which deployment the put-back made.", message)
+                    if answer != "noid":
+                        self.assertIn(f"The put-back got no usable answer: Cloudflare POST workers/scripts/{service}/"
+                                      "deployments ", message)
+                    for sentence in ("Do not redeploy or resume from this message.", "reconcile every deployment",
+                                     "Then resume or roll back as the runbook says."):
+                        self.assertIn(sentence, message)
+                    for absent in ("The list shows the whole history", "so leave it", "whoever made it agrees",
+                                   "came after this release's upload"):
+                        self.assertNotIn(absent, output)
+                    self.assertEqual(named, [])
+                # The last write: the put-back if it landed, otherwise the upload. Nothing after it.
+                writes = account.world["writes"]
+                self.assertEqual(writes.count(f"put back {role}"), int(landed))
+                self.assertEqual(writes[-1], f"put back {role}" if landed else upload[role])
+                serving = account.world["workers"][service]["version"]
+                if change == "after":
+                    self.assertEqual(serving, f"{service}-newer")
+                elif landed:
+                    self.assertEqual(serving, f"{service}-restored")
+                elif change == "before":
+                    self.assertEqual(serving, f"{service}-newer")
+                else:
+                    self.assertRegex(serving, rf"^{role}-\d+$")
+                if scenario == "upgrade" or service == API:
+                    self.assertRegex(message, r"This release applied its migrations to database [0-9a-f-]{36} before "
+                                              "uploading the API. They stay, and the release writes nothing more to "
+                                              "the database.")
+                else:
+                    self.assertIn("This release has", message)
+                    self.assertNotIn("applied its migrations", message)
+                opened = account.open_entry()
+                self.assertIsNotNone(opened)
+                if entry:
+                    self.assertEqual(opened, entry)
+                code, output = account.release(CORE_API_RELEASE_RESUME=opened["run"])
+                self.assertEqual(code, 0, output)
+                self.assertIsNone(account.open_entry())
+
     def test_a_put_back_keeps_later_writes_and_erasures_in_the_database(self):
         """Real migrations on a local SQLite file stand in for D1. The release and its put-back only add schema."""
         account = self.account(live=True)

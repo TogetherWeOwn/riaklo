@@ -100,8 +100,9 @@ def tampered(world, service, rows):
 
 def broken(world, service, when):
     """BROKEN is when|kind|service: the first answer at when, the list read after the upload or after the put-back or
-    the put-back itself, fails. It returns HTTP 500, times out, is cut short or is no envelope, or its first deployment
-    is null or a share short of 100%. A put-back lands before its answer breaks."""
+    the put-back itself, fails. It returns the HTTP status kind names, times out, is cut short or is no envelope, or
+    its first deployment is null or a share short of 100%. At post the put-back lands before its answer breaks, and
+    at post unapplied it never lands."""
     point, kind, name = os.environ.get("BROKEN", "||").split("|")
     if (point, name) != (when, service) or world.get("broken"):
         return None
@@ -111,8 +112,10 @@ def broken(world, service, when):
         raise TimeoutError("read timed out")
     if kind == "cut":
         raise IncompleteRead(b"{}", 10)
-    if kind in ("500", "envelope"):
-        return (500, {}) if kind == "500" else (200, ["not an envelope"])
+    if kind.isdigit() or kind == "envelope":
+        return (int(kind), {}) if kind.isdigit() else (200, ["not an envelope"])
+    if kind == "noid":
+        return 200, {"result": None}
     rows = [dict(row) for row in deployments(world, service)]
     if kind == "null":
         rows[0] = None
@@ -253,6 +256,8 @@ def http(method, url, token, body=None, ctype=None):
             fail_if(f"put-back-{'web' if service == WEB else 'api'}")
             drift("put back")
             world = load()
+            if answer := broken(world, service, "post unapplied"):
+                return answer
             known = {row["version_id"] for deployment in deployments(world, service) for row in deployment["versions"]}
             rows = body["versions"]
             if any(row["version_id"] not in known for row in rows) or sum(row["percentage"] for row in rows) != 100:

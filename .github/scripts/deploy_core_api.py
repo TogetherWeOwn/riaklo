@@ -28,7 +28,7 @@ WRANGLER = API / "node_modules/.bin/wrangler"
 
 
 class Unanswered(RuntimeError):
-    """Cloudflare gave no usable answer, so a write may or may not have landed."""
+    """Cloudflare gave no usable answer, so a write may or may not have landed. Only a 4xx status refuses a request."""
 
 
 def cloudflare(method, path, body=None, *, statuses=(200,), secret="CLOUDFLARE_API_TOKEN"):
@@ -46,7 +46,9 @@ def cloudflare(method, path, body=None, *, statuses=(200,), secret="CLOUDFLARE_A
         raise Unanswered(f"Cloudflare {method} {path} returned HTTP {status} without a readable response with the "
                          f"secret {secret}")
     if status not in statuses:
-        raise RuntimeError(f"Cloudflare {method} {path} returned HTTP {status} with the secret {secret}")
+        refused = isinstance(status, int) and 400 <= status < 500
+        raise (RuntimeError if refused else Unanswered)(
+            f"Cloudflare {method} {path} returned HTTP {status} with the secret {secret}")
     if status == 200 and not holds_every_row(envelope.get("result_info"), envelope.get("result")):
         raise RuntimeError(f"Cloudflare {method} {path} returned part of a list, so it cannot be checked")
     return status, envelope.get("result")
