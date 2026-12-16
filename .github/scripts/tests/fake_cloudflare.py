@@ -299,9 +299,16 @@ def http(method, url, token, body=None, ctype=None):
         return response
     if method == "POST" and path == "d1/database":
         fail_if("create")
+        # A create can time out before or after it lands. The release sees the same answer either way.
+        if os.environ.get("FAULT") == "create-timeout":
+            raise TimeoutError("read timed out")
         database_id = "cccccccc-2222-4333-8444-555555555555"
+        if database_id in world["databases"]:
+            database_id = f"cccccccc-2222-4333-8444-{len(world['databases']):012d}"
         world["databases"][database_id] = {"name": body["name"], "applied": 0}
         write(world, "create database")
+        if os.environ.get("FAULT") == "create-unanswered":
+            raise TimeoutError("read timed out")
         return found({"uuid": database_id})
     if path == "d1/database":
         return found([{"uuid": key, "name": row["name"]} for key, row in world["databases"].items()])

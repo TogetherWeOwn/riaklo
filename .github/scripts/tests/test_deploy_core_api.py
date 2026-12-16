@@ -328,6 +328,46 @@ class ReleaseFlowTest(unittest.TestCase):
                 self.assertRegex(output, "Database drift|is missing")
                 self.assertEqual(account.world["writes"], writes)
 
+    def test_a_database_nothing_identifies_is_never_adopted(self):
+        """docs/operations/03_release.md, A database nothing identifies: a create that lands but loses its answer and
+        a create that fails before another writer makes the same name leave the same log, journal and stop. Only the
+        Created line of an answered create names a database. A new name goes on and leaves the other untouched."""
+        seen = {}
+        for case, fault in (("landed", "create-unanswered"), ("another writer", "create-timeout")):
+            account = self.account()
+            code, output = account.release(FAULT=fault)
+            self.assertNotEqual(code, 0)
+            if case == "another writer":
+                account.world["databases"][OTHER] = {"name": "riaklo-core-accounts", "applied": 3}
+            (candidate,) = account.world["databases"]
+            before = json.dumps(account.world["databases"])
+            run = account.open_entry()["run"]
+            writes = list(account.world["writes"])
+            stops = [account.release(CORE_API_RELEASE_RESUME=run)[1].strip().splitlines()[-1] for _ in range(2)]
+            self.assertEqual((account.world["writes"], json.dumps(account.world["databases"])), (writes, before))
+            seen[case] = (output, account.journal(), stops)
+            config = account.tree / "workers/api/wrangler.toml"
+            config.write_text(config.read_text().replace('"riaklo-core-accounts"', '"riaklo-core-accounts-2"'))
+            code, output = account.release(CORE_API_RELEASE_RESUME=run)
+            self.assertEqual(code, 0, output)
+            created = account.world["workers"][API]["db"]
+            self.assertNotEqual(created, candidate)
+            self.assertEqual(json.loads(account.journal())["releases"], [[created]])
+            self.assertEqual(json.dumps({candidate: account.world["databases"][candidate]}), before)
+        self.assertEqual(seen["landed"], seen["another writer"])
+        output, _, (stop, _) = seen["landed"]
+        self.assertNotIn("Created production D1 database", output)
+        self.assertIn('follow "A database nothing identifies"', stop)
+
+        account = self.account()
+        code, output = account.release(FAULT="migrate")
+        (created,) = account.world["databases"]
+        account.statuses = account.statuses[:1]  # the runner was lost before the journal recorded the database
+        self.assertIn(f"Created production D1 database riaklo-core-accounts ({created}).", output)
+        code, output = account.release(CORE_API_RELEASE_RESUME=account.open_entry()["run"], CORE_API_D1_ID=created)
+        self.assertEqual(code, 0, output)
+        self.assertEqual(account.world["workers"][API]["db"], created)
+
     def refused(self, change, message, live=False, **env):
         account = self.account(live=live)
         change(account.world)

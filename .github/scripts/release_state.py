@@ -117,8 +117,9 @@ def database(read, secret, name, bound, pinned, recorded):
         return expected
     _, listing = read(secret, f"d1/database?name={urllib.parse.quote(name)}&per_page=100")
     if len(listing) >= 100 or any(row.get("name") == name for row in listing):
-        stop(f"A database named {name} already exists but nothing identifies it as this service's. "
-             "Check it, then set CORE_API_D1_ID to its ID.")
+        stop(f"A database named {name} already exists but nothing identifies it as this service's. Its name or "
+             "creation time is not evidence. Leave CORE_API_D1_ID and the database as they are and follow \"A database "
+             "nothing identifies\" in docs/operations/03_release.md.")
     return None
 
 
