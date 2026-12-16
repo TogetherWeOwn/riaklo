@@ -167,15 +167,19 @@ def inspect(sha, journal):
     api = release_state.Target(config["name"], production_host(config), api_secret())
     if web.host == api.host:
         raise SystemExit(f"WEB_URL must not be {api.host}, which the API Worker serves.")
+    releases, unfinished = journal["releases"], (journal["open"] or {}).get("dbs", [])
+    if not all(len(dbs) == 1 and dbs == releases[0] for dbs in releases) or len(unfinished) > 1:
+        found = [f"successful release {n} recorded {', '.join(dbs) or 'no database'}"
+                 for n, dbs in enumerate(releases, 1)]
+        if unfinished:
+            found.append(f"the unfinished release recorded {', '.join(unfinished)}")
+        raise SystemExit(f"The release journal does not name one database for every release: {'; '.join(found)}. "
+                         "Nothing was read from or written to production. Recover by hand as \"After a release "
+                         "closed\" in docs/operations/03_release.md says.")
     opened = (journal["open"] or {}).get("db", "new")
     recorded = {"the unfinished release used": "" if opened == "new" else opened}
-    if journal["released"]:
-        if len(journal["released_dbs"]) != 1:
-            raise SystemExit(f"A release succeeded before, but the journal names {len(journal['released_dbs'])} "
-                             f"databases for it: {', '.join(journal['released_dbs']) or 'none'}. Nothing was read from "
-                             "or written to production. Recover by hand as "
-                             "\"After a release closed\" in docs/operations/03_release.md says.")
-        recorded["the last successful release used"] = journal["released_dbs"][0]
+    if releases:
+        recorded["the last successful release used"] = releases[-1][0]
     live = release_state.observe(
         read, web, api, config["d1_databases"][0]["database_name"], env.get("CORE_API_D1_ID", ""), recorded,
         closed=journal["released"] and not journal["open"])
@@ -191,7 +195,11 @@ def journal_from_workflow():
         opened = journal["open"]
         if not isinstance(journal["released"], bool) or not (opened is None or str(opened.get("run", "")).strip()):
             raise TypeError
-        journal["released_dbs"] = [str(uuid.UUID(db)) for db in journal.get("released_dbs", [])]
+        journal["releases"] = [[str(uuid.UUID(db)) for db in dbs] for dbs in journal.get("releases", [])]
+        if journal["released"] != bool(journal["releases"]):
+            raise ValueError
+        if opened is not None:
+            opened["dbs"] = [str(uuid.UUID(db)) for db in opened.get("dbs", [])]
     except (AttributeError, KeyError, TypeError, ValueError):
         raise SystemExit("The workflow did not supply a readable release journal, so production history is "
                          "unknown. Nothing was inspected and nothing may be written.") from None

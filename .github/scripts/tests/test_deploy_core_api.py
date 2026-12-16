@@ -1209,7 +1209,7 @@ class ReleaseFlowTest(unittest.TestCase):
                             self.assertEqual(message, release.release_state.lost_after_release(lost[depth]))
                             self.assertNotIn("set CORE_API_D1_ID", output)
                             self.assertEqual(json.loads(account.journal()),
-                                             {"released": True, "released_dbs": [database], "open": None})
+                                             {"released": True, "releases": [[database]], "open": None})
                     if fault:
                         code, output = account.release(CORE_API_RELEASE_RESUME=run, CORE_API_D1_ID=database)
                         self.assertEqual(code, 0, output)
@@ -1342,46 +1342,57 @@ class ReleaseFlowTest(unittest.TestCase):
         self.assertIn("A release succeeded before but its Workers are gone", output)
         self.assertEqual(account.world["writes"], [])
 
+    @staticmethod
+    def rewrite(account, *releases, unfinished=()):
+        """Replaces the journal: one success per entry of releases after an opening entry for each database it lists,
+        then open entries for the databases in unfinished."""
+        pending, success = account.statuses[0], account.statuses[-1]
+        opening = [dict(pending, description=f"db={db} web=web-0 api=api-0") for db in unfinished]
+        rows = [row for dbs in releases for row in [dict(pending, description=f"db={db} web=web-0 api=api-0")
+                                                    for db in dbs] + [success]]
+        account.statuses = [dict(row, id=n) for n, row in enumerate(rows + opening, 1)]
+
     def test_after_a_release_only_its_database_continues(self):
-        """docs/operations/03_release.md, Database: the journal names the database of the release that closed. An
-        API Worker bound to a replacement of the same name stops every release before a write, whatever
-        CORE_API_D1_ID says, and so does a journal that names no database or more than one."""
+        """docs/operations/03_release.md, Database: every successful release must have recorded the same one
+        database, and the open entries at most that one. Otherwise, or with an API Worker bound to a replacement of
+        the same name, every release and retry stops before a write, whatever CORE_API_D1_ID says."""
         def replace(world):
             world["databases"][OTHER] = {"name": "riaklo-core-accounts", "applied": 0, "version": "production"}
             world["workers"][API]["db"] = OTHER
 
-        def without_database(statuses):
-            return [entry for entry in statuses if entry["state"] != "pending"]
+        def only_other(world):
+            replace(world)
+            del world["databases"][DB]
 
-        def with_two(statuses):
-            other = dict(statuses[0], description=f"db={OTHER} web=web-0 api=api-0")
-            return [dict(entry, id=n) for n, entry in enumerate([statuses[0], other, *statuses[1:]], 1)]
-
-        drift = f"Database drift: ACCOUNTS_DB is bound to {OTHER}, "
-        cases = [(replace, None, {}, f"{drift}the last successful release used {DB}."),
-                 (replace, None, {"CORE_API_D1_ID": OTHER}, f"{drift}CORE_API_D1_ID is {OTHER}, the last successful"),
-                 (lambda w: None, without_database, {}, "the journal names 0 databases for it: none."),
-                 (lambda w: None, with_two, {"CORE_API_D1_ID": DB}, f"names 2 databases for it: {DB}, {OTHER}.")]
-        for change, journal, env, message in cases:
-            with self.subTest(message=message):
-                account = self.account(live=True)
-                change(account.world)
-                if journal:
-                    account.statuses = journal(account.statuses)
-                for _ in range(2):
-                    code, output = account.release(**env)
-                    self.assertNotEqual(code, 0, output)
-                    self.assertIn(message, output.strip().splitlines()[-1])
-                    self.assertEqual((account.world["writes"], account.world["calls"]), ([], []))
-                self.assertEqual(account.world["databases"][DB]["applied"], 10)
+        nothing = lambda world: None
+        cases = [(replace, None, (), f"the last successful release used {DB}."),
+                 (nothing, ([DB], []), (), "successful release 2 recorded no database."),
+                 (only_other, ([], [OTHER]), (), "successful release 1 recorded no database; successful release 2"),
+                 (nothing, ([DB, OTHER],), (), f"successful release 1 recorded {DB}, {OTHER}."),
+                 (nothing, ([DB], [OTHER]), (), f"successful release 2 recorded {OTHER}."),
+                 (nothing, ([DB],), (DB, OTHER), f"the unfinished release recorded {DB}, {OTHER}.")]
+        for change, releases, unfinished, message in cases:
+            for pin in ("", DB, OTHER):
+                with self.subTest(message=message, pin=pin):
+                    account = self.account(live=True)
+                    change(account.world)
+                    if releases:
+                        self.rewrite(account, *releases, unfinished=unfinished)
+                    for _ in range(2):
+                        code, output = account.release(CORE_API_D1_ID=pin)
+                        self.assertNotEqual(code, 0, output)
+                        self.assertIn(message, output.strip().splitlines()[-1])
+                        self.assertEqual((account.world["writes"], account.world["calls"]), ([], []))
         account = self.account(live=True)
         replace(account.world)
         self.assertNotEqual(account.release()[0], 0)
         account.world["workers"][API]["db"] = DB
-        code, output = account.release()
-        self.assertEqual(code, 0, output)
-        self.assertEqual(account.world["writes"], UPGRADE_WRITES)
+        for _ in range(2):
+            code, output = account.release()
+            self.assertEqual(code, 0, output)
+        self.assertEqual(account.world["writes"], UPGRADE_WRITES * 2)
         self.assertEqual((account.world["workers"][API]["db"], account.world["databases"][OTHER]["applied"]), (DB, 0))
+        self.assertEqual(json.loads(account.journal())["releases"], [[DB]] * 3)
 
     def test_a_change_between_planning_and_publishing_stops_before_any_write(self):
         def rebind(world):
@@ -1506,7 +1517,8 @@ class InspectionJournalTest(unittest.TestCase):
 
     def test_a_missing_or_unreadable_journal_is_never_empty_history(self):
         for journal in ("", "null", "not json", "{}", '{"released": false}', '{"released": "no", "open": null}',
-                        '{"released": false, "open": {"db": "new"}}', '{"released": false, "open": "101"}'):
+                        '{"released": false, "open": {"db": "new"}}', '{"released": false, "open": "101"}',
+                        '{"released": true, "open": null}', '{"released": false, "releases": [["x"]], "open": null}'):
             with self.subTest(journal=journal):
                 account = self.account()
                 self.stops(account, "readable release journal", journal)
@@ -1583,9 +1595,16 @@ class InspectionJournalTest(unittest.TestCase):
         account.world["workers"][API]["db"] = OTHER
         self.stops(account, f"ACCOUNTS_DB is bound to {OTHER}, the last successful release used {DB}.")
         account.world["workers"][API]["db"] = DB
-        for journal, count in (('{"released": true, "open": null}', 0),
-                               (json.dumps({"released": True, "released_dbs": [DB, OTHER], "open": None}), 2)):
-            self.stops(account, f"the journal names {count} databases", journal=journal)
+        open_entry = {"run": "7", "at": "2026-01-01T00:00:00Z", "db": DB, "dbs": [DB, OTHER], "web": "web-0",
+                      "api": "api-0", "web_host": SITE, "api_host": ACCOUNT}
+        for journal, reason in (({"released": True, "releases": [[DB], []], "open": None},
+                                 "successful release 2 recorded no database"),
+                                ({"released": True, "releases": [[DB, OTHER]], "open": None},
+                                 f"successful release 1 recorded {DB}, {OTHER}"),
+                                ({"released": True, "releases": [[DB]], "open": open_entry},
+                                 f"the unfinished release recorded {DB}, {OTHER}"),
+                                ({"released": True, "open": None}, "did not supply a readable release journal")):
+            self.stops(account, reason, journal=json.dumps(journal), CORE_API_RELEASE_RESUME="7")
         self.passes(account, "upgrade release", ready=True)
 
     def test_an_open_entry_over_a_working_pair_clears_nothing(self):

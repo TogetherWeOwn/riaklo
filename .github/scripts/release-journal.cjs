@@ -18,19 +18,22 @@ function summarize(statuses) {
         ...Object.fromEntries(link.searchParams),
       };
     });
-  const db = pending.map((entry) => entry.db).find((id) => id !== "new") ?? "new";
-  // Every database the entries before the last success recorded. One closed release recorded exactly one.
-  const releasedDbs = entries
-    .slice(0, Math.max(lastSuccess, 0))
-    .filter((s) => s.state === "pending")
-    .map((s) => fields(s.description).db)
-    .filter((id) => id && id !== "new");
-  return {
-    released: lastSuccess >= 0,
-    released_dbs: [...new Set(releasedDbs)],
-    open: pending.length ? { ...pending[0], db } : null,
-  };
+  const dbs = databases(entries.slice(lastSuccess + 1));
+  const db = dbs[0] ?? "new";
+  // For each success, the databases recorded by the entries since the success before it, retries included.
+  const releases = [];
+  let since = 0;
+  entries.forEach((s, i) => {
+    if (s.state !== "success") return;
+    releases.push(databases(entries.slice(since, i)));
+    since = i + 1;
+  });
+  return { released: lastSuccess >= 0, releases, open: pending.length ? { ...pending[0], db, dbs } : null };
 }
+
+const databases = (entries) => [
+  ...new Set(entries.filter((s) => s.state === "pending").map((s) => fields(s.description).db)),
+].filter((id) => id && id !== "new");
 
 const fields = (description) => Object.fromEntries(description.split(" ").map((pair) => pair.split("=")));
 
