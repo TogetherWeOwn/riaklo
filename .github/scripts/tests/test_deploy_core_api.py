@@ -1383,6 +1383,8 @@ class ReleaseFlowTest(unittest.TestCase):
                         self.assertNotEqual(code, 0, output)
                         self.assertIn(message, output.strip().splitlines()[-1])
                         self.assertEqual((account.world["writes"], account.world["calls"]), ([], []))
+                        if releases:
+                            self.assertTrue(output.strip().endswith("Releasing again needs a reviewed code change."))
         account = self.account(live=True)
         replace(account.world)
         self.assertNotEqual(account.release()[0], 0)

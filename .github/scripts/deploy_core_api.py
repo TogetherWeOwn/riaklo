@@ -174,8 +174,11 @@ def inspect(sha, journal):
         if unfinished:
             found.append(f"the unfinished release recorded {', '.join(unfinished)}")
         raise SystemExit(f"The release journal does not name one database for every release: {'; '.join(found)}. "
-                         "Nothing was read from or written to production. Recover by hand as \"After a release "
-                         "closed\" in docs/operations/03_release.md says.")
+                         "Nothing was read from or written to production. No journal entry, resume or "
+                         "CORE_API_D1_ID clears this, because journal entries cannot be removed. Keep the evidence "
+                         "listed under \"A journal that does not name one database\" in "
+                         "docs/operations/03_release.md for the Release Reviewer. Releasing again needs a reviewed "
+                         "code change.")
     opened = (journal["open"] or {}).get("db", "new")
     recorded = {"the unfinished release used": "" if opened == "new" else opened}
     if releases:
