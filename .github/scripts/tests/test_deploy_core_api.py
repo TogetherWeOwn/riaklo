@@ -2,6 +2,7 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import resource
 import shutil
 import signal
@@ -205,6 +206,7 @@ class Account:
         self.world.pop("lookups_fail", None)
         self.world.pop("drifted", None)
         self.world.pop("drifts", None)
+        self.world.pop("put back tried", None)
         code, output = self.phase("build", **env)
         if code:
             return code, output
@@ -737,7 +739,7 @@ class ReleaseFlowTest(unittest.TestCase):
                 account, env, _ = self.overlapped(scenario)
                 code, output = account.release(DRIFT=f"{point}|redeployed|{service}", FAULT=f"put-back-{role}", **env)
                 self.assertNotEqual(code, 0)
-                self.assertIn("Putting it back did not verify", output)
+                self.assertIn("Cloudflare refused the put-back", output)
                 self.assertIn(f"`wrangler versions deploy {service}-restored@100% --name {service}`", output)
                 self.assertNotIn("Release verified", output)
                 self.assertNotIn(f"put back {role}", account.world["writes"])
@@ -789,24 +791,65 @@ class ReleaseFlowTest(unittest.TestCase):
                 self.assertEqual(code, 0, output)
                 self.assertIsNone(account.open_entry())
 
-    def test_unclear_history_after_a_put_back_names_the_exact_deployment_to_restore(self):
-        for scenario, point, service in self.OVERLAPS:
+    def test_history_after_a_put_back_names_a_deployment_to_restore_only_when_it_is_complete(self):
+        """A change just before or just after the put-back, or a refused put-back, read back from a complete list or
+        from one that misses records, misses the upload or ties two dates. Only a complete list names a deployment,
+        and nothing ever says that no restore is needed."""
+        cases = [("upgrade", point, service, change, history) for _, point, service in self.OVERLAPS[:2]
+                 for change in ("none", "before", "after", "refused")
+                 for history in ("complete", "missing", "noupload", "tie")]
+        cases += [(scenario, point, service, change, history) for scenario, point, service in self.OVERLAPS[2:]
+                  for change, history in (("none", "complete"), ("before", "complete"), ("before", "missing"),
+                                          ("refused", "tie"))]
+        for scenario, point, service, change, history in cases:
             role = "web" if service == WEB else "api"
-            for kind in self.UNCLEAR:
-                with self.subTest(scenario=scenario, service=service, kind=kind):
-                    account, env, _ = self.overlapped(scenario)
-                    code, output = account.release(DRIFT=f"{point}|redeployed|{service}",
-                                                   TAMPER=f"put back|{kind}|{service}", **env)
-                    self.assertNotEqual(code, 0, output)
-                    self.assertNotIn("Release verified", output)
-                    self.assertIn("Putting it back did not verify", output)
+            with self.subTest(scenario=scenario, service=service, change=change, history=history):
+                account, env, _ = self.overlapped(scenario)
+                drift = f"{point}|redeployed|{service}"
+                if change in ("before", "after"):
+                    drift += f";{'put back' if change == 'before' else 'after put back'}|newer|{service}"
+                if change == "refused":
+                    env["FAULT"] = f"put-back-{role}"
+                if history != "complete":
+                    env["TAMPER"] = f"put back|{history}|{service}"
+                code, output = account.release(DRIFT=drift, **env)
+                self.assertNotEqual(code, 0, output)
+                self.assertNotIn("Release verified", output)
+                self.assertNotIn("nothing needs deploying", output)
+                self.assertIn("Nothing more is written to either Worker and the journal entry stays open", output)
+                self.assertIsNotNone(account.open_entry())
+                # What serves, and the last write: the put-back, or the upload when Cloudflare refused it.
+                version = account.world["workers"][service]["version"]
+                if change == "refused":
+                    self.assertEqual(account.world["writes"][-1], {"web": "web upload", "api": "api publish"}[role])
+                    self.assertRegex(version, rf"^{role}-\d+$")
+                else:
                     self.assertEqual(account.world["writes"][-1], f"put back {role}")
-                    self.assertEqual(account.world["workers"][service]["version"], f"{service}-restored")
-                    if kind == "missing":
-                        self.assertIn(f"serves {service}-restored at 100% now, so nothing needs deploying", output)
-                    else:
-                        self.assertIn(f"`wrangler versions deploy {service}-restored@100% --name {service}`", output)
-                    self.assertIsNotNone(account.open_entry())
+                    self.assertEqual(version, f"{service}-{'newer' if change == 'after' else 'restored'}")
+                if scenario == "upgrade" or service == API:
+                    self.assertRegex(output, r"This release applied its migrations to database [0-9a-f-]{36} before "
+                                             "uploading the API. They stay, and the release writes nothing more to "
+                                             "the database.")
+                else:
+                    self.assertNotIn("applied its migrations", output)
+                named = re.findall(r"`wrangler versions deploy ([^<`][^`]*)`", output)
+                if history != "complete":
+                    self.assertIn("Do not redeploy or resume from this message", output)
+                    self.assertIn("reconcile every deployment", output)
+                    self.assertEqual(named, [])
+                elif change == "none":
+                    self.assertIn(f"The release put {service}-restored at 100% back as deployment", output)
+                    self.assertEqual(named, [])
+                elif change == "before":
+                    self.assertIn("came after this release's upload and the put-back replaced it", output)
+                    self.assertEqual(named, [f"{service}-newer@100% --name {service}"])
+                elif change == "after":
+                    self.assertIn("serves and is newer than this release's deployments, so leave it", output)
+                    self.assertEqual(named, [])
+                else:
+                    self.assertIn("Cloudflare refused the put-back", output)
+                    self.assertIn("The list shows the whole history since this release's last read", output)
+                    self.assertEqual(named, [f"{service}-restored@100% --name {service}"])
 
     def test_a_split_restore_is_put_back_with_every_version_at_its_share(self):
         for scenario, point, service in self.OVERLAPS[:3]:
@@ -832,28 +875,6 @@ class ReleaseFlowTest(unittest.TestCase):
                 self.assertRegex(account.world["workers"][service]["version"], rf"^{role}-\d+$")
                 self.assertIsNotNone(account.open_entry())
 
-    def test_a_change_newer_than_the_upload_is_never_overwritten_by_the_advice(self):
-        for scenario, point, service in self.OVERLAPS[:2]:
-            with self.subTest(service=service, newer="before the put-back"):
-                # Cloudflare has no conditional deploy, so the put-back replaces it. The release says how to undo that.
-                account, env, _ = self.overlapped(scenario)
-                code, output = account.release(DRIFT=f"{point}|redeployed|{service};put back|newer|{service}")
-                self.assertNotEqual(code, 0, output)
-                self.assertIn("Putting it back did not verify", output)
-                self.assertIn(f"`wrangler versions deploy {service}-newer@100% --name {service}`", output)
-                top, newer = self.deployments(account, service)[:2]
-                self.assertEqual((top["versions"][0]["version_id"], newer["versions"][0]["version_id"]),
-                                 (f"{service}-restored", f"{service}-newer"))
-                self.assertIsNotNone(account.open_entry())
-            with self.subTest(service=service, newer="after the put-back"):
-                account, env, _ = self.overlapped(scenario)
-                code, output = account.release(DRIFT=f"{point}|redeployed|{service};after put back|newer|{service}")
-                self.assertNotEqual(code, 0, output)
-                self.assertIn("is newer than this release's deployments and serves, so leave it", output)
-                self.assertNotIn("wrangler versions deploy", output)
-                self.assertEqual(account.world["workers"][service]["version"], f"{service}-newer")
-                self.assertIsNotNone(account.open_entry())
-
     def test_a_put_back_keeps_later_writes_and_erasures_in_the_database(self):
         """Real migrations on a local SQLite file stand in for D1. The release and its put-back only add schema."""
         account = self.account(live=True)
@@ -874,7 +895,8 @@ class ReleaseFlowTest(unittest.TestCase):
 
         code, output = account.release(DRIFT=f"api handoff|redeployed|{API}")
         self.assertNotEqual(code, 0)
-        self.assertIn("the database is untouched", output)
+        self.assertIn(f"This release applied its migrations to database {DB} before uploading the API. They stay, "
+                      "and the release writes nothing more to the database.", output)
         self.assertEqual(account.world["workers"][API]["version"], f"{API}-restored")
         self.assertEqual(members(), ["kept", "later"])
         self.assertEqual(account.world["databases"][DB]["applied"], 14)

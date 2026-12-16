@@ -1,6 +1,7 @@
 from datetime import datetime, timedelta
 import json
 import os
+import re
 from pathlib import Path
 import sqlite3
 import sys
@@ -61,6 +62,8 @@ def tampered(world, service, rows):
     upload or the put-back the list follows."""
     when, kind, name = os.environ.get("TAMPER", "||").split("|")
     last = (world["writes"] or [""])[-1]
+    if when == "put back" and world.get("put back tried") == service:
+        last = f"put back {'web' if service == WEB else 'api'}"
     after = {"upload": ("web upload", "api publish"), "put back": ("put back web", "put back api")}.get(when, ())
     if name != service or last not in after or ("web" in last) != (service == WEB) or len(rows) < 2:
         return rows
@@ -74,6 +77,8 @@ def tampered(world, service, rows):
         rows.append({**rows[1], "created_on": "2026-01-01T00:00:00Z"})
     elif kind == "missing":
         rows = rows[:1]
+    elif kind == "noupload":
+        rows = [row for row in rows if not re.fullmatch(r"(web|api)-\d+", row["versions"][0]["version_id"])]
     elif kind == "undated":
         rows[1].pop("created_on")
     elif kind == "unsplit":
@@ -207,6 +212,8 @@ def http(method, url, token, body=None, ctype=None):
             return found({"bindings": [{"type": "d1", "name": "ACCOUNTS_DB", "id": worker["db"]}]})
         if method == "POST" and path.endswith("/deployments"):
             # What `wrangler versions deploy` sends: a new deployment of versions that already exist.
+            world["put back tried"] = service
+            save(world)
             fail_if(f"put-back-{'web' if service == WEB else 'api'}")
             drift("put back")
             world = load()
