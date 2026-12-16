@@ -189,7 +189,7 @@ class Account:
             "PATH": f"{self.tree / 'bin'}:{os.environ['PATH']}", "HOME": str(self.tree), "RUNNER_TEMP": str(self.tree),
             "WORLD": str(self.tree / "world.json"), "GIT_DIR": git("rev-parse", "--absolute-git-dir"),
             "GIT_WORK_TREE": str(self.tree), "GITHUB_SHA": git("rev-parse", "HEAD"), "GITHUB_REF": "refs/heads/main",
-            "GITHUB_REPOSITORY": "owner/repo",
+            "GITHUB_REPOSITORY": "owner/repo", "GITHUB_EVENT_NAME": "workflow_dispatch",
             "GITHUB_WORKFLOW_REF": "owner/repo/.github/workflows/deploy-production.yml@refs/heads/main",
             "CLOUDFLARE_API_TOKEN": "web-token", "CORE_API_CLOUDFLARE_API_TOKEN": "api-token",
             "CLOUDFLARE_ACCOUNT_ID": "account", "WEB_URL": f"https://{SITE}", "CF_WEB_ANALYTICS_TOKEN": "0" * 32,
@@ -367,6 +367,27 @@ class ReleaseFlowTest(unittest.TestCase):
         code, output = account.release(CORE_API_RELEASE_RESUME=account.open_entry()["run"], CORE_API_D1_ID=created)
         self.assertEqual(code, 0, output)
         self.assertEqual(account.world["workers"][API]["db"], created)
+
+    def test_a_push_never_resumes_so_a_merge_cannot_skip_the_inspection(self):
+        """docs/operations/03_release.md, Fix forward: with CORE_API_RELEASE_RESUME left from a failed resume, the
+        push of a merged fix stops before any write or journal entry. Only a manual run resumes."""
+        account = self.account()
+        account.release(FAULT="create-timeout")
+        run = account.open_entry()["run"]
+        self.assertNotEqual(account.release(FAULT="create-timeout", CORE_API_RELEASE_RESUME=run)[0], 0)
+        config = account.tree / "workers/api/wrangler.toml"
+        config.write_text(config.read_text().replace('"riaklo-core-accounts"', '"riaklo-core-accounts-2"'))
+        for event in ("push", ""):
+            before = (list(account.world["writes"]), list(account.statuses), json.dumps(account.world["databases"]))
+            code, output = account.release(CORE_API_RELEASE_RESUME=run, GITHUB_EVENT_NAME=event)
+            self.assertNotEqual(code, 0)
+            self.assertIn(f"Only a manual run resumes run {run}", output)
+            self.assertEqual((account.world["writes"], account.statuses, json.dumps(account.world["databases"])),
+                             before)
+        code, output = account.release(CORE_API_RELEASE_RESUME=run)
+        self.assertEqual(code, 0, output)
+        self.assertIsNone(account.open_entry())
+        self.assertEqual(account.release(CORE_API_RELEASE_RESUME=run, GITHUB_EVENT_NAME="push")[0], 0)
 
     def refused(self, change, message, live=False, **env):
         account = self.account(live=live)

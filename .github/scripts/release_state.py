@@ -213,7 +213,7 @@ def decide(live, journal, resume, hosts):
             stop(f"Run {opened['run']} opened a release at {opened['at']} and did not finish. Before it, "
                  f"the database was {opened['db']}, web was {opened['web']} and API was {opened['api']}. "
                  "Restore production or check it is safe to go on, then set CORE_API_RELEASE_RESUME to "
-                 f"{opened['run']}.")
+                 f"{opened['run']}, inspect and run Deploy production by hand.")
         return "resume"
     deployed = (live.web is not None, live.api is not None, live.web_attached, live.api_attached)
     if not any(deployed):

@@ -226,6 +226,10 @@ def inspection_verdict(sha, kind, journal, live):
 def plan(sha, path):
     journal = journal_from_workflow()
     _, web, api, live, kind = inspect(sha, journal)
+    if kind == "resume" and os.environ.get("GITHUB_EVENT_NAME") != "workflow_dispatch":
+        # A merge's push run would otherwise resume with whatever CORE_API_RELEASE_RESUME still holds.
+        raise SystemExit(f"Only a manual run resumes run {journal['open']['run']}, so a push cannot skip the "
+                         "inspection a resume needs. Nothing was written. Inspect, then run Deploy production by hand.")
     before = f"db={live.database or 'new'} web={live.web or 'none'} api={live.api or 'none'}"
     hosts = {"web_host": web.host, "api_host": api.host}
     Path(path).write_text(json.dumps({"sha": sha, "live": asdict(live), "journal": before, "hosts": hosts}))
