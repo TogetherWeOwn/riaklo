@@ -26,6 +26,12 @@ def stop(message):
 
 
 def deployed_version(read, target):
+    deployments = deployment_list(read, target)
+    return None if deployments is None else serving(target, deployments[0])
+
+
+def deployment_list(read, target):
+    """The Worker's deployments, newest first, or None when it has none readable."""
     status, result = read(target.secret, f"workers/scripts/{target.service}/deployments", statuses=(200, 404))
     if status == 404:
         return None
@@ -34,9 +40,13 @@ def deployed_version(read, target):
     if len(deployments) > 1 and not newest_first(deployments):
         stop(f"{target.service} lists a deployment newer than the first, or one without a comparable date, so "
              "the version that takes traffic is unclear.")
+    return deployments
+
+
+def serving(target, deployment):
     # "The first deployment in the list is the latest deployment actively serving traffic."
     # https://developers.cloudflare.com/api/resources/workers/subresources/scripts/subresources/deployments/methods/list/
-    versions = deployments[0]["versions"]
+    versions = deployment["versions"]
     if len(versions) != 1 or versions[0]["percentage"] != 100:
         stop(f"{target.service} is split between versions. Finish that deployment before releasing.")
     if not isinstance(version := versions[0].get("version_id"), str) or not version.strip():

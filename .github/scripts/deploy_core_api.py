@@ -256,6 +256,8 @@ def publish(sha, path):
     attached = {api: live.api_attached, web: live.web_attached}
     expected_versions = {web: live.web, api: live.api}
     unreachable = [target for target, version in expected_versions.items() if version is None]
+    # The deployment each Worker served at this release's last read, which its next upload must replace.
+    serving = {}
 
     def check_unchanged():
         now = release_state.attachments(read, (web, api), unreachable)
@@ -263,9 +265,33 @@ def publish(sha, path):
             if held and not now[target]:
                 raise SystemExit(f"{target.host} is no longer attached to {target.service}.")
         for target, version in expected_versions.items():
-            if (found := release_state.deployed_version(read, target)) != version:
+            deployments = release_state.deployment_list(read, target)
+            found = deployments and release_state.serving(target, deployments[0])
+            if found != version:
                 raise SystemExit(f"{target.service} has {described(found)} where this release expected "
                                  f"{described(version)}. Another change reached it, so nothing more is written.")
+            serving[target] = deployments and deployment_id(target, deployments[0])
+
+    def uploaded(target, version):
+        """A read cannot stop a change landing just before the upload, so the deployment list must show that the
+        upload replaced the deployment the last read saw. If it replaced another, that one is put back."""
+        deployments = release_state.deployment_list(read, target)
+        found = deployments and release_state.serving(target, deployments[0])
+        if found != version:
+            raise SystemExit(f"{target.service} has {described(found)} where this release expected "
+                             f"{described(version)}, its own upload. Another change reached it, so nothing more is "
+                             "written.")
+        upload = deployment_id(target, deployments[0])
+        replaced = deployments[1] if len(deployments) > 1 else None
+        if replaced is None and serving[target]:
+            raise SystemExit(f"{target.service} lists nothing before this release's upload, deployment {upload}, so "
+                             f"it cannot show that the upload replaced {serving[target]}, version "
+                             f"{expected_versions[target]}. Check it, and if something else served, restore that "
+                             "by hand. Nothing more is written and the journal entry stays open.")
+        if replaced and deployment_id(target, replaced) != serving[target]:
+            put_back(target, upload, replaced, serving[target])
+        serving[target] = upload
+        expected_versions[target] = version
 
     def claim(target):
         if not attached[target]:
@@ -274,19 +300,18 @@ def publish(sha, path):
             attached[target] = True
 
     if live.web is None:
-        expected_versions[web] = upload_web(web, before_upload=check_unchanged)
+        uploaded(web, upload_web(web, before_upload=check_unchanged))
     name = config["d1_databases"][0]["database_name"]
     if not (database_id := live.database):
         check_unchanged()
         database_id = create_database(name)
     check_unchanged()
-    expected_versions[api] = deploy(config, database_id, token=os.environ[api.secret],
-                                    before_upload=check_unchanged)
+    uploaded(api, deploy(config, database_id, token=os.environ[api.secret], before_upload=check_unchanged))
     unreachable = [target for target in unreachable if target is web]
     claim(api)
     smoke(f"https://{api.host}", sha, attempts=60)
     unreachable = []
-    expected_versions[web] = upload_web(web, before_upload=check_unchanged)
+    uploaded(web, upload_web(web, before_upload=check_unchanged))
     claim(web)
     web_script("smoke")
     smoke(f"https://{api.host}", sha)
@@ -296,6 +321,44 @@ def publish(sha, path):
                    for key, value in asdict(found).items() if value != asdict(expected)[key]]:
         raise SystemExit(f"Production no longer holds this release: {'; '.join(changed)}.")
     note(f"Release verified on {web.host} and {api.host} at {sha} with database {database_id}.")
+
+
+def deployment_id(target, deployment):
+    if not isinstance(found := deployment.get("id"), str) or not found.strip():
+        raise SystemExit(f"{target.service} lists a deployment without an ID, so this release cannot tell what "
+                         "its upload replaced. Nothing more is written.")
+    return found
+
+
+def put_back(target, upload, replaced, expected):
+    """Cloudflare offers no conditional upload, so the release undoes its own: it deploys again exactly what served
+    before its upload, as `wrangler rollback` does, then stops. It never touches the database."""
+    def rows(deployment):
+        return [{"version_id": row.get("version_id"), "percentage": row.get("percentage")}
+                for row in deployment.get("versions") or []]
+
+    versions = rows(replaced)
+    serving = ", ".join(f"{row['version_id']} at {row['percentage']}%" for row in versions)
+    lead = (f"{target.service} changed after this release last read it: deployment {replaced['id']} ({serving}) "
+            f"replaced {expected or 'no readable deployment'}, and this release's upload, deployment {upload}, "
+            "then replaced it.")
+    try:
+        cloudflare("POST", f"workers/scripts/{target.service}/deployments", {
+            "strategy": "percentage", "versions": versions,
+            "annotations": {"workers/message": f"Put back after release deployment {upload} replaced it"},
+        }, secret=target.secret)
+        now = release_state.deployment_list(read, target) or []
+        back = len(now) > 1 and rows(now[0]) == versions and now[1].get("id") == upload
+        detail = f"it serves {now[0].get('versions') if now else 'no readable deployment'}"
+    except (RuntimeError, SystemExit) as error:
+        back, detail = False, str(error)
+    if back:
+        raise SystemExit(f"{lead} The release put {serving} back as deployment {now[0]['id']} and stopped. "
+                         "Nothing more is written, the database is untouched and the journal entry stays open.")
+    first = versions[0]["version_id"]
+    raise SystemExit(f"{lead} Putting it back did not verify: {detail}. Restore it by hand with "
+                     f"`wrangler rollback {first} --name {target.service}` once nothing else changes it. "
+                     "Nothing more is written, the database is untouched and the journal entry stays open.")
 
 
 def deploy(config, database_id, *, token=None, dry_run=False, before_upload=lambda: None):

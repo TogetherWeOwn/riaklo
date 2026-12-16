@@ -1,6 +1,8 @@
+from datetime import datetime, timedelta
 import json
 import os
 from pathlib import Path
+import sqlite3
 import sys
 import tomllib
 import urllib.parse
@@ -27,6 +29,34 @@ def fail_if(fault):
         sys.exit(f"synthetic failure: {fault}")
 
 
+def deployments(world, service):
+    """Cloudflare's list for a Worker, newest first. The first entry serves. Each deployment has its own ID, so a
+    rollback to an earlier version is a new deployment."""
+    worker = world["workers"][service]
+    if worker.get("deployments"):
+        return worker["deployments"]
+    sequence = world.get("sequence_of", {}).get(service, 0)
+    at = (datetime(2026, 3, 1) + timedelta(seconds=sequence)).isoformat() + "Z"
+    return [{"id": f"{service}@{worker['version']}#{sequence}", "created_on": at,
+             "versions": [{"version_id": worker["version"], "percentage": 100}]},
+            *world.setdefault("deployed", {}).get(service, [])]
+
+
+def serve(world, service, version, **fields):
+    """A new deployment of version takes all traffic, and the one it replaces moves down the list."""
+    # A Worker that was deleted starts a new list.
+    world.setdefault("deployed", {})[service] = deployments(world, service)[:9] if service in world["workers"] else []
+    world["sequence"] = world.get("sequence", 0) + 1
+    world.setdefault("sequence_of", {})[service] = world["sequence"]
+    world["workers"][service] = {**fields, "version": version}
+
+
+def apply_sql(world, database_id, sql):
+    if path := world["databases"].get(database_id, {}).get("sqlite"):
+        with sqlite3.connect(path) as db:
+            db.executescript(sql)
+
+
 def drift(point, host=None):
     wanted, kind, name = os.environ.get("DRIFT", "||").split("|")
     if point != wanted or host not in (None, name):
@@ -51,7 +81,9 @@ def drift(point, host=None):
         world["domains"][host] = service
     elif kind in ("redeployed", "restored"):
         service, _, host = name.partition("@")
-        world["workers"][service] = {**world["workers"].get(service, {}), "version": f"{service}-restored"}
+        fields = {key: value for key, value in world["workers"].get(service, {}).items()
+                  if key not in ("version", "deployments")}
+        serve(world, service, f"{service}-restored", **fields)
         world["unreadable"] = [other for other in world["unreadable"] if other != service]
         if kind == "restored":
             world["domains"][host] = service
@@ -60,16 +92,21 @@ def drift(point, host=None):
     elif kind == "unreadable":
         world["unreadable"].append(name)
     elif kind == "rollback":
-        world["workers"][name]["version"] = world["history"][name][-1]
+        fields = {key: value for key, value in world["workers"][name].items()
+                  if key not in ("version", "deployments")}
+        serve(world, name, world["history"][name][-1], **fields)
     elif kind == "rebind":
         world["workers"][API]["db"] = name
+    # Traffic the changed Worker serves at once, such as a member's write to the accounts database.
+    for database_id, sql in world.get("drift_sql", {}).items():
+        apply_sql(world, database_id, sql)
     save(world)
 
 
 def uploaded(world, service, version, **fields):
     if old := world["workers"].get(service, {}).get("version"):
         world["history"].setdefault(service, []).append(old)
-    world["workers"][service] = {"version": version, **fields}
+    serve(world, service, version, **fields)
     output = os.environ.get("WRANGLER_OUTPUT_FILE_PATH")
     role = "web" if service == WEB else "api"
     if output and os.environ.get("FAULT") != f"unreported-{role}":
@@ -128,8 +165,18 @@ def http(method, url, token, body=None, ctype=None):
             return 404, {}
         if path.endswith("/settings"):
             return found({"bindings": [{"type": "d1", "name": "ACCOUNTS_DB", "id": worker["db"]}]})
-        return found({"deployments": worker.get("deployments") or [
-            {"versions": [{"version_id": worker["version"], "percentage": 100}]}]})
+        if method == "POST" and path.endswith("/deployments"):
+            # What `wrangler rollback` sends: a new deployment of versions that already exist.
+            fail_if(f"put-back-{'web' if service == WEB else 'api'}")
+            known = {row["version_id"] for deployment in deployments(world, service) for row in deployment["versions"]}
+            (row,) = body["versions"]
+            if row["version_id"] not in known or row["percentage"] != 100:
+                return 400, {}
+            fields = {key: value for key, value in worker.items() if key not in ("version", "deployments")}
+            serve(world, service, row["version_id"], **fields)
+            write(world, f"put back {'web' if service == WEB else 'api'}")
+            return 200, {"result": deployments(world, service)[0]}
+        return found({"deployments": deployments(world, service)})
     if path == "workers/domains":
         if world.get("lookups_fail"):
             return 503, {}
@@ -180,13 +227,17 @@ def wrangler(args):
     database_id = config["d1_databases"][0]["database_id"]
     world = load()
     if args[0] == "d1":
-        total = len(list(Path(config["d1_databases"][0]["migrations_dir"]).glob("*.sql")))
-        applied = 11 if os.environ.get("FAULT") == "migrate" else total
+        files = sorted(Path(config["d1_databases"][0]["migrations_dir"]).glob("*.sql"))
+        applied = 11 if os.environ.get("FAULT") == "migrate" else len(files)
+        for file in files[world["databases"][database_id]["applied"]:applied]:
+            apply_sql(world, database_id, file.read_text())
         world["databases"][database_id]["applied"] = applied
         write(world, f"migrate to {applied}")
         drift("migrate")
         fail_if("migrate")
     else:
+        drift("api handoff")
+        world = load()
         fail_if("api-publish")
         if config["services"][0]["service"] not in world["workers"]:
             sys.exit("service binding target does not exist")

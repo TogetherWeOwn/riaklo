@@ -5,6 +5,7 @@ from pathlib import Path
 import resource
 import shutil
 import signal
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -657,20 +658,121 @@ class ReleaseFlowTest(unittest.TestCase):
                 self.assert_both_hosts(account)
                 self.assertEqual(account.world["writes"][done:], retry)
 
-    def test_a_change_inside_wrangler_is_overwritten_but_stops_the_release_before_the_api(self):
-        for point, kind, name, hide in (("web handoff", "restored", f"{WEB}@{SITE}", "gone"),
-                                        ("web upload", "attached", f"{WEB}@{SITE}", "unreadable"),
-                                        ("web handoff", "routed", f"{WEB}@sibling.riaklo.com", "unreadable")):
-            with self.subTest(point=point, kind=kind, name=name):
-                account, entry = self.stopped_first_release_without_web(hide)
-                writes, databases = list(account.world["writes"]), json.dumps(account.world["databases"])
-                code, output = account.release(CORE_API_RELEASE_RESUME=entry["run"], DRIFT=f"{point}|{kind}|{name}")
-                self.assertNotEqual(code, 0)
+    def overlapped(self, scenario):
+        """An account ready for the release in scenario: an upgrade, a first launch, or the retry of a first launch
+        that stopped before its web upload. Returns it, the resume settings and the entry the retry continues."""
+        if scenario == "upgrade":
+            return self.account(live=True), {}, None
+        if scenario == "first launch":
+            return self.account(), {}, None
+        account, entry = self.stopped_first_release_without_web("gone")
+        return account, {"CORE_API_RELEASE_RESUME": entry["run"]}, entry
+
+    def deployments(self, account, service):
+        code, output = account.command(["python3", "-c", "import json, sys; sys.path.insert(0, sys.argv[1]); "
+                                        "import fake_cloudflare as f; "
+                                        "print(json.dumps(f.deployments(f.load(), sys.argv[2])))",
+                                        str(FAKE.parent), service])
+        self.assertEqual(code, 0, output)
+        return json.loads(output)
+
+    def test_a_change_that_lands_just_before_an_upload_is_put_back_and_stops_the_release(self):
+        cases = [("upgrade", "web handoff", WEB), ("upgrade", "api handoff", API),
+                 ("first launch", "web handoff", WEB), ("first launch", "api handoff", API),
+                 ("retry", "web handoff", WEB), ("retry", "api handoff", API)]
+        for scenario, point, service in cases:
+            role = "web" if service == WEB else "api"
+            with self.subTest(scenario=scenario, service=service, control=True):
+                account, env, entry = self.overlapped(scenario)
+                code, output = account.release(**env)
+                self.assertEqual(code, 0, output)
+                self.assertNotIn("put back", account.world["writes"] + [output])
+                self.assertIsNone(account.open_entry())
+            with self.subTest(scenario=scenario, service=service):
+                account, env, entry = self.overlapped(scenario)
+                before = len(account.world["writes"])
+                databases = json.dumps(account.world["databases"])
+                code, output = account.release(DRIFT=f"{point}|redeployed|{service}", **env)
+                self.assertNotEqual(code, 0, output)
                 self.assertNotIn("Release verified", output)
-                self.assertEqual(account.world["writes"][len(writes):], ["web upload"])
-                self.assertNotIn(API, account.world["workers"])
-                self.assertEqual(json.dumps(account.world["databases"]), databases)
-                self.assertEqual(account.open_entry(), entry)
+                self.assertIn(f"{service} changed after this release last read it", output)
+                self.assertIn(f"The release put {service}-restored at 100% back", output)
+                # What serves: the restored version, in a new deployment directly above the release's own upload.
+                listed = self.deployments(account, service)
+                self.assertEqual(account.world["workers"][service]["version"], f"{service}-restored")
+                top, upload, replaced = (row["versions"][0]["version_id"] for row in listed[:3])
+                self.assertEqual((top, replaced), (f"{service}-restored", f"{service}-restored"))
+                self.assertRegex(upload, rf"^{role}-\d+$")
+                writes = account.world["writes"][before:]
+                self.assertEqual(writes[-2:], [{"web": "web upload", "api": "api publish"}[role], f"put back {role}"])
+                if service == WEB and scenario != "upgrade":
+                    self.assertNotIn(API, account.world["workers"])
+                    self.assertEqual(json.dumps(account.world["databases"]), databases)
+                # What stays in the journal: the entry this release opened or continued, with its recovery point.
+                opened = account.open_entry()
+                self.assertIsNotNone(opened)
+                if entry:
+                    self.assertEqual(opened, entry)
+                elif scenario == "upgrade":
+                    self.assertEqual((opened["db"], opened["web"], opened["api"]), (DB, "web-old", "api-old"))
+                else:
+                    self.assertEqual((opened["web"], opened["api"]), ("none", "none"))
+                # Nothing more is written by a plain rerun, and a named resume replaces the restore deliberately.
+                writes = list(account.world["writes"])
+                code, output = account.release()
+                self.assertNotEqual(code, 0)
+                self.assertEqual(account.world["writes"], writes)
+                code, output = account.release(CORE_API_RELEASE_RESUME=opened["run"])
+                self.assertEqual(code, 0, output)
+                self.assertIsNone(account.open_entry())
+                self.assert_both_hosts(account)
+                self.assertEqual(account.world["writes"].count("create database"), 1 if scenario != "upgrade" else 0)
+
+    def test_a_put_back_that_does_not_verify_names_the_version_to_restore(self):
+        for scenario, point, service in (("upgrade", "web handoff", WEB), ("upgrade", "api handoff", API),
+                                         ("first launch", "web handoff", WEB)):
+            role = "web" if service == WEB else "api"
+            with self.subTest(scenario=scenario, service=service):
+                account, env, _ = self.overlapped(scenario)
+                code, output = account.release(DRIFT=f"{point}|redeployed|{service}", FAULT=f"put-back-{role}", **env)
+                self.assertNotEqual(code, 0)
+                self.assertIn("Putting it back did not verify", output)
+                self.assertIn(f"`wrangler rollback {service}-restored --name {service}`", output)
+                self.assertNotIn("Release verified", output)
+                self.assertNotIn(f"put back {role}", account.world["writes"])
+                self.assertIsNotNone(account.open_entry())
+
+    def test_a_put_back_keeps_later_writes_and_erasures_in_the_database(self):
+        """Real migrations on a local SQLite file stand in for D1. The release and its put-back only add schema."""
+        account = self.account(live=True)
+        path = account.tree / "accounts.sqlite3"
+        with sqlite3.connect(path) as db:
+            for file in sorted((ROOT / "workers/api/migrations").glob("*.sql"))[:10]:
+                db.executescript(file.read_text())
+            db.executescript("INSERT INTO accounts VALUES ('kept', 'kept@example.test', 1);"
+                             "INSERT INTO accounts VALUES ('erased', 'erased@example.test', 2);"
+                             "DELETE FROM accounts WHERE sub = 'erased';")
+        account.world["databases"][DB]["sqlite"] = str(path)
+        # The restored API takes a member's write the moment it serves, after the release migrated the database.
+        account.world["drift_sql"] = {DB: "INSERT INTO accounts VALUES ('later', 'later@example.test', 3);"}
+
+        def members():
+            with sqlite3.connect(path) as db:
+                return sorted(row[0] for row in db.execute("SELECT sub FROM accounts"))
+
+        code, output = account.release(DRIFT=f"api handoff|redeployed|{API}")
+        self.assertNotEqual(code, 0)
+        self.assertIn("the database is untouched", output)
+        self.assertEqual(account.world["workers"][API]["version"], f"{API}-restored")
+        self.assertEqual(members(), ["kept", "later"])
+        self.assertEqual(account.world["databases"][DB]["applied"], 14)
+        self.assertFalse([call for call in account.world["calls"] if "d1/" in call])
+        with sqlite3.connect(path) as db:
+            db.execute("INSERT INTO accounts VALUES ('after', 'after@example.test', 4)")
+        account.world.pop("drift_sql")
+        code, output = account.release(CORE_API_RELEASE_RESUME=account.open_entry()["run"])
+        self.assertEqual(code, 0, output)
+        self.assertEqual(members(), ["after", "kept", "later"])
 
     def test_a_deployment_list_that_contradicts_its_order_stops_before_any_write(self):
         def listed(service, *dates):
@@ -697,7 +799,7 @@ class ReleaseFlowTest(unittest.TestCase):
         account = self.account(live=True)
         for service in (WEB, API):
             account.world["workers"][service]["deployments"] = [
-                {"created_on": f"2026-01-02T03:04:0{9 - index}.123Z",
+                {"id": f"{service}-{index}", "created_on": f"2026-01-02T03:04:0{9 - index}.123Z",
                  "versions": [{"version_id": f"{service[12:]}-old" if index == 0 else f"older-{index}",
                                "percentage": 100}]} for index in range(3)]
         account.world["result_info"] = {"/deployments": {"page": 1, "per_page": 3, "count": 9, "total_pages": 3}}
