@@ -1,5 +1,6 @@
 from dataclasses import dataclass
 from datetime import datetime
+from decimal import Decimal
 from fnmatch import fnmatch
 import urllib.parse
 import uuid
@@ -32,12 +33,13 @@ def deployed_version(read, target):
 
 def deployment_list(read, target):
     """The Worker's deployments, newest first, or None when it has none readable. Each has its own ID and a split
-    that adds up to 100%, and each is strictly older than the one above it, so a deployment replaced the one listed
-    directly below it."""
+    that adds up to exactly 100%, and each is strictly older than the one above it, so a deployment replaced the one
+    listed directly below it."""
     status, result = read(target.secret, f"workers/scripts/{target.service}/deployments", statuses=(200, 404))
     if status == 404:
         return None
-    if not (deployments := (result or {}).get("deployments")):
+    deployments = result.get("deployments") if isinstance(result, dict) else None
+    if not deployments or not isinstance(deployments, list):
         stop(f"{target.service} has no readable deployment.")
     if problem := unclear_history(deployments):
         stop(f"{target.service} has no readable deployment history: it lists {problem}, so which deployment "
@@ -59,6 +61,8 @@ def serving(target, deployment):
 def unclear_history(deployments):
     seen, dates = set(), []
     for row in deployments:
+        if not isinstance(row, dict):
+            return "an entry that is not a deployment"
         if not isinstance(found := row.get("id"), str) or not found.strip():
             return "a deployment without an ID"
         if found in seen:
@@ -68,12 +72,16 @@ def unclear_history(deployments):
             dates.append(datetime.fromisoformat(row["created_on"]))
         except (KeyError, TypeError, ValueError):
             return f"deployment {found} without a comparable date"
-        versions = row.get("versions") or []
+        versions = row.get("versions")
+        if not isinstance(versions, list) or not all(isinstance(version, dict) for version in versions):
+            return f"deployment {found} without a complete traffic split"
         ids = [version.get("version_id") for version in versions]
         shares = [version.get("percentage") for version in versions]
-        if (not versions or len(set(ids)) != len(ids) or not all(isinstance(i, str) and i.strip() for i in ids)
-                or not all(isinstance(share, (int, float)) and share > 0 for share in shares)
-                or abs(sum(shares) - 100) > 1e-9):
+        # Shares add up exactly as written, so 99.9999999999% alone is not all traffic.
+        if (not versions or not all(isinstance(i, str) and i.strip() for i in ids) or len(set(ids)) != len(ids)
+                or not all(isinstance(share, (int, float)) and not isinstance(share, bool) and 0 < share <= 100
+                           for share in shares)
+                or sum(Decimal(str(share)) for share in shares) != 100):
             return f"deployment {found} without a complete traffic split"
     try:
         if all(newer > older for newer, older in zip(dates, dates[1:])):

@@ -916,38 +916,54 @@ class ReleaseFlowTest(unittest.TestCase):
 
     def test_a_list_that_cannot_show_the_upload_on_top_stops_with_no_target(self):
         """A split or another version lands just after the upload, the list omits the upload under a stale split, or
-        the read fails. The release cannot tell what serves or what its upload replaced."""
+        the read after a restore fails, breaks off, or lists a null deployment or a single share short of 100%. The
+        release cannot tell what serves or what its upload replaced."""
         for scenario, point, service in self.OVERLAPS:
             role = "web" if service == WEB else "api"
             uploaded = {"web": "web upload", "api": "api publish"}[role]
-            cases = {"split after the upload": ({"DRIFT": f"after upload|split|{service}"}, "After the upload"),
-                     "restore after the upload": ({"DRIFT": f"after upload|redeployed|{service}"}, "After the upload"),
+            restored = {"DRIFT": f"{point}|redeployed|{service}"}
+            shown = f"After the upload the {service} list shows "
+            failed = (f"Reading the {service} deployments after the upload failed: Cloudflare GET "
+                      f"workers/scripts/{service}/deployments ")
+            unclear = f"{service} has no readable deployment history: it lists "
+            cases = {"split after the upload": ({"DRIFT": f"after upload|split|{service}"}, shown),
+                     "restore after the upload": ({"DRIFT": f"after upload|redeployed|{service}"}, shown),
                      "upload missing under a split": ({"DRIFT": f"{point}|split|{service}",
-                                                       "TAMPER": f"upload|noupload|{service}"}, "After the upload"),
-                     "read fails": ({"DRIFT": f"{point}|redeployed|{service}", "FAULT": f"list-after-upload-{role}"},
-                                    "Reading the")}
-            for kind, (fault, opening) in cases.items():
+                                                       "TAMPER": f"upload|noupload|{service}"}, shown),
+                     "read fails": (restored | {"FAULT": f"list-after-upload-{role}"}, failed + "returned HTTP 500"),
+                     "read times out": (restored | {"BROKEN": f"upload|timeout|{service}"},
+                                        failed + "timed out (TimeoutError) with the secret"),
+                     "read cut short": (restored | {"BROKEN": f"upload|cut|{service}"},
+                                        failed + "got a response cut short (IncompleteRead) with the secret"),
+                     "no envelope": (restored | {"BROKEN": f"upload|envelope|{service}"},
+                                     failed + "returned HTTP 200 without a readable response with the secret"),
+                     "null deployment": (restored | {"BROKEN": f"upload|null|{service}"},
+                                         unclear + "an entry that is not a deployment, so"),
+                     "share short of 100%": (restored | {"BROKEN": f"upload|near|{service}"},
+                                             unclear + f"deployment {service}@{role}-")}
+            for kind, (fault, first) in cases.items():
                 with self.subTest(scenario=scenario, service=service, kind=kind):
                     account, env, entry = self.overlapped(scenario)
                     databases = json.dumps(account.world["databases"])
                     code, output = account.release(**fault, **env)
                     self.assertNotEqual(code, 0, output)
                     message = output.strip().splitlines()[-1]
-                    first = (f"After the upload the {service} list shows " if opening == "After the upload" else
-                             f"Reading the {service} deployments after the upload failed: Cloudflare GET "
-                             f"workers/scripts/{service}/deployments returned HTTP 500")
                     self.assertTrue(message.startswith(first), message)
-                    if opening == "After the upload":
+                    if first == shown:
                         self.assertIn("first, where this release expected its own upload, version", message)
+                    if first.startswith(unclear):
+                        self.assertIn("so which deployment replaced which is unclear. This release uploaded", message)
                     for sentence in (f"This release uploaded version {role}-", f"to {service} and cannot tell what "
                                      "that upload replaced.", "Nothing more is written to either Worker and the "
                                      "journal entry stays open.", "Do not redeploy or resume from this message.",
                                      "reconcile every deployment", "Then resume or roll back as the runbook says."):
                         self.assertIn(sentence, message)
-                    for absent in ("Finish that deployment", "Release verified", "back as deployment", "serves"):
+                    for absent in ("Finish that deployment", "Release verified", "back as deployment", "serves",
+                                   "Traceback", "read timed out", "web-token", "api-token"):
                         self.assertNotIn(absent, output)
                     self.assertEqual(re.findall(r"`wrangler versions deploy ([^<`][^`]*)`", output), [])
                     self.assertEqual(account.world["writes"][-1], uploaded)
+                    self.assertNotIn(f"put back {role}", account.world["writes"])
                     if service == WEB and scenario != "upgrade":
                         self.assertNotIn(API, account.world["workers"])
                         self.assertEqual(json.dumps(account.world["databases"]), databases)
@@ -969,6 +985,65 @@ class ReleaseFlowTest(unittest.TestCase):
                     else:
                         self.assertEqual(code, 0, output)
                         self.assertIsNone(account.open_entry())
+
+    def test_a_put_back_without_a_clear_answer_or_confirmation_names_no_target(self):
+        """The put-back lands but its answer times out, breaks off or is unreadable, or the list read to confirm it
+        fails, breaks off, or lists a null deployment or a single share short of 100%. The release cannot tell what
+        serves, so it writes nothing more and asks for reconciliation."""
+        put = "The put-back got no usable answer: Cloudflare POST workers/scripts/{}/deployments "
+        read = ("The put-back did not verify. It cannot show what serves or what the put-back replaced, because the "
+                "list is unreadable: ")
+        get, listed = read + "Cloudflare GET workers/scripts/{}/deployments ", read + "{} has no readable deployment "
+        kinds = {("post", "timeout"): put + "timed out (TimeoutError)",
+                 ("post", "cut"): put + "got a response cut short (IncompleteRead)",
+                 ("post", "envelope"): put + "returned HTTP 200 without a readable response",
+                 ("put back", "500"): get + "returned HTTP 500",
+                 ("put back", "timeout"): get + "timed out (TimeoutError)",
+                 ("put back", "cut"): get + "got a response cut short (IncompleteRead)",
+                 ("put back", "envelope"): get + "returned HTTP 200 without a readable response",
+                 ("put back", "null"): listed + "history: it lists an entry that is not a deployment, so",
+                 ("put back", "near"): listed + "history: it lists deployment {}@"}
+        cases = [(scenario, point, service, kind) for scenario, point, service in self.OVERLAPS[:2] for kind in kinds]
+        cases += [(scenario, point, service, kind) for scenario, point, service in self.OVERLAPS[2:]
+                  for kind in (("post", "timeout"), ("put back", "timeout"), ("put back", "near"))]
+        for scenario, point, service, (when, kind) in cases:
+            role = "web" if service == WEB else "api"
+            with self.subTest(scenario=scenario, service=service, when=when, kind=kind):
+                account, env, entry = self.overlapped(scenario)
+                databases = json.dumps(account.world["databases"])
+                code, output = account.release(DRIFT=f"{point}|redeployed|{service}", BROKEN=f"{when}|{kind}|{service}",
+                                               **env)
+                self.assertNotEqual(code, 0, output)
+                message = output.strip().splitlines()[-1]
+                self.assertTrue(message.startswith(f"{service} changed after this release last read it"), message)
+                self.assertIn(kinds[when, kind].format(service, service), message)
+                if when == "post":
+                    self.assertIn("because whether the put-back landed is unknown.", message)
+                for sentence in ("Nothing more is written to either Worker and the journal entry stays open.",
+                                 "Do not redeploy or resume from this message.", "reconcile every deployment",
+                                 "Then resume or roll back as the runbook says."):
+                    self.assertIn(sentence, message)
+                for absent in ("Release verified", "back as deployment", "The list shows the whole history",
+                               "Traceback", "read timed out", "web-token", "api-token"):
+                    self.assertNotIn(absent, output)
+                self.assertEqual(re.findall(r"`wrangler versions deploy ([^<`][^`]*)`", output), [])
+                # The put-back landed and is the last write. The release wrote nothing after it.
+                self.assertEqual(account.world["writes"][-1], f"put back {role}")
+                self.assertEqual(account.world["writes"].count(f"put back {role}"), 1)
+                self.assertEqual(account.world["workers"][service]["version"], f"{service}-restored")
+                if service == WEB and scenario != "upgrade":
+                    self.assertNotIn(API, account.world["workers"])
+                    self.assertEqual(json.dumps(account.world["databases"]), databases)
+                    self.assertIn("This release has", message)
+                else:
+                    self.assertRegex(message, r"applied its migrations to database [0-9a-f-]{36} before uploading")
+                opened = account.open_entry()
+                self.assertIsNotNone(opened)
+                if entry:
+                    self.assertEqual(opened, entry)
+                code, output = account.release(CORE_API_RELEASE_RESUME=opened["run"])
+                self.assertEqual(code, 0, output)
+                self.assertIsNone(account.open_entry())
 
     def test_a_put_back_keeps_later_writes_and_erasures_in_the_database(self):
         """Real migrations on a local SQLite file stand in for D1. The release and its put-back only add schema."""

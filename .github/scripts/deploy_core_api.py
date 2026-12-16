@@ -3,6 +3,7 @@
 import argparse
 from dataclasses import asdict
 from datetime import datetime
+from http.client import HTTPException, IncompleteRead
 import json
 import os
 from pathlib import Path
@@ -26,10 +27,24 @@ API = ROOT / "workers/api"
 WRANGLER = API / "node_modules/.bin/wrangler"
 
 
+class Unanswered(RuntimeError):
+    """Cloudflare gave no usable answer, so a write may or may not have landed."""
+
+
 def cloudflare(method, path, body=None, *, statuses=(200,), secret="CLOUDFLARE_API_TOKEN"):
     account = os.environ["CLOUDFLARE_ACCOUNT_ID"]
     base = CF if path.startswith("zones") else f"{CF}/accounts/{account}"
-    status, envelope = http(method, f"{base}/{path}", os.environ[secret], body)
+    try:
+        status, envelope = http(method, f"{base}/{path}", os.environ[secret], body)
+    except (OSError, HTTPException, ValueError) as error:
+        # Only the kind of failure is named. Its text can carry hosts or response bytes.
+        failed = ("timed out" if isinstance(error, TimeoutError) else "got a response cut short"
+                  if isinstance(error, IncompleteRead) else "failed before Cloudflare answered")
+        raise Unanswered(f"Cloudflare {method} {path} {failed} ({type(error).__name__}) with the secret {secret}") \
+            from None
+    if not isinstance(envelope, dict):
+        raise Unanswered(f"Cloudflare {method} {path} returned HTTP {status} without a readable response with the "
+                         f"secret {secret}")
     if status not in statuses:
         raise RuntimeError(f"Cloudflare {method} {path} returned HTTP {status} with the secret {secret}")
     if status == 200 and not holds_every_row(envelope.get("result_info"), envelope.get("result")):
@@ -358,12 +373,12 @@ def share(percentage):
 
 
 def first_listed(deployments):
-    """What the list shows first, as described() names a version, or the split of a deployment that has one."""
+    """What the list shows first, as described() names a version that takes exactly 100%, or every share."""
     if not deployments:
         return described(None)
-    if len(shares := split(deployments[0])) == 1:
+    if len(shares := split(deployments[0])) == 1 and shares[0][1] == 100:
         return described(shares[0][0])
-    return (f"deployment {deployments[0]['id']} split "
+    return (f"deployment {deployments[0]['id']} {'split' if len(shares) > 1 else 'with only'} "
             + ", ".join(f"{version}@{share(percentage)}%" for version, percentage in shares))
 
 
@@ -396,14 +411,16 @@ def put_back(target, first, replaced, expected, database):
     lead = (f"{target.service} changed after this release last read it: deployment {replaced['id']} ({shares}) "
             f"replaced {expected or 'no readable deployment'}, and this release's upload, deployment {upload}, "
             "then replaced it.")
-    ours, refused, unreadable = None, None, None
+    ours, refused, unanswered, unreadable = None, None, None, None
     try:
         _, result = cloudflare("POST", f"workers/scripts/{target.service}/deployments", {
             "strategy": "percentage",
             "versions": [{"version_id": version, "percentage": percentage} for version, percentage in split(replaced)],
             "annotations": {"workers/message": f"Put back after release deployment {upload} replaced it"},
         }, secret=target.secret)
-        ours = (result or {}).get("id")
+        ours = result.get("id") if isinstance(result, dict) else None
+    except Unanswered as error:
+        unanswered = error
     except (RuntimeError, SystemExit) as error:
         refused = error
     try:
@@ -416,14 +433,16 @@ def put_back(target, first, replaced, expected, database):
                for before, after in ((first, now[at] if at is not None else None),
                                      (replaced, now[at + 1] if at is not None and at + 1 < len(now) else None))
                if after and after["id"] == before["id"] and record(after) != record(before)]
-    if (not (refused or unreadable or changed) and ids[:3] == [ours, upload, replaced["id"]]
+    if (not (refused or unanswered or unreadable or changed) and ids[:3] == [ours, upload, replaced["id"]]
             and split(now[0]) == split(replaced)):
         raise SystemExit(f"{lead} The release put {shares} back as deployment {ours} and stopped. "
                          f"{stopped(database)}")
-    outcome = f"Cloudflare refused the put-back: {refused}." if refused else "The put-back did not verify."
+    outcome = (f"Cloudflare refused the put-back: {refused}." if refused else
+               f"The put-back got no usable answer: {unanswered}." if unanswered else "The put-back did not verify.")
     # The list shows the whole history since the upload only if it is readable, still lists the upload directly
     # above the deployment it replaced, and lists the put-back above the upload when Cloudflare accepted it.
-    gap = (f"the list is unreadable: {str(unreadable).rstrip('.')}" if unreadable else
+    gap = ("whether the put-back landed is unknown" if unanswered else
+           f"the list is unreadable: {str(unreadable).rstrip('.')}" if unreadable else
            f"the list does not show this release's upload, deployment {upload}" if at is None else
            f"the list does not show deployment {replaced['id']} directly below the upload" if
            ids[at + 1:at + 2] != [replaced["id"]] else

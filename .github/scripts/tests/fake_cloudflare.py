@@ -1,4 +1,5 @@
 from datetime import datetime, timedelta
+from http.client import IncompleteRead
 import json
 import os
 import re
@@ -95,6 +96,30 @@ def tampered(world, service, rows):
     elif kind == "unsplit":
         rows[1]["versions"] = [{**rows[1]["versions"][0], "percentage": 60}]
     return rows
+
+
+def broken(world, service, when):
+    """BROKEN is when|kind|service: the first answer at when, the list read after the upload or after the put-back or
+    the put-back itself, fails. It returns HTTP 500, times out, is cut short or is no envelope, or its first deployment
+    is null or a share short of 100%. A put-back lands before its answer breaks."""
+    point, kind, name = os.environ.get("BROKEN", "||").split("|")
+    if (point, name) != (when, service) or world.get("broken"):
+        return None
+    world["broken"] = True
+    save(world)
+    if kind == "timeout":
+        raise TimeoutError("read timed out")
+    if kind == "cut":
+        raise IncompleteRead(b"{}", 10)
+    if kind in ("500", "envelope"):
+        return (500, {}) if kind == "500" else (200, ["not an envelope"])
+    rows = [dict(row) for row in deployments(world, service)]
+    if kind == "null":
+        rows[0] = None
+    else:
+        first, *rest = rows[0]["versions"]
+        rows[0]["versions"] = [dict(first, percentage=first["percentage"] - 1e-10), *rest]
+    return 200, {"result": rows[0] if when == "post" else {"deployments": rows}}
 
 
 def apply_sql(world, database_id, sql):
@@ -235,16 +260,20 @@ def http(method, url, token, body=None, ctype=None):
             top = max(rows, key=lambda row: row["percentage"])["version_id"]
             serve(world, service, top, split=rows if len(rows) > 1 else None, **kept(world["workers"][service]))
             write(world, f"put back {'web' if service == WEB else 'api'}")
-            return 200, {"result": deployments(world, service)[0]}
+            return broken(world, service, "post") or (200, {"result": deployments(world, service)[0]})
         if (world["writes"] or [""])[-1].startswith("put back"):
             drift("after put back")
             world = load()
+        if world.get("put back tried") == service and (answer := broken(world, service, "put back")):
+            return answer
         if (world["writes"] or [""])[-1] == {WEB: "web upload", API: "api publish"}[service]:
             # The first read of a Worker's list after its upload: a change can land first, or the read can fail.
             if os.environ.get("FAULT") == f"list-after-upload-{'web' if service == WEB else 'api'}":
                 return 500, {}
             drift("after upload", service)
             world = load()
+            if answer := broken(world, service, "upload"):
+                return answer
         return found({"deployments": tampered(world, service, deployments(world, service))})
     if path == "workers/domains":
         if world.get("lookups_fail"):
