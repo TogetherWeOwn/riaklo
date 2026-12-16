@@ -270,25 +270,26 @@ def publish(sha, path):
             if found != version:
                 raise SystemExit(f"{target.service} has {described(found)} where this release expected "
                                  f"{described(version)}. Another change reached it, so nothing more is written.")
-            serving[target] = deployments and deployment_id(target, deployments[0])
+            serving[target] = deployments and deployments[0]["id"]
 
     def uploaded(target, version):
         """A read cannot stop a change landing just before the upload, so the deployment list must show that the
         upload replaced the deployment the last read saw. If it replaced another, that one is put back."""
-        deployments = release_state.deployment_list(read, target)
+        try:
+            deployments = release_state.deployment_list(read, target)
+        except SystemExit as error:
+            raise SystemExit(unclear(target, version, serving[target], error)) from None
         found = deployments and release_state.serving(target, deployments[0])
         if found != version:
             raise SystemExit(f"{target.service} has {described(found)} where this release expected "
                              f"{described(version)}, its own upload. Another change reached it, so nothing more is "
                              "written.")
-        upload = deployment_id(target, deployments[0])
+        upload = deployments[0]["id"]
         replaced = deployments[1] if len(deployments) > 1 else None
         if replaced is None and serving[target]:
-            raise SystemExit(f"{target.service} lists nothing before this release's upload, deployment {upload}, so "
-                             f"it cannot show that the upload replaced {serving[target]}, version "
-                             f"{expected_versions[target]}. Check it, and if something else served, restore that "
-                             "by hand. Nothing more is written and the journal entry stays open.")
-        if replaced and deployment_id(target, replaced) != serving[target]:
+            reason = f"{target.service} lists nothing before this release's upload, deployment {upload}."
+            raise SystemExit(unclear(target, version, serving[target], reason))
+        if replaced and replaced["id"] != serving[target]:
             put_back(target, upload, replaced, serving[target])
         serving[target] = upload
         expected_versions[target] = version
@@ -323,41 +324,71 @@ def publish(sha, path):
     note(f"Release verified on {web.host} and {api.host} at {sha} with database {database_id}.")
 
 
-def deployment_id(target, deployment):
-    if not isinstance(found := deployment.get("id"), str) or not found.strip():
-        raise SystemExit(f"{target.service} lists a deployment without an ID, so this release cannot tell what "
-                         "its upload replaced. Nothing more is written.")
-    return found
+def unclear(target, version, seen, reason):
+    before = f"a deployment other than {seen}" if seen else "any deployment"
+    return (f"{reason} This release uploaded version {version} to {target.service} and cannot tell what that upload "
+            f"replaced. Before it, the release saw {f'deployment {seen}' if seen else 'no deployment'} serving. "
+            "Nothing more is written, the database is untouched and the journal entry stays open. Read the list with "
+            f"`wrangler deployments list --name {target.service}`. If {before} served directly before the upload, "
+            "and nothing newer than the upload serves, deploy it again with every version and percentage it lists: "
+            f"`wrangler versions deploy <version-id>@<percentage>% ... --name {target.service}`. Then resume or roll "
+            "back as the runbook says.")
+
+
+def share(percentage):
+    return str(int(percentage)) if percentage == int(percentage) else repr(percentage)
+
+
+def split(deployment):
+    return sorted((row["version_id"], row["percentage"]) for row in deployment["versions"])
+
+
+def redeploy(target, deployment):
+    specs = " ".join(f"{version}@{share(percentage)}%" for version, percentage in split(deployment))
+    return f"`wrangler versions deploy {specs} --name {target.service}`"
 
 
 def put_back(target, upload, replaced, expected):
     """Cloudflare offers no conditional upload, so the release undoes its own: it deploys again exactly what served
-    before its upload, as `wrangler rollback` does, then stops. It never touches the database."""
-    def rows(deployment):
-        return [{"version_id": row.get("version_id"), "percentage": row.get("percentage")}
-                for row in deployment.get("versions") or []]
-
-    versions = rows(replaced)
-    serving = ", ".join(f"{row['version_id']} at {row['percentage']}%" for row in versions)
-    lead = (f"{target.service} changed after this release last read it: deployment {replaced['id']} ({serving}) "
+    before its upload, every version at its percentage, then stops. It never touches the database."""
+    shares = ", ".join(f"{version} at {share(percentage)}%" for version, percentage in split(replaced))
+    lead = (f"{target.service} changed after this release last read it: deployment {replaced['id']} ({shares}) "
             f"replaced {expected or 'no readable deployment'}, and this release's upload, deployment {upload}, "
             "then replaced it.")
+    ours, problem = None, None
     try:
-        cloudflare("POST", f"workers/scripts/{target.service}/deployments", {
-            "strategy": "percentage", "versions": versions,
+        _, result = cloudflare("POST", f"workers/scripts/{target.service}/deployments", {
+            "strategy": "percentage",
+            "versions": [{"version_id": version, "percentage": percentage} for version, percentage in split(replaced)],
             "annotations": {"workers/message": f"Put back after release deployment {upload} replaced it"},
         }, secret=target.secret)
-        now = release_state.deployment_list(read, target) or []
-        back = len(now) > 1 and rows(now[0]) == versions and now[1].get("id") == upload
-        detail = f"it serves {now[0].get('versions') if now else 'no readable deployment'}"
+        ours = (result or {}).get("id")
     except (RuntimeError, SystemExit) as error:
-        back, detail = False, str(error)
-    if back:
-        raise SystemExit(f"{lead} The release put {serving} back as deployment {now[0]['id']} and stopped. "
-                         "Nothing more is written, the database is untouched and the journal entry stays open.")
-    first = versions[0]["version_id"]
-    raise SystemExit(f"{lead} Putting it back did not verify: {detail}. Restore it by hand with "
-                     f"`wrangler rollback {first} --name {target.service}` once nothing else changes it. "
+        problem = f"Cloudflare refused it: {error}"
+    try:
+        now = release_state.deployment_list(read, target) or []
+    except (RuntimeError, SystemExit) as error:
+        now, problem = [], problem or str(error)
+    ids = [row["id"] for row in now]
+    if not problem and ids[:3] == [ours, upload, replaced["id"]] and split(now[0]) == split(replaced):
+        raise SystemExit(f"{lead} The release put {shares} back as deployment {ours} and stopped. Nothing more is "
+                         "written, the database is untouched and the journal entry stays open.")
+    listed = "; ".join(f"{row['id']} ({', '.join(f'{v}@{share(p)}%' for v, p in split(row))})" for row in now[:4])
+    above = now[:ids.index(upload)] if upload in ids else now
+    newer = [row for row in above if row["id"] not in (ours, replaced["id"])]
+    if newer and newer[0] is now[0]:
+        advice = (f"Deployment {newer[0]['id']} is newer than this release's deployments and serves, so leave it "
+                  "unless whoever made it says otherwise.")
+    elif newer:
+        advice = (f"Deployment {newer[0]['id']} came after this release's upload and the put-back replaced it. If it "
+                  f"was meant to serve, deploy it again with every version and percentage it had: "
+                  f"{redeploy(target, newer[0])}.")
+    elif now and now[0]["id"] == ours and split(now[0]) == split(replaced):
+        advice = f"Deployment {ours} serves {shares} now, so nothing needs deploying."
+    else:
+        advice = (f"Unless something newer than deployment {upload} serves by then, deploy {replaced['id']} again "
+                  f"with every version and percentage it had: {redeploy(target, replaced)}.")
+    raise SystemExit(f"{lead} Putting it back did not verify: {problem or 'the list reads ' + listed}. {advice} "
                      "Nothing more is written, the database is untouched and the journal entry stays open.")
 
 

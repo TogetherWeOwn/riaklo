@@ -204,6 +204,7 @@ class Account:
         self.world["api_published"] = False
         self.world.pop("lookups_fail", None)
         self.world.pop("drifted", None)
+        self.world.pop("drifts", None)
         code, output = self.phase("build", **env)
         if code:
             return code, output
@@ -728,7 +729,7 @@ class ReleaseFlowTest(unittest.TestCase):
                 self.assert_both_hosts(account)
                 self.assertEqual(account.world["writes"].count("create database"), 1 if scenario != "upgrade" else 0)
 
-    def test_a_put_back_that_does_not_verify_names_the_version_to_restore(self):
+    def test_a_put_back_that_does_not_verify_names_the_deployment_to_restore(self):
         for scenario, point, service in (("upgrade", "web handoff", WEB), ("upgrade", "api handoff", API),
                                          ("first launch", "web handoff", WEB)):
             role = "web" if service == WEB else "api"
@@ -737,9 +738,120 @@ class ReleaseFlowTest(unittest.TestCase):
                 code, output = account.release(DRIFT=f"{point}|redeployed|{service}", FAULT=f"put-back-{role}", **env)
                 self.assertNotEqual(code, 0)
                 self.assertIn("Putting it back did not verify", output)
-                self.assertIn(f"`wrangler rollback {service}-restored --name {service}`", output)
+                self.assertIn(f"`wrangler versions deploy {service}-restored@100% --name {service}`", output)
                 self.assertNotIn("Release verified", output)
                 self.assertNotIn(f"put back {role}", account.world["writes"])
+                self.assertRegex(account.world["workers"][service]["version"], rf"^{role}-\d+$")
+                self.assertIsNotNone(account.open_entry())
+
+    OVERLAPS = (("upgrade", "web handoff", WEB), ("upgrade", "api handoff", API),
+                ("first launch", "web handoff", WEB), ("first launch", "api handoff", API),
+                ("retry", "web handoff", WEB), ("retry", "api handoff", API))
+    UNCLEAR = ("reorder", "tie", "duplicate", "missing", "undated", "unsplit")
+
+    def test_unclear_history_after_an_upload_stops_the_release_without_another_write(self):
+        """Records out of order, at the same time, listed twice, missing, undated or with a partial split leave the
+        deployment the upload replaced unknown, with or without a restore just before the upload."""
+        cases = [(scenario, point, service, kind) for scenario, point, service in self.OVERLAPS
+                 for kind in self.UNCLEAR if kind != "missing" or scenario == "upgrade"]
+        cases += [("upgrade", None, service, kind) for service in (WEB, API) for kind in self.UNCLEAR]
+        for scenario, point, service, kind in cases:
+            role = "web" if service == WEB else "api"
+            with self.subTest(scenario=scenario, service=service, kind=kind, restored=bool(point)):
+                account, env, entry = self.overlapped(scenario)
+                if point:
+                    env["DRIFT"] = f"{point}|redeployed|{service}"
+                before = len(account.world["writes"])
+                databases = json.dumps(account.world["databases"])
+                code, output = account.release(TAMPER=f"upload|{kind}|{service}", **env)
+                self.assertNotEqual(code, 0, output)
+                self.assertNotIn("Release verified", output)
+                self.assertIn(f"This release uploaded version {account.world['workers'][service]['version']} to "
+                              f"{service} and cannot tell what that upload replaced", output)
+                self.assertIn(f"`wrangler versions deploy <version-id>@<percentage>% ... --name {service}`", output)
+                self.assertIn("the journal entry stays open", output)
+                writes = account.world["writes"][before:]
+                self.assertEqual(writes[-1], {"web": "web upload", "api": "api publish"}[role])
+                self.assertNotIn(f"put back {role}", writes)
+                # What serves: the release's own upload. A restore stays listed directly below it.
+                listed = self.deployments(account, service)
+                self.assertRegex(account.world["workers"][service]["version"], rf"^{role}-\d+$")
+                if point:
+                    self.assertEqual(listed[1]["versions"], [{"version_id": f"{service}-restored", "percentage": 100}])
+                if service == WEB and scenario != "upgrade":
+                    self.assertNotIn(API, account.world["workers"])
+                    self.assertEqual(json.dumps(account.world["databases"]), databases)
+                opened = account.open_entry()
+                self.assertIsNotNone(opened)
+                if entry:
+                    self.assertEqual(opened, entry)
+                code, output = account.release(CORE_API_RELEASE_RESUME=opened["run"])
+                self.assertEqual(code, 0, output)
+                self.assertIsNone(account.open_entry())
+
+    def test_unclear_history_after_a_put_back_names_the_exact_deployment_to_restore(self):
+        for scenario, point, service in self.OVERLAPS:
+            role = "web" if service == WEB else "api"
+            for kind in self.UNCLEAR:
+                with self.subTest(scenario=scenario, service=service, kind=kind):
+                    account, env, _ = self.overlapped(scenario)
+                    code, output = account.release(DRIFT=f"{point}|redeployed|{service}",
+                                                   TAMPER=f"put back|{kind}|{service}", **env)
+                    self.assertNotEqual(code, 0, output)
+                    self.assertNotIn("Release verified", output)
+                    self.assertIn("Putting it back did not verify", output)
+                    self.assertEqual(account.world["writes"][-1], f"put back {role}")
+                    self.assertEqual(account.world["workers"][service]["version"], f"{service}-restored")
+                    if kind == "missing":
+                        self.assertIn(f"serves {service}-restored at 100% now, so nothing needs deploying", output)
+                    else:
+                        self.assertIn(f"`wrangler versions deploy {service}-restored@100% --name {service}`", output)
+                    self.assertIsNotNone(account.open_entry())
+
+    def test_a_split_restore_is_put_back_with_every_version_at_its_share(self):
+        for scenario, point, service in self.OVERLAPS[:3]:
+            role = "web" if service == WEB else "api"
+            shares = [{"version_id": f"{service}-restored", "percentage": 10},
+                      {"version_id": f"{service}-restored-b", "percentage": 90}]
+            with self.subTest(scenario=scenario, service=service):
+                account, env, _ = self.overlapped(scenario)
+                code, output = account.release(DRIFT=f"{point}|split|{service}", **env)
+                self.assertNotEqual(code, 0, output)
+                self.assertIn(f"The release put {service}-restored at 10%, {service}-restored-b at 90% back", output)
+                top, upload, replaced = self.deployments(account, service)[:3]
+                self.assertEqual((sorted(top["versions"], key=str), replaced["versions"]), (shares, shares))
+                self.assertRegex(upload["versions"][0]["version_id"], rf"^{role}-\d+$")
+                self.assertIsNotNone(account.open_entry())
+            with self.subTest(scenario=scenario, service=service, put_back="refused"):
+                account, env, _ = self.overlapped(scenario)
+                code, output = account.release(DRIFT=f"{point}|split|{service}", FAULT=f"put-back-{role}", **env)
+                self.assertNotEqual(code, 0, output)
+                self.assertIn(f"`wrangler versions deploy {service}-restored@10% {service}-restored-b@90% --name "
+                              f"{service}`", output)
+                self.assertNotIn("wrangler rollback", output)
+                self.assertRegex(account.world["workers"][service]["version"], rf"^{role}-\d+$")
+                self.assertIsNotNone(account.open_entry())
+
+    def test_a_change_newer_than_the_upload_is_never_overwritten_by_the_advice(self):
+        for scenario, point, service in self.OVERLAPS[:2]:
+            with self.subTest(service=service, newer="before the put-back"):
+                # Cloudflare has no conditional deploy, so the put-back replaces it. The release says how to undo that.
+                account, env, _ = self.overlapped(scenario)
+                code, output = account.release(DRIFT=f"{point}|redeployed|{service};put back|newer|{service}")
+                self.assertNotEqual(code, 0, output)
+                self.assertIn("Putting it back did not verify", output)
+                self.assertIn(f"`wrangler versions deploy {service}-newer@100% --name {service}`", output)
+                top, newer = self.deployments(account, service)[:2]
+                self.assertEqual((top["versions"][0]["version_id"], newer["versions"][0]["version_id"]),
+                                 (f"{service}-restored", f"{service}-newer"))
+                self.assertIsNotNone(account.open_entry())
+            with self.subTest(service=service, newer="after the put-back"):
+                account, env, _ = self.overlapped(scenario)
+                code, output = account.release(DRIFT=f"{point}|redeployed|{service};after put back|newer|{service}")
+                self.assertNotEqual(code, 0, output)
+                self.assertIn("is newer than this release's deployments and serves, so leave it", output)
+                self.assertNotIn("wrangler versions deploy", output)
+                self.assertEqual(account.world["workers"][service]["version"], f"{service}-newer")
                 self.assertIsNotNone(account.open_entry())
 
     def test_a_put_back_keeps_later_writes_and_erasures_in_the_database(self):

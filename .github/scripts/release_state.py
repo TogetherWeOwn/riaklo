@@ -31,15 +31,17 @@ def deployed_version(read, target):
 
 
 def deployment_list(read, target):
-    """The Worker's deployments, newest first, or None when it has none readable."""
+    """The Worker's deployments, newest first, or None when it has none readable. Each has its own ID and a split
+    that adds up to 100%, and each is strictly older than the one above it, so a deployment replaced the one listed
+    directly below it."""
     status, result = read(target.secret, f"workers/scripts/{target.service}/deployments", statuses=(200, 404))
     if status == 404:
         return None
     if not (deployments := (result or {}).get("deployments")):
         stop(f"{target.service} has no readable deployment.")
-    if len(deployments) > 1 and not newest_first(deployments):
-        stop(f"{target.service} lists a deployment newer than the first, or one without a comparable date, so "
-             "the version that takes traffic is unclear.")
+    if problem := unclear_history(deployments):
+        stop(f"{target.service} has no readable deployment history: it lists {problem}, so which deployment "
+             "replaced which is unclear.")
     return deployments
 
 
@@ -54,12 +56,31 @@ def serving(target, deployment):
     return version
 
 
-def newest_first(deployments):
+def unclear_history(deployments):
+    seen, dates = set(), []
+    for row in deployments:
+        if not isinstance(found := row.get("id"), str) or not found.strip():
+            return "a deployment without an ID"
+        if found in seen:
+            return f"deployment {found} twice"
+        seen.add(found)
+        try:
+            dates.append(datetime.fromisoformat(row["created_on"]))
+        except (KeyError, TypeError, ValueError):
+            return f"deployment {found} without a comparable date"
+        versions = row.get("versions") or []
+        ids = [version.get("version_id") for version in versions]
+        shares = [version.get("percentage") for version in versions]
+        if (not versions or len(set(ids)) != len(ids) or not all(isinstance(i, str) and i.strip() for i in ids)
+                or not all(isinstance(share, (int, float)) and share > 0 for share in shares)
+                or abs(sum(shares) - 100) > 1e-9):
+            return f"deployment {found} without a complete traffic split"
     try:
-        dates = [datetime.fromisoformat(row["created_on"]) for row in deployments]
-        return all(dates[0] >= date for date in dates)
-    except (KeyError, TypeError, ValueError):
-        return False
+        if all(newer > older for newer, older in zip(dates, dates[1:])):
+            return None
+    except TypeError:
+        pass
+    return "deployments out of order or at the same time"
 
 
 def bound_database(read, api):

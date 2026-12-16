@@ -38,17 +38,47 @@ def deployments(world, service):
     sequence = world.get("sequence_of", {}).get(service, 0)
     at = (datetime(2026, 3, 1) + timedelta(seconds=sequence)).isoformat() + "Z"
     return [{"id": f"{service}@{worker['version']}#{sequence}", "created_on": at,
-             "versions": [{"version_id": worker["version"], "percentage": 100}]},
+             "versions": worker.get("split") or [{"version_id": worker["version"], "percentage": 100}]},
             *world.setdefault("deployed", {}).get(service, [])]
 
 
-def serve(world, service, version, **fields):
-    """A new deployment of version takes all traffic, and the one it replaces moves down the list."""
+def kept(worker):
+    return {key: value for key, value in worker.items() if key not in ("version", "deployments", "split")}
+
+
+def serve(world, service, version, split=None, **fields):
+    """A new deployment of version takes all traffic, or the shares in split, and the one it replaces moves down
+    the list."""
     # A Worker that was deleted starts a new list.
     world.setdefault("deployed", {})[service] = deployments(world, service)[:9] if service in world["workers"] else []
     world["sequence"] = world.get("sequence", 0) + 1
     world.setdefault("sequence_of", {})[service] = world["sequence"]
-    world["workers"][service] = {**fields, "version": version}
+    world["workers"][service] = {**fields, "version": version, **({"split": split} if split else {})}
+
+
+def tampered(world, service, rows):
+    """The list as a provider with unclear history would return it: TAMPER is when|kind|service, and when is the
+    upload or the put-back the list follows."""
+    when, kind, name = os.environ.get("TAMPER", "||").split("|")
+    last = (world["writes"] or [""])[-1]
+    after = {"upload": ("web upload", "api publish"), "put back": ("put back web", "put back api")}.get(when, ())
+    if name != service or last not in after or ("web" in last) != (service == WEB) or len(rows) < 2:
+        return rows
+    rows = [dict(row) for row in rows]
+    if kind == "reorder":
+        at = 1 if len(rows) > 2 else 0
+        rows[at], rows[at + 1] = rows[at + 1], rows[at]
+    elif kind == "tie":
+        rows[1]["created_on"] = rows[0]["created_on"]
+    elif kind == "duplicate":
+        rows.append({**rows[1], "created_on": "2026-01-01T00:00:00Z"})
+    elif kind == "missing":
+        rows = rows[:1]
+    elif kind == "undated":
+        rows[1].pop("created_on")
+    elif kind == "unsplit":
+        rows[1]["versions"] = [{**rows[1]["versions"][0], "percentage": 60}]
+    return rows
 
 
 def apply_sql(world, database_id, sql):
@@ -58,12 +88,19 @@ def apply_sql(world, database_id, sql):
 
 
 def drift(point, host=None):
-    wanted, kind, name = os.environ.get("DRIFT", "||").split("|")
-    if point != wanted or host not in (None, name):
-        return
+    """DRIFT is point|kind|name, or several separated by ';'. Each happens once, at the first time its point is
+    reached."""
+    for spec in os.environ.get("DRIFT", "||").split(";"):
+        wanted, kind, name = spec.split("|")
+        if point == wanted and host in (None, name):
+            change(spec, kind, name)
+
+
+def change(spec, kind, name):
     world = load()
-    if world.get("drifted"):
+    if spec in world.setdefault("drifts", []):
         return
+    world["drifts"].append(spec)
     world["drifted"] = True
     if kind == "owner":
         world["domains"][name] = "someone-else"
@@ -79,11 +116,16 @@ def drift(point, host=None):
     elif kind == "attached":
         service, host = name.split("@")
         world["domains"][host] = service
-    elif kind in ("redeployed", "restored"):
+    elif kind in ("redeployed", "restored", "split", "newer"):
         service, _, host = name.partition("@")
-        fields = {key: value for key, value in world["workers"].get(service, {}).items()
-                  if key not in ("version", "deployments")}
-        serve(world, service, f"{service}-restored", **fields)
+        fields = kept(world["workers"].get(service, {}))
+        if kind == "split":
+            # A restore that sends a tenth of traffic to one version and the rest to another.
+            serve(world, service, f"{service}-restored-b", split=[
+                {"version_id": f"{service}-restored", "percentage": 10},
+                {"version_id": f"{service}-restored-b", "percentage": 90}], **fields)
+        else:
+            serve(world, service, f"{service}-{'newer' if kind == 'newer' else 'restored'}", **fields)
         world["unreadable"] = [other for other in world["unreadable"] if other != service]
         if kind == "restored":
             world["domains"][host] = service
@@ -92,9 +134,7 @@ def drift(point, host=None):
     elif kind == "unreadable":
         world["unreadable"].append(name)
     elif kind == "rollback":
-        fields = {key: value for key, value in world["workers"][name].items()
-                  if key not in ("version", "deployments")}
-        serve(world, name, world["history"][name][-1], **fields)
+        serve(world, name, world["history"][name][-1], **kept(world["workers"][name]))
     elif kind == "rebind":
         world["workers"][API]["db"] = name
     # Traffic the changed Worker serves at once, such as a member's write to the accounts database.
@@ -166,17 +206,22 @@ def http(method, url, token, body=None, ctype=None):
         if path.endswith("/settings"):
             return found({"bindings": [{"type": "d1", "name": "ACCOUNTS_DB", "id": worker["db"]}]})
         if method == "POST" and path.endswith("/deployments"):
-            # What `wrangler rollback` sends: a new deployment of versions that already exist.
+            # What `wrangler versions deploy` sends: a new deployment of versions that already exist.
             fail_if(f"put-back-{'web' if service == WEB else 'api'}")
+            drift("put back")
+            world = load()
             known = {row["version_id"] for deployment in deployments(world, service) for row in deployment["versions"]}
-            (row,) = body["versions"]
-            if row["version_id"] not in known or row["percentage"] != 100:
+            rows = body["versions"]
+            if any(row["version_id"] not in known for row in rows) or sum(row["percentage"] for row in rows) != 100:
                 return 400, {}
-            fields = {key: value for key, value in worker.items() if key not in ("version", "deployments")}
-            serve(world, service, row["version_id"], **fields)
+            top = max(rows, key=lambda row: row["percentage"])["version_id"]
+            serve(world, service, top, split=rows if len(rows) > 1 else None, **kept(world["workers"][service]))
             write(world, f"put back {'web' if service == WEB else 'api'}")
             return 200, {"result": deployments(world, service)[0]}
-        return found({"deployments": deployments(world, service)})
+        if (world["writes"] or [""])[-1].startswith("put back"):
+            drift("after put back")
+            world = load()
+        return found({"deployments": tampered(world, service, deployments(world, service))})
     if path == "workers/domains":
         if world.get("lookups_fail"):
             return 503, {}
