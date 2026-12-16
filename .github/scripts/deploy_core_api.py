@@ -170,7 +170,7 @@ def inspect(sha, journal):
     recorded = (journal["open"] or {}).get("db", "new")
     live = release_state.observe(
         read, web, api, config["d1_databases"][0]["database_name"], env.get("CORE_API_D1_ID", ""),
-        "" if recorded == "new" else recorded)
+        "" if recorded == "new" else recorded, closed=journal["released"] and not journal["open"])
     kind = release_state.decide(live, journal, env.get("CORE_API_RELEASE_RESUME", ""), (web.host, api.host))
     return config, web, api, live, kind
 

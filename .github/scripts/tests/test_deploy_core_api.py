@@ -340,7 +340,8 @@ class ReleaseFlowTest(unittest.TestCase):
         for host in (SITE, ACCOUNT):
             self.refused(lambda w: w["dns"].update({host: ["CNAME"]}), f"{host} has a CNAME record")
             self.refused(lambda w: w["domains"].update({host: "someone-else"}), "belongs to Worker someone-else")
-        self.refused(lambda w: w["domains"].pop(SITE), "partly deployed", live=True)
+        self.refused(lambda w: w["domains"].pop(SITE),
+                     f"A release succeeded before but production has since lost {SITE}. No release", live=True)
         self.refused(lambda w: w.update(zones=False), "No zone")
 
     def test_another_workers_route_on_either_host_stops_the_release_before_any_write(self):
@@ -1162,6 +1163,66 @@ class ReleaseFlowTest(unittest.TestCase):
         self.assertEqual(code, 0, output)
         self.assertEqual(members(), ["after", "kept", "later"])
 
+    UNDO = (("hostnames", lambda world: world["domains"].clear()), ("API", lambda world: world["workers"].pop(API)),
+            ("web", lambda world: world["workers"].pop(WEB)))
+
+    def test_undoing_a_first_release_resumes_only_while_its_entry_is_open(self):
+        """docs/operations/03_release.md: an unfinished first release undone at any step resumes on its database
+        when named. A closed one never resumes. Only reattaching its hostnames brings it back to an upgrade."""
+        lost = {1: f"production has since lost {SITE}, {ACCOUNT}",
+                2: f"production has since lost the API Worker, {SITE}, {ACCOUNT}", 3: "its Workers are gone"}
+        for fault in ("attach-web", ""):
+            for depth in (1, 2, 3):
+                with self.subTest(outcome="unfinished" if fault else "closed", undo=depth):
+                    account = self.account()
+                    code, output = account.release(FAULT=fault)
+                    self.assertEqual(bool(code), bool(fault), output)
+                    (database,) = account.world["databases"]
+                    path = account.tree / "accounts.sqlite3"
+                    with sqlite3.connect(path) as db:
+                        for file in sorted((ROOT / "workers/api/migrations").glob("*.sql")):
+                            db.executescript(file.read_text())
+                        db.executescript("INSERT INTO accounts VALUES ('kept', 'kept@example.test', 1);"
+                                         "INSERT INTO accounts VALUES ('erased', 'erased@example.test', 2);"
+                                         "DELETE FROM accounts WHERE sub = 'erased';"
+                                         "INSERT INTO accounts VALUES ('later', 'later@example.test', 3);")
+                    account.world["databases"][database]["sqlite"] = str(path)
+                    entry = account.open_entry()
+                    run = entry["run"] if entry else str(account.run)
+                    for _, step in self.UNDO[:depth]:
+                        step(account.world)
+                    for settings in ({}, {"CORE_API_D1_ID": database}, {"CORE_API_RELEASE_RESUME": run},
+                                     {"CORE_API_D1_ID": database, "CORE_API_RELEASE_RESUME": run}):
+                        if fault and "CORE_API_RELEASE_RESUME" in settings:
+                            continue
+                        writes = list(account.world["writes"])
+                        code, output = account.release(**settings)
+                        message = output.strip().splitlines()[-1]
+                        self.assertNotEqual(code, 0, output)
+                        self.assertEqual(account.world["writes"], writes)
+                        if fault:
+                            self.assertIn(f"Run {run} opened a release", message)
+                            self.assertIn(f"set CORE_API_RELEASE_RESUME to {run}", message)
+                        else:
+                            self.assertEqual(message, release.release_state.lost_after_release(lost[depth]))
+                            self.assertNotIn("set CORE_API_D1_ID", output)
+                            self.assertEqual(json.loads(account.journal()), {"released": True, "open": None})
+                    if fault:
+                        code, output = account.release(CORE_API_RELEASE_RESUME=run, CORE_API_D1_ID=database)
+                        self.assertEqual(code, 0, output)
+                        self.assertIsNone(account.open_entry())
+                        self.assertEqual(account.world["workers"][API]["db"], database)
+                    elif depth == 1:
+                        account.world["domains"] = {SITE: WEB, ACCOUNT: API}
+                        code, output = account.release()
+                        self.assertEqual(code, 0, output)
+                        self.assertEqual(account.world["writes"][-3:], ["migrate to 14", "api publish", "web upload"])
+                    self.assertEqual(list(account.world["databases"]), [database])
+                    self.assertEqual(account.world["databases"][database]["applied"], 14)
+                    with sqlite3.connect(path) as db:
+                        self.assertEqual(sorted(row[0] for row in db.execute("SELECT sub FROM accounts")),
+                                         ["kept", "later"])
+
     def test_a_deployment_list_that_contradicts_its_order_stops_before_any_write(self):
         def listed(service, *dates):
             def change(world):
@@ -1448,12 +1509,26 @@ class InspectionJournalTest(unittest.TestCase):
         self.passes(account, f"resume of run {entry['run']}", ready=False, CORE_API_RELEASE_RESUME=entry["run"])
 
     def test_a_closed_release_whose_workers_are_gone_stops(self):
-        account = self.account()
-        code, output = account.release()
-        self.assertEqual(code, 0, output)
-        (database,) = account.world["databases"]
-        self.unwind(account)
-        self.stops(account, "A release succeeded before but its Workers are gone", CORE_API_D1_ID=database)
+        """Every step of the undo after a release closed stops the inspection before the database lookup. Only the
+        pair the release left passes again."""
+        for depth, lost in ((1, f"production has since lost {SITE}, {ACCOUNT}"),
+                            (2, f"production has since lost the API Worker, {SITE}, {ACCOUNT}"),
+                            (3, "its Workers are gone")):
+            with self.subTest(undo=depth):
+                account = self.account()
+                code, output = account.release()
+                self.assertEqual(code, 0, output)
+                (database,) = account.world["databases"]
+                account.world["domains"] = {}
+                if depth > 1:
+                    account.world["workers"].pop(API)
+                if depth > 2:
+                    account.world["workers"].pop(WEB)
+                for settings in ({}, {"CORE_API_D1_ID": database}, {"CORE_API_RELEASE_RESUME": str(account.run)}):
+                    self.stops(account, release.release_state.lost_after_release(lost), **settings)
+                if depth == 1:
+                    account.world["domains"] = {SITE: WEB, ACCOUNT: API}
+                    self.passes(account, "upgrade release", ready=True)
 
     def test_only_a_healthy_upgrade_clears_consumers(self):
         self.passes(self.account(live=True), "upgrade release", ready=True)

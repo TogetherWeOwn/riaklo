@@ -176,9 +176,16 @@ def attachments(read, targets, unreachable):
     return held
 
 
-def observe(read, web, api, database_name, pinned, recorded):
+def observe(read, web, api, database_name, pinned, recorded, closed=False):
+    """closed: the journal's last release closed and none is open, so only the pair it left can continue."""
     versions = {target: deployed_version(read, target) for target in (web, api)}
     held = attachments(read, (web, api), [target for target in (web, api) if versions[target] is None])
+    present = {"the web Worker": versions[web], "the API Worker": versions[api], web.host: held[web],
+               api.host: held[api]}
+    if closed and not all(present.values()):
+        stop(lost_after_release("its Workers are gone" if not any(present.values()) else
+                                "production has since lost " + ", ".join(name for name, kept in present.items()
+                                                                         if not kept)))
     bound = bound_database(read, api) if versions[api] else None
     return Live(
         web=versions[web],
@@ -187,6 +194,12 @@ def observe(read, web, api, database_name, pinned, recorded):
         api_attached=held[api],
         database=database(read, api.secret, database_name, bound, pinned, recorded),
     )
+
+
+def lost_after_release(lost):
+    return (f"A release succeeded before but {lost}. No release continues from this, with or without "
+            "CORE_API_RELEASE_RESUME or CORE_API_D1_ID, and nothing was written. Recover by hand as \"After a release "
+            "closed\" in docs/operations/03_release.md says.")
 
 
 def decide(live, journal, resume, hosts):
@@ -204,7 +217,7 @@ def decide(live, journal, resume, hosts):
     deployed = (live.web is not None, live.api is not None, live.web_attached, live.api_attached)
     if not any(deployed):
         if journal["released"]:
-            stop("A release succeeded before but its Workers are gone. Find out why before releasing.")
+            stop(lost_after_release("its Workers are gone"))
         return "first"
     if all(deployed):
         return "upgrade"
