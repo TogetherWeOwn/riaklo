@@ -270,24 +270,28 @@ def publish(sha, path):
                 raise SystemExit(f"{target.host} is no longer attached to {target.service}.")
         for target, version in expected_versions.items():
             deployments = release_state.deployment_list(read, target)
-            found = deployments and release_state.serving(target, deployments[0])
-            if found != version:
-                raise SystemExit(f"{target.service} has {described(found)} where this release expected "
-                                 f"{described(version)}. Another change reached it, so nothing more is written.")
+            if (shown := first_listed(deployments)) != described(version):
+                raise SystemExit(f"{target.service} has {shown} where this release expected {described(version)}. "
+                                 "Another change reached it, so nothing more is written.")
             serving[target] = deployments and deployments[0]["id"]
 
     def uploaded(target, version):
         """A read cannot stop a change landing just before the upload, so the deployment list must show that the
         upload replaced the deployment the last read saw. If it replaced another, that one is put back."""
+        # Every way the list can fail to show this release's upload on top stops the same way: the release cannot
+        # tell what serves or what the upload replaced, so it names no target and asks for reconciliation.
         try:
             deployments = release_state.deployment_list(read, target)
+            shown = first_listed(deployments)
+            reason = shown != described(version) and (
+                f"After the upload the {target.service} list shows {shown} first, where this release expected its "
+                f"own upload, {described(version)}.")
+        except RuntimeError as error:
+            reason = f"Reading the {target.service} deployments after the upload failed: {error}."
         except SystemExit as error:
-            raise SystemExit(unclear(target, version, serving[target], error, database["done"])) from None
-        found = deployments and release_state.serving(target, deployments[0])
-        if found != version:
-            raise SystemExit(f"{target.service} has {described(found)} where this release expected "
-                             f"{described(version)}, its own upload. Another change reached it, so nothing more is "
-                             "written.")
+            reason = str(error)
+        if reason:
+            raise SystemExit(unclear(target, version, serving[target], reason, database["done"]))
         upload = deployments[0]
         replaced = deployments[1] if len(deployments) > 1 else None
         if replaced is None and serving[target]:
@@ -351,6 +355,16 @@ def reconcile(target, since):
 
 def share(percentage):
     return str(int(percentage)) if percentage == int(percentage) else repr(percentage)
+
+
+def first_listed(deployments):
+    """What the list shows first, as described() names a version, or the split of a deployment that has one."""
+    if not deployments:
+        return described(None)
+    if len(shares := split(deployments[0])) == 1:
+        return described(shares[0][0])
+    return (f"deployment {deployments[0]['id']} split "
+            + ", ".join(f"{version}@{share(percentage)}%" for version, percentage in shares))
 
 
 def split(deployment):

@@ -239,6 +239,12 @@ def http(method, url, token, body=None, ctype=None):
         if (world["writes"] or [""])[-1].startswith("put back"):
             drift("after put back")
             world = load()
+        if (world["writes"] or [""])[-1] == {WEB: "web upload", API: "api publish"}[service]:
+            # The first read of a Worker's list after its upload: a change can land first, or the read can fail.
+            if os.environ.get("FAULT") == f"list-after-upload-{'web' if service == WEB else 'api'}":
+                return 500, {}
+            drift("after upload", service)
+            world = load()
         return found({"deployments": tampered(world, service, deployments(world, service))})
     if path == "workers/domains":
         if world.get("lookups_fail"):
