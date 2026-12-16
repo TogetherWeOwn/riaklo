@@ -101,8 +101,8 @@ def bound_database(read, api):
 
 
 def database(read, secret, name, bound, pinned, recorded):
-    sources = {"ACCOUNTS_DB is bound to": bound, "CORE_API_D1_ID is": pinned,
-               "the unfinished release used": recorded}
+    """recorded: the database IDs the release journal holds, by what used them."""
+    sources = {"ACCOUNTS_DB is bound to": bound, "CORE_API_D1_ID is": pinned, **recorded}
     known = {source: str(uuid.UUID(value)) for source, value in sources.items() if value}
     if len(set(known.values())) > 1:
         stop("Database drift: " + ", ".join(f"{source} {value}" for source, value in known.items()) + ".")

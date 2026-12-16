@@ -14,13 +14,25 @@ function summarize(statuses) {
       return {
         run: link.pathname.split("/").pop(),
         at: s.created_at,
-        ...Object.fromEntries(s.description.split(" ").map((pair) => pair.split("="))),
+        ...fields(s.description),
         ...Object.fromEntries(link.searchParams),
       };
     });
   const db = pending.map((entry) => entry.db).find((id) => id !== "new") ?? "new";
-  return { released: lastSuccess >= 0, open: pending.length ? { ...pending[0], db } : null };
+  // Every database the entries before the last success recorded. One closed release recorded exactly one.
+  const releasedDbs = entries
+    .slice(0, Math.max(lastSuccess, 0))
+    .filter((s) => s.state === "pending")
+    .map((s) => fields(s.description).db)
+    .filter((id) => id && id !== "new");
+  return {
+    released: lastSuccess >= 0,
+    released_dbs: [...new Set(releasedDbs)],
+    open: pending.length ? { ...pending[0], db } : null,
+  };
 }
+
+const fields = (description) => Object.fromEntries(description.split(" ").map((pair) => pair.split("=")));
 
 async function journalOnMain({ github, context }) {
   const { data: main } = await github.rest.git.getRef({ ...context.repo, ref: "heads/main" });

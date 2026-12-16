@@ -167,6 +167,8 @@ class Account:
             self.world["workers"] = {WEB: {"version": "web-old"}, API: {"version": "api-old", "db": DB}}
             self.world["domains"] = {SITE: WEB, ACCOUNT: API}
             self.world["databases"] = {DB: {"name": "riaklo-core-accounts", "applied": 10}}
+            (self.tree / "release-plan.json").write_text(json.dumps({"journal": f"db={DB} web=web-0 api=api-0"}))
+            self.record("open")
             self.record("close")
 
     def journal_call(self, action):
@@ -1206,7 +1208,8 @@ class ReleaseFlowTest(unittest.TestCase):
                         else:
                             self.assertEqual(message, release.release_state.lost_after_release(lost[depth]))
                             self.assertNotIn("set CORE_API_D1_ID", output)
-                            self.assertEqual(json.loads(account.journal()), {"released": True, "open": None})
+                            self.assertEqual(json.loads(account.journal()),
+                                             {"released": True, "released_dbs": [database], "open": None})
                     if fault:
                         code, output = account.release(CORE_API_RELEASE_RESUME=run, CORE_API_D1_ID=database)
                         self.assertEqual(code, 0, output)
@@ -1338,6 +1341,47 @@ class ReleaseFlowTest(unittest.TestCase):
         code, output = account.release()
         self.assertIn("A release succeeded before but its Workers are gone", output)
         self.assertEqual(account.world["writes"], [])
+
+    def test_after_a_release_only_its_database_continues(self):
+        """docs/operations/03_release.md, Database: the journal names the database of the release that closed. An
+        API Worker bound to a replacement of the same name stops every release before a write, whatever
+        CORE_API_D1_ID says, and so does a journal that names no database or more than one."""
+        def replace(world):
+            world["databases"][OTHER] = {"name": "riaklo-core-accounts", "applied": 0, "version": "production"}
+            world["workers"][API]["db"] = OTHER
+
+        def without_database(statuses):
+            return [entry for entry in statuses if entry["state"] != "pending"]
+
+        def with_two(statuses):
+            other = dict(statuses[0], description=f"db={OTHER} web=web-0 api=api-0")
+            return [dict(entry, id=n) for n, entry in enumerate([statuses[0], other, *statuses[1:]], 1)]
+
+        drift = f"Database drift: ACCOUNTS_DB is bound to {OTHER}, "
+        cases = [(replace, None, {}, f"{drift}the last successful release used {DB}."),
+                 (replace, None, {"CORE_API_D1_ID": OTHER}, f"{drift}CORE_API_D1_ID is {OTHER}, the last successful"),
+                 (lambda w: None, without_database, {}, "the journal names 0 databases for it: none."),
+                 (lambda w: None, with_two, {"CORE_API_D1_ID": DB}, f"names 2 databases for it: {DB}, {OTHER}.")]
+        for change, journal, env, message in cases:
+            with self.subTest(message=message):
+                account = self.account(live=True)
+                change(account.world)
+                if journal:
+                    account.statuses = journal(account.statuses)
+                for _ in range(2):
+                    code, output = account.release(**env)
+                    self.assertNotEqual(code, 0, output)
+                    self.assertIn(message, output.strip().splitlines()[-1])
+                    self.assertEqual((account.world["writes"], account.world["calls"]), ([], []))
+                self.assertEqual(account.world["databases"][DB]["applied"], 10)
+        account = self.account(live=True)
+        replace(account.world)
+        self.assertNotEqual(account.release()[0], 0)
+        account.world["workers"][API]["db"] = DB
+        code, output = account.release()
+        self.assertEqual(code, 0, output)
+        self.assertEqual(account.world["writes"], UPGRADE_WRITES)
+        self.assertEqual((account.world["workers"][API]["db"], account.world["databases"][OTHER]["applied"]), (DB, 0))
 
     def test_a_change_between_planning_and_publishing_stops_before_any_write(self):
         def rebind(world):
@@ -1532,6 +1576,17 @@ class InspectionJournalTest(unittest.TestCase):
 
     def test_only_a_healthy_upgrade_clears_consumers(self):
         self.passes(self.account(live=True), "upgrade release", ready=True)
+
+    def test_a_replaced_database_clears_nothing(self):
+        account = self.account(live=True)
+        account.world["databases"][OTHER] = {"name": "riaklo-core-accounts", "applied": 0, "version": "production"}
+        account.world["workers"][API]["db"] = OTHER
+        self.stops(account, f"ACCOUNTS_DB is bound to {OTHER}, the last successful release used {DB}.")
+        account.world["workers"][API]["db"] = DB
+        for journal, count in (('{"released": true, "open": null}', 0),
+                               (json.dumps({"released": True, "released_dbs": [DB, OTHER], "open": None}), 2)):
+            self.stops(account, f"the journal names {count} databases", journal=journal)
+        self.passes(account, "upgrade release", ready=True)
 
     def test_an_open_entry_over_a_working_pair_clears_nothing(self):
         account = self.account(live=True)

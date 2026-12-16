@@ -167,10 +167,18 @@ def inspect(sha, journal):
     api = release_state.Target(config["name"], production_host(config), api_secret())
     if web.host == api.host:
         raise SystemExit(f"WEB_URL must not be {api.host}, which the API Worker serves.")
-    recorded = (journal["open"] or {}).get("db", "new")
+    opened = (journal["open"] or {}).get("db", "new")
+    recorded = {"the unfinished release used": "" if opened == "new" else opened}
+    if journal["released"]:
+        if len(journal["released_dbs"]) != 1:
+            raise SystemExit(f"A release succeeded before, but the journal names {len(journal['released_dbs'])} "
+                             f"databases for it: {', '.join(journal['released_dbs']) or 'none'}. Nothing was read from "
+                             "or written to production. Recover by hand as "
+                             "\"After a release closed\" in docs/operations/03_release.md says.")
+        recorded["the last successful release used"] = journal["released_dbs"][0]
     live = release_state.observe(
-        read, web, api, config["d1_databases"][0]["database_name"], env.get("CORE_API_D1_ID", ""),
-        "" if recorded == "new" else recorded, closed=journal["released"] and not journal["open"])
+        read, web, api, config["d1_databases"][0]["database_name"], env.get("CORE_API_D1_ID", ""), recorded,
+        closed=journal["released"] and not journal["open"])
     kind = release_state.decide(live, journal, env.get("CORE_API_RELEASE_RESUME", ""), (web.host, api.host))
     return config, web, api, live, kind
 
@@ -183,6 +191,7 @@ def journal_from_workflow():
         opened = journal["open"]
         if not isinstance(journal["released"], bool) or not (opened is None or str(opened.get("run", "")).strip()):
             raise TypeError
+        journal["released_dbs"] = [str(uuid.UUID(db)) for db in journal.get("released_dbs", [])]
     except (AttributeError, KeyError, TypeError, ValueError):
         raise SystemExit("The workflow did not supply a readable release journal, so production history is "
                          "unknown. Nothing was inspected and nothing may be written.") from None
@@ -345,7 +354,7 @@ def publish(sha, path):
     web_script("smoke")
     smoke(f"https://{api.host}", sha)
     expected = release_state.Live(expected_versions[web], expected_versions[api], True, True, database_id)
-    found = release_state.observe(read, web, api, name, "", database_id)
+    found = release_state.observe(read, web, api, name, "", {"this release used": database_id})
     if changed := [f"{key} is {value}, not {asdict(expected)[key]}"
                    for key, value in asdict(found).items() if value != asdict(expected)[key]]:
         raise SystemExit(f"Production no longer holds this release: {'; '.join(changed)}.")
