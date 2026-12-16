@@ -1046,16 +1046,17 @@ class ReleaseFlowTest(unittest.TestCase):
                 self.assertIsNone(account.open_entry())
 
     def test_a_put_back_that_may_have_landed_claims_no_refusal_owner_or_target(self):
-        """A server error, a timeout, an unreadable answer or an answer without a deployment ID leaves open whether the
-        put-back landed, whether or not it did and whether or not another change came just before or after it. Only a
-        4xx status refuses it, and only then may a complete list name what serves and what to restore."""
+        """A server error, a timeout, an unreadable answer, a partial list or an answer without a deployment ID
+        leaves open whether the put-back landed, whether or not it did and whether or not another change came just
+        before or after it. Only a 4xx status refuses it, and only then may a complete list name what serves and what
+        to restore."""
         upload = {"web": "web upload", "api": "api publish"}
-        answers = ("500", "502", "503", "timeout", "envelope", "noid")
+        answers = ("500", "502", "503", "timeout", "envelope", "partial", "noid")
         cases = [(scenario, point, service, answer, landed, change) for scenario, point, service in self.OVERLAPS[:2]
                  for answer in answers for landed in (True, False) for change in ("none", "before", "after")
                  if (landed or (answer != "noid" and change != "after"))]
         cases += [(scenario, point, service, answer, landed, "before") for scenario, point, service in self.OVERLAPS[2:]
-                  for answer, landed in (("500", True), ("500", False))]
+                  for answer, landed in (("500", True), ("500", False), ("partial", True))]
         cases += [(scenario, point, service, answer, False, change) for scenario, point, service in self.OVERLAPS[:2]
                   for answer in ("400", "409") for change in ("none", "before")]
         for scenario, point, service, answer, landed, change in cases:

@@ -100,9 +100,9 @@ def tampered(world, service, rows):
 
 def broken(world, service, when):
     """BROKEN is when|kind|service: the first answer at when, the list read after the upload or after the put-back or
-    the put-back itself, fails. It returns the HTTP status kind names, times out, is cut short or is no envelope, or
-    its first deployment is null or a share short of 100%. At post the put-back lands before its answer breaks, and
-    at post unapplied it never lands."""
+    the put-back itself, fails. It returns the HTTP status kind names, times out, is cut short, is no envelope, is a
+    partial list or has no deployment ID, or its first deployment is null or a share short of 100%. At post the
+    put-back lands before its answer breaks, and at post unapplied it never lands."""
     point, kind, name = os.environ.get("BROKEN", "||").split("|")
     if (point, name) != (when, service) or world.get("broken"):
         return None
@@ -116,6 +116,8 @@ def broken(world, service, when):
         return (int(kind), {}) if kind.isdigit() else (200, ["not an envelope"])
     if kind == "noid":
         return 200, {"result": None}
+    if kind == "partial":
+        return 200, {"result": [], "result_info": {"count": 0, "total_count": 1}}
     rows = [dict(row) for row in deployments(world, service)]
     if kind == "null":
         rows[0] = None
@@ -253,7 +255,8 @@ def http(method, url, token, body=None, ctype=None):
             # What `wrangler versions deploy` sends: a new deployment of versions that already exist.
             world["put back tried"] = service
             save(world)
-            fail_if(f"put-back-{'web' if service == WEB else 'api'}")
+            if os.environ.get("FAULT") == f"put-back-{'web' if service == WEB else 'api'}":
+                return 400, {}
             drift("put back")
             world = load()
             if answer := broken(world, service, "post unapplied"):

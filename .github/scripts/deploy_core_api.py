@@ -27,8 +27,8 @@ API = ROOT / "workers/api"
 WRANGLER = API / "node_modules/.bin/wrangler"
 
 
-class Unanswered(RuntimeError):
-    """Cloudflare gave no usable answer, so a write may or may not have landed. Only a 4xx status refuses a request."""
+class Refused(RuntimeError):
+    """Cloudflare answered with a 4xx status, the only proof that it did not carry out a request."""
 
 
 def cloudflare(method, path, body=None, *, statuses=(200,), secret="CLOUDFLARE_API_TOKEN"):
@@ -40,14 +40,14 @@ def cloudflare(method, path, body=None, *, statuses=(200,), secret="CLOUDFLARE_A
         # Only the kind of failure is named. Its text can carry hosts or response bytes.
         failed = ("timed out" if isinstance(error, TimeoutError) else "got a response cut short"
                   if isinstance(error, IncompleteRead) else "failed before Cloudflare answered")
-        raise Unanswered(f"Cloudflare {method} {path} {failed} ({type(error).__name__}) with the secret {secret}") \
+        raise RuntimeError(f"Cloudflare {method} {path} {failed} ({type(error).__name__}) with the secret {secret}") \
             from None
     if not isinstance(envelope, dict):
-        raise Unanswered(f"Cloudflare {method} {path} returned HTTP {status} without a readable response with the "
-                         f"secret {secret}")
+        raise RuntimeError(  # noqa: TRY004  callers treat RuntimeError as a failed Cloudflare call
+            f"Cloudflare {method} {path} returned HTTP {status} without a readable response with the secret {secret}")
     if status not in statuses:
         refused = isinstance(status, int) and 400 <= status < 500
-        raise (RuntimeError if refused else Unanswered)(
+        raise (Refused if refused else RuntimeError)(
             f"Cloudflare {method} {path} returned HTTP {status} with the secret {secret}")
     if status == 200 and not holds_every_row(envelope.get("result_info"), envelope.get("result")):
         raise RuntimeError(f"Cloudflare {method} {path} returned part of a list, so it cannot be checked")
@@ -421,10 +421,11 @@ def put_back(target, first, replaced, expected, database):
             "annotations": {"workers/message": f"Put back after release deployment {upload} replaced it"},
         }, secret=target.secret)
         ours = result.get("id") if isinstance(result, dict) else None
-    except Unanswered as error:
-        unanswered = error
-    except (RuntimeError, SystemExit) as error:
+    except Refused as error:
         refused = error
+    except (RuntimeError, SystemExit) as error:
+        # Any other failure, an unreadable reply included, may follow a put-back that landed.
+        unanswered = error
     try:
         now = release_state.deployment_list(read, target) or []
     except (RuntimeError, SystemExit) as error:
