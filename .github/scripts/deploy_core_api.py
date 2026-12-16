@@ -2,6 +2,7 @@
 
 import argparse
 from dataclasses import asdict
+from datetime import datetime
 import json
 import os
 from pathlib import Path
@@ -287,14 +288,14 @@ def publish(sha, path):
             raise SystemExit(f"{target.service} has {described(found)} where this release expected "
                              f"{described(version)}, its own upload. Another change reached it, so nothing more is "
                              "written.")
-        upload = deployments[0]["id"]
+        upload = deployments[0]
         replaced = deployments[1] if len(deployments) > 1 else None
         if replaced is None and serving[target]:
-            reason = f"{target.service} lists nothing before this release's upload, deployment {upload}."
+            reason = f"{target.service} lists nothing before this release's upload, deployment {upload['id']}."
             raise SystemExit(unclear(target, version, serving[target], reason, database["done"]))
         if replaced and replaced["id"] != serving[target]:
             put_back(target, upload, replaced, serving[target], database["done"])
-        serving[target] = upload
+        serving[target] = upload["id"]
         expected_versions[target] = version
 
     def claim(target):
@@ -356,15 +357,27 @@ def split(deployment):
     return sorted((row["version_id"], row["percentage"]) for row in deployment["versions"])
 
 
+def record(deployment):
+    """What a deployment is: its ID, when it was made and its shares, in any order."""
+    return deployment["id"], datetime.fromisoformat(deployment["created_on"]), split(deployment)
+
+
+def described_record(deployment):
+    shares = ", ".join(f"{version}@{share(percentage)}%" for version, percentage in split(deployment))
+    return f"{shares}, made {deployment['created_on']}"
+
+
 def redeploy(target, deployment):
     specs = " ".join(f"{version}@{share(percentage)}%" for version, percentage in split(deployment))
     return f"`wrangler versions deploy {specs} --name {target.service}`"
 
 
-def put_back(target, upload, replaced, expected, database):
+def put_back(target, first, replaced, expected, database):
     """Cloudflare offers no conditional upload, so the release undoes its own: it deploys again exactly what served
     before its upload, every version at its percentage, then stops. Its advice names a deployment to restore only
-    when the list read afterwards shows the whole history since that upload."""
+    when the list read afterwards shows the whole history since that upload, and records the upload and the
+    deployment it replaced as the first read did."""
+    upload = first["id"]
     shares = ", ".join(f"{version} at {share(percentage)}%" for version, percentage in split(replaced))
     lead = (f"{target.service} changed after this release last read it: deployment {replaced['id']} ({shares}) "
             f"replaced {expected or 'no readable deployment'}, and this release's upload, deployment {upload}, "
@@ -384,17 +397,23 @@ def put_back(target, upload, replaced, expected, database):
     except (RuntimeError, SystemExit) as error:
         now, unreadable = [], error
     ids = [row["id"] for row in now]
-    if not (refused or unreadable) and ids[:3] == [ours, upload, replaced["id"]] and split(now[0]) == split(replaced):
+    at = ids.index(upload) if upload in ids else None
+    changed = [f"deployment {before['id']} was {described_record(before)} and is now {described_record(after)}"
+               for before, after in ((first, now[at] if at is not None else None),
+                                     (replaced, now[at + 1] if at is not None and at + 1 < len(now) else None))
+               if after and after["id"] == before["id"] and record(after) != record(before)]
+    if (not (refused or unreadable or changed) and ids[:3] == [ours, upload, replaced["id"]]
+            and split(now[0]) == split(replaced)):
         raise SystemExit(f"{lead} The release put {shares} back as deployment {ours} and stopped. "
                          f"{stopped(database)}")
     outcome = f"Cloudflare refused the put-back: {refused}." if refused else "The put-back did not verify."
     # The list shows the whole history since the upload only if it is readable, still lists the upload directly
     # above the deployment it replaced, and lists the put-back above the upload when Cloudflare accepted it.
-    at = ids.index(upload) if upload in ids else None
     gap = (f"the list is unreadable: {str(unreadable).rstrip('.')}" if unreadable else
            f"the list does not show this release's upload, deployment {upload}" if at is None else
            f"the list does not show deployment {replaced['id']} directly below the upload" if
            ids[at + 1:at + 2] != [replaced["id"]] else
+           f"the two reads contradict each other: {'; '.join(changed)}" if changed else
            "Cloudflare did not say which deployment the put-back made" if not refused and not ours else
            f"the list does not show the put-back, deployment {ours}, above the upload" if
            not refused and ours not in ids[:at] else

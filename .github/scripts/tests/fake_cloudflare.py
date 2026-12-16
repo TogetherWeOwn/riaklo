@@ -81,6 +81,17 @@ def tampered(world, service, rows):
         rows = [row for row in rows if not re.fullmatch(r"(web|api)-\d+", row["versions"][0]["version_id"])]
     elif kind == "undated":
         rows[1].pop("created_on")
+    elif kind == "swapped":
+        for row in rows[1:]:
+            if len(row["versions"]) == 2:
+                row["versions"] = [dict(v, percentage=100-v["percentage"]) for v in row["versions"]]
+    elif kind == "reshuffled":
+        # The same shares listed in another order, which is the same deployment.
+        for row in rows:
+            row["versions"] = row["versions"][::-1]
+    elif kind == "redated":
+        for row in rows[1:]:
+            row["created_on"] = (datetime.fromisoformat(row["created_on"]) - timedelta(seconds=0.5)).isoformat()
     elif kind == "unsplit":
         rows[1]["versions"] = [{**rows[1]["versions"][0], "percentage": 60}]
     return rows

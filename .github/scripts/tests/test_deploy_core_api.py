@@ -875,6 +875,44 @@ class ReleaseFlowTest(unittest.TestCase):
                 self.assertRegex(account.world["workers"][service]["version"], rf"^{role}-\d+$")
                 self.assertIsNotNone(account.open_entry())
 
+    def test_two_reads_that_disagree_about_the_same_deployment_name_no_restore_target(self):
+        """The list read after the put-back records the upload or the restore it replaced differently than the read
+        before it: shares swapped or dates moved. Shares listed in another order are the same deployment."""
+        cases = [(scenario, point, service, outcome, kind)
+                 for scenario, point, service in self.OVERLAPS[:2] for outcome in ("accepted", "refused")
+                 for kind in ("complete", "reshuffled", "swapped", "redated")]
+        cases += [(scenario, point, service, outcome, "swapped") for scenario, point, service in
+                  (self.OVERLAPS[2], self.OVERLAPS[5]) for outcome in ("accepted", "refused")]
+        for scenario, point, service, outcome, kind in cases:
+            role = "web" if service == WEB else "api"
+            shares = f"{service}-restored@10% {service}-restored-b@90% --name {service}"
+            with self.subTest(scenario=scenario, service=service, outcome=outcome, kind=kind):
+                account, env, _ = self.overlapped(scenario)
+                if outcome == "refused":
+                    env["FAULT"] = f"put-back-{role}"
+                if kind != "complete":
+                    env["TAMPER"] = f"put back|{kind}|{service}"
+                code, output = account.release(DRIFT=f"{point}|split|{service}", **env)
+                self.assertNotEqual(code, 0, output)
+                self.assertNotIn("Release verified", output)
+                self.assertIn("Nothing more is written to either Worker and the journal entry stays open", output)
+                self.assertIsNotNone(account.open_entry())
+                uploaded = {"web": "web upload", "api": "api publish"}[role]
+                self.assertEqual(account.world["writes"][-1], f"put back {role}" if outcome == "accepted" else uploaded)
+                named = re.findall(r"`wrangler versions deploy ([^<`][^`]*)`", output)
+                if kind in ("swapped", "redated"):
+                    self.assertIn("the two reads contradict each other", output)
+                    self.assertIn("Do not redeploy or resume from this message", output)
+                    self.assertNotIn("back as deployment", output)
+                    self.assertEqual(named, [])
+                elif outcome == "accepted":
+                    self.assertIn(f"The release put {service}-restored at 10%, {service}-restored-b at 90% back as "
+                                  "deployment", output)
+                    self.assertEqual(named, [])
+                else:
+                    self.assertNotIn("Do not redeploy or resume", output)
+                    self.assertEqual(named, [shares])
+
     def test_a_put_back_keeps_later_writes_and_erasures_in_the_database(self):
         """Real migrations on a local SQLite file stand in for D1. The release and its put-back only add schema."""
         account = self.account(live=True)
