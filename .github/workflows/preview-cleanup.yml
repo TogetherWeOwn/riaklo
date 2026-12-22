@@ -5,7 +5,7 @@ name: Clean up preview
 # reviewer approval and why a PR cannot edit its own teardown to reach secrets.
 on:
   pull_request_target:
-    types: [unlabeled, closed]
+    types: [unlabeled, closed, reopened]
   schedule:
     - cron: "17 7 * * *"
   workflow_dispatch:
@@ -23,7 +23,7 @@ jobs:
       github.event_name == 'pull_request_target' &&
       (
         (github.event.action == 'unlabeled' && github.event.label.name == 'preview') ||
-        (github.event.action == 'closed' && contains(github.event.pull_request.labels.*.name, 'preview'))
+        (github.event.action != 'unlabeled' && contains(github.event.pull_request.labels.*.name, 'preview'))
       )
     # Job-level so that events which skip this job, such as a closed PR without
     # the label, never take the group's pending slot. GitHub replaces a pending
@@ -44,6 +44,13 @@ jobs:
       SITE: ts-riaklo-pr${{ github.event.pull_request.number }}
       CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
     steps:
+      # Before the delete, so a deleted site never leaves its label behind, and a label
+      # added while the delete runs is kept as a new request. If this fails, nothing is
+      # deleted and the label still marks the site for the scheduled retry.
+      - name: Clear the teardown marker
+        if: github.event.action != 'unlabeled'
+        run: gh pr edit "${{ github.event.pull_request.number }}" --repo "$GITHUB_REPOSITORY" --remove-label preview
+
       - name: Checkout default branch
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
@@ -51,21 +58,18 @@ jobs:
           sparse-checkout: .github/scripts
 
       - name: Delete preview site
+        id: delete
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_RUM_SWEEP_TOKEN: ${{ secrets.CLOUDFLARE_RUM_SWEEP_TOKEN }}
           GITHUB_TOKEN: ${{ github.token }}
         run: python3 .github/scripts/test_site_sweep.py --project riaklo --workers-only --with-web-analytics --only "$SITE" --delete-site --apply
 
-      - name: Clear the teardown marker
-        if: github.event.action == 'closed'
-        run: gh pr edit "${{ github.event.pull_request.number }}" --repo "$GITHUB_REPOSITORY" --remove-label preview
-
-      # An unlabeled event has already removed the label, so a failed teardown
-      # must put it back or no retry will ever see the site. Labels added with
-      # GITHUB_TOKEN do not start new runs, so this does not redeploy.
-      - name: Restore the teardown marker after a failed delete
-        if: failure() && github.event.action == 'unlabeled'
+      # The label is off by now, so an unfinished delete must put it back or no retry
+      # will ever see the site. Labels added with GITHUB_TOKEN do not start new runs,
+      # so this does not redeploy.
+      - name: Restore the teardown marker after an unfinished delete
+        if: always() && steps.delete.outcome != 'success'
         run: gh pr edit "${{ github.event.pull_request.number }}" --repo "$GITHUB_REPOSITORY" --add-label preview
 
   list_closed_previews:
@@ -116,14 +120,22 @@ jobs:
       SITE: ts-riaklo-pr${{ matrix.number }}
       CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
     steps:
-      - name: Confirm the PR is not open
+      # The lock above is taken before this runs, so the state read here is current.
+      # An open PR that has the label asked for its preview, so it is left alone.
+      # GitHub reports merged PRs as MERGED, so anything not OPEN counts as closed.
+      - name: Confirm the PR is closed or unlabeled
         id: eligible
         run: |
-          state=$(gh pr view "${{ matrix.number }}" --repo "$GITHUB_REPOSITORY" \
-            --json state --jq 'if .state == "OPEN" then "no" else "yes" end') \
+          set -o pipefail
+          pr=$(gh pr view "${{ matrix.number }}" --repo "$GITHUB_REPOSITORY" --json state,labels) \
             || { echo "Could not read PR ${{ matrix.number }}" >&2; exit 1; }
-          echo "eligible=$state" >> "$GITHUB_OUTPUT"
-          [ "$state" = yes ] || echo "PR ${{ matrix.number }} is open again; leaving $SITE alone."
+          jq -r 'any(.labels[]; .name == "preview") as $labeled
+            | "eligible=\(if .state == "OPEN" and $labeled then "no" else "yes" end)",
+              "clear_label=\(.state != "OPEN" and $labeled)"' <<< "$pr" | tee -a "$GITHUB_OUTPUT"
+
+      - name: Clear the teardown marker
+        if: steps.eligible.outputs.clear_label == 'true'
+        run: gh pr edit "${{ matrix.number }}" --repo "$GITHUB_REPOSITORY" --remove-label preview
 
       - name: Checkout default branch
         if: steps.eligible.outputs.eligible == 'yes'
@@ -133,6 +145,7 @@ jobs:
           sparse-checkout: .github/scripts
 
       - name: Delete preview site
+        id: delete
         if: steps.eligible.outputs.eligible == 'yes'
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
@@ -140,6 +153,6 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
         run: python3 .github/scripts/test_site_sweep.py --project riaklo --workers-only --with-web-analytics --only "$SITE" --delete-site --apply
 
-      - name: Clear the teardown marker
-        if: steps.eligible.outputs.eligible == 'yes'
-        run: gh pr edit "${{ matrix.number }}" --repo "$GITHUB_REPOSITORY" --remove-label preview
+      - name: Restore the teardown marker after an unfinished delete
+        if: always() && steps.eligible.outputs.eligible == 'yes' && steps.delete.outcome != 'success'
+        run: gh pr edit "${{ matrix.number }}" --repo "$GITHUB_REPOSITORY" --add-label preview
