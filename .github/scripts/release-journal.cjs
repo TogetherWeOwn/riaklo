@@ -72,6 +72,15 @@ const time = (text) => {
   return at;
 };
 
+// Whether GitHub's row of a run names a run of this workflow and its newest attempt, and whether a job names the run and the
+// attempt that were asked for. GitHub's schema lets a path end in "@" and a branch.
+const namesItsRun = ({ id, run_attempt, path, url, previous_attempt_url }) =>
+  Number.isInteger(id) && Number.isInteger(run_attempt) && run_attempt > 0 &&
+  String(path).split("@")[0] === `.github/workflows/${WORKFLOW}` && String(url).endsWith(`/actions/runs/${id}`) &&
+  previous_attempt_url === (run_attempt > 1 ? `${url}/attempts/${run_attempt - 1}` : null);
+const namesItsAttempt = (job, run, attempt) =>
+  Number.isInteger(job.id) && job.run_id === run.id && job.run_url === run.url && job.run_attempt === attempt;
+
 // What GitHub Actions proves about one attempt, or null. Its state is "published" once it began publishing, with when that
 // began and when its job ended, "skipped" if its job stopped before that, or "unstarted" if no runner took its job. A job
 // that ran can lack its steps or its runner in GitHub's answer, so a field that is missing, or that contradicts another,
@@ -92,7 +101,6 @@ function published(run, attempt, jobs) {
   const { conclusion, started_at } = steps[publish];
   const ended = time(job.completed_at);
   if (!conclusion || steps.filter((step) => step.name === PUBLISH_STEP).length > 1) return null;
-  if (newest && ended < time(run.run_started_at)) return null;
   if (conclusion !== "skipped") {
     const at = time(started_at);
     return at <= ended ? { state: "published", at, ended } : null;
@@ -118,6 +126,10 @@ async function latestPublish({ github, context }, statuses) {
     return rows;
   };
   const runs = await all(github.rest.actions.listWorkflowRuns, { workflow_id: WORKFLOW });
+  // The outcome in a record of another run or attempt proves nothing about the one asked for, so identities come first.
+  const strange = runs.find((run, at) => !namesItsRun(run) || runs.findIndex(({ id }) => id === run.id) < at);
+  if (strange) throw new Error(`its record of run ${strange.id} does not name one run and attempt of ${WORKFLOW}`);
+  const jobIds = new Set();
   const running = runs.find((run) => run.status !== "completed");
   if (running) {
     const attempt = named({ run: running.id, attempt: running.run_attempt });
@@ -134,20 +146,32 @@ async function latestPublish({ github, context }, statuses) {
   const skipped = new Set();
   for (const run of runs.sort((a, b) => time(b.updated_at) - time(a.updated_at))) {
     if (found.some((other) => other.at > time(run.updated_at))) break;
-    if (!(run.run_attempt > 0)) throw new Error("a run without an attempt number");
+    let nextBegan = Infinity;
     for (let attempt = run.run_attempt; attempt > 0; attempt -= 1) {
       const one = { run: String(run.id), attempt: String(attempt) };
       const jobs = await all(github.rest.actions.listJobsForWorkflowRunAttempt, {
         run_id: run.id,
         attempt_number: attempt,
       });
+      for (const job of jobs) {
+        if (!namesItsAttempt(job, run, attempt) || jobIds.has(job.id)) {
+          throw new Error(`its job for ${named(one)} does not name that run and attempt, or is listed twice`);
+        }
+        jobIds.add(job.id);
+      }
       const outcome = published(run, attempt, jobs);
-      if (!outcome) return unsettled(one);
+      // No job is older than its run, and the attempts of a run follow each other. So a job that ended before this attempt
+      // began or after the next one did is not this attempt's. GitHub gives the start of the newest attempt only.
+      const began = time(attempt === run.run_attempt ? run.run_started_at : run.created_at);
+      const isOutside = ({ created_at, completed_at }) => time(created_at) < time(run.created_at) ||
+        time(completed_at) < began || time(completed_at) > nextBegan;
+      if (!outcome || jobs.some(isOutside)) return unsettled(one);
       if (outcome.state === "skipped") skipped.add(named(one));
       if (outcome.state === "published") {
         found.push({ ...one, ...outcome });
         break; // Earlier attempts of a run ended before this one started.
       }
+      nextBegan = Math.min(time(run.run_started_at), ...jobs.map((job) => time(job.created_at)));
     }
   }
   const [latest, ...others] = found.sort((a, b) => b.at - a.at);
