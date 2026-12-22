@@ -210,10 +210,11 @@ def decide(live, journal, resume, hosts):
             stop(f"Run {opened['run']} released to {original[0]} and {original[1]}, not {hosts[0]} and "
                  f"{hosts[1]}. Finish that release on its own hostnames first. Nothing was written.")
         if resume != opened["run"]:
-            stop(f"Run {opened['run']} opened a release at {opened['at']} and did not finish. Before it, "
-                 f"the database was {opened['db']}, web was {opened['web']} and API was {opened['api']}. "
-                 "Restore production or check it is safe to go on, then set CORE_API_RELEASE_RESUME to "
-                 f"{opened['run']}, inspect and run Deploy production by hand.")
+            stop(f"Run {opened['run']} opened a release at {opened['at']} and the journal shows no close for it. "
+                 "That does not prove that it never completed, so remove nothing. Before it, the database was "
+                 f"{opened['db']}, web was {opened['web']} and API was {opened['api']}. Follow \"Recovering\" in "
+                 f"docs/operations/03_release.md, then set CORE_API_RELEASE_RESUME to {opened['run']}, inspect and "
+                 "run Deploy production by hand.")
         return "resume"
     deployed = (live.web is not None, live.api is not None, live.web_attached, live.api_attached)
     if not any(deployed):
@@ -222,4 +223,6 @@ def decide(live, journal, resume, hosts):
         return "first"
     if all(deployed):
         return "upgrade"
-    stop(f"Production is partly deployed: {live}. Only an unfinished release in the journal can continue from this.")
+    stop(f"Production is partly deployed: {live}. Only an open journal entry can explain this and the journal shows "
+         "none. That does not prove that there is none, so remove nothing. Follow \"Recovering\" in "
+         "docs/operations/03_release.md.")

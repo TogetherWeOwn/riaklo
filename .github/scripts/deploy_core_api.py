@@ -269,27 +269,23 @@ def inspection_verdict(sha, kind, journal, live):
     revision = (f"Verified live revision: web {live.web or 'none'}, API {live.api or 'none'}, database "
                 f"{live.database or 'none'}.")
     if kind == "resume":
-        what = "an unfinished first release" if is_first(journal) else "an unfinished upgrade"
-        return (f"Inspection passed at {sha}: resume of run {journal['open']['run']}, {what}. Its journal entry stays "
-                f"open until the resumed release closes it. {revision} Consumer ready: no.")
+        # A close that GitHub keeps but does not list reads like one that never happened, however often it is read.
+        return (f"Inspection passed at {sha}: resume of run {journal['open']['run']}. The journal shows no close for "
+                "that run, which does not prove that its release never completed, so remove nothing. Its entry stays "
+                f"open until a resumed release closes it. {revision} Consumer ready: no.")
     if kind == "first":
-        return f"Inspection passed at {sha}: first release. {revision} Consumer ready: no, no release has closed yet."
+        return (f"Inspection passed at {sha}: first release. {revision} Consumer ready: no, the journal shows no "
+                "completed release.")
     # Every upload is a new version, so a version belongs to one release. One that several name proves nothing.
     held = [done for done in journal["completed"] if {live.web, live.api} & {value for _, value in done["left"]}]
     if len(held) == 1 and sorted(held[0]["left"]) == [("api", live.api), ("db", live.database), ("web", live.web)]:
         return (f"Inspection passed at {sha}: upgrade release. The journal's last release closed and none is "
-                f"unfinished. {revision} Run {held[0]['run']} completed with these versions and this database. "
+                f"open. {revision} Run {held[0]['run']} completed with these versions and this database. "
                 "Consumer ready: yes.")
     reason = "; ".join(f"run {done['run']} completed with {', '.join(' '.join(kept) for kept in done['left'])}"
                        for done in held) or "no completed release recorded either version"
     return (f"Inspection passed at {sha}: upgrade release. {revision} Consumer ready: no, these versions and this "
             f"database are not recorded as one completed release: {reason}.")
-
-
-def is_first(journal):
-    """Whether the open entry is a first release that never finished: nothing was deployed before it."""
-    opened = journal["open"] or {}
-    return not journal["released"] and opened.get("web") == opened.get("api") == "none"
 
 
 def inspect_twice(sha, journal):
@@ -320,16 +316,15 @@ def plan(sha, path):
         note(f"To restore, run both `wrangler rollback {live.api} --name {api.service}` and "
              f"`wrangler rollback {live.web} --name {web.service}`. Keep the database: migrations only add to "
              "the schema, and Time Travel would drop later writes. For damaged data follow "
-             "docs/operations/d1-restore.md from the time this release opens.")
+             "docs/operations/d1-restore.md with the last time the data is known to be good.")
     elif kind == "resume":
         opened = journal["open"]
-        note(f"Resuming run {opened['run']}. Its recovery point is {opened['at']}, before which the database "
+        note(f"Resuming run {opened['run']}. It opened at {opened['at']}, before which the database "
              f"was {opened['db']}, web was {opened['web']} and API was {opened['api']}.")
-    if kind == "first" or (kind == "resume" and is_first(journal)):
+    if kind != "upgrade":
         # This is written before the release ends, and a run can fail after it closed its journal entry.
-        note("There is no earlier version to go back to, and this summary does not know how the release ended. A "
-             "failed run can still have completed it. Before you change anything by hand, inspect again and follow "
-             "\"Recovering\" in docs/operations/03_release.md.")
+        note("This summary does not know how the release ended. A failed run can still have completed it, so remove "
+             "nothing. Inspect again and follow \"Recovering\" in docs/operations/03_release.md.")
 
 
 def run_deploy(service, command, **kwargs):
