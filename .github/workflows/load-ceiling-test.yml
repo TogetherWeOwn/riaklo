@@ -58,40 +58,13 @@ jobs:
           done
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ inputs.after }}
-          path: after
+          sparse-checkout: .github/actions
+          sparse-checkout-cone-mode: false
           persist-credentials: false
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/build-worker-pair
         with:
-          ref: ${{ inputs.before }}
-          path: before
-          persist-credentials: false
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: '24'
-          package-manager-cache: false
-      - name: Set up Rust
-        run: rustup toolchain install stable --profile minimal --target wasm32-unknown-unknown
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          key: worker-build-0.9.0
-          workspaces: |
-            after -> target
-            before -> target
-          save-if: 'false'
-      - name: Install Worker build tool
-        run: |
-          if ! command -v worker-build >/dev/null || [[ "$(worker-build --version)" != 0.9.0 ]]; then
-            cargo +stable install worker-build --version 0.9.0 --locked
-          fi
-      - name: Install Wrangler
-        working-directory: after/workers/api
-        run: npm ci --ignore-scripts --no-audit --no-fund
-      - name: Build both API Workers
-        run: |
-          for side in before after; do
-            (cd "$side/workers/api" && worker-build --release . --locked)
-          done
+          before: ${{ inputs.before }}
+          after: ${{ inputs.after }}
       - name: Measure each build on its own test site
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CORE_API_CLOUDFLARE_API_TOKEN || secrets.CLOUDFLARE_API_TOKEN }}
