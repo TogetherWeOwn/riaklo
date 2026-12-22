@@ -4,9 +4,15 @@ const ANCHOR = "282e0a621925426acc1ec62d807445accb8e5e5c";
 const CONTEXT = "release / production";
 // https://developers.cloudflare.com/workers/configuration/versions-and-deployments/rollbacks/
 const ROLLBACK_LIMIT = 100;
+const WORKFLOW = "deploy-production.yml";
+// The step of that workflow that migrates the database and uploads both Workers.
+const PUBLISH_STEP = "Publish the release";
+
+const entriesOf = (statuses) =>
+  statuses.filter((s) => s.context.startsWith(CONTEXT)).sort((a, b) => a.id - b.id);
 
 function summarize(statuses) {
-  const entries = statuses.filter((s) => s.context.startsWith(CONTEXT)).sort((a, b) => a.id - b.id);
+  const entries = entriesOf(statuses);
   const lastSuccess = entries.map((s) => s.state).lastIndexOf("success");
   const pending = entries.slice(lastSuccess + 1).filter((s) => s.state === "pending");
   const dbs = databases(entries.slice(lastSuccess + 1));
@@ -20,15 +26,12 @@ function summarize(statuses) {
   entries.forEach((s, i) => {
     if (s.state !== "success") return;
     releases.push(databases(entries.slice(since, i)));
-    const link = URL.canParse(s.target_url) ? new URL(s.target_url) : null;
-    completed.push({
-      run: link?.pathname.split("/").pop() ?? "unknown",
-      left: [...(link?.searchParams ?? [])],
-    });
+    const { run, attempt, recorded } = origin(s);
+    completed.push({ run, attempt, left: recorded });
     newest = entries.slice(since, i + 1);
     since = i + 1;
   });
-  const open = pending.length ? { ...attempt(pending[0]), at: pending[0].created_at, db, dbs } : null;
+  const open = pending.length ? { ...opening(pending[0]), at: pending[0].created_at, db, dbs } : null;
   if (open) newest = entries.slice(since);
   return {
     released: lastSuccess >= 0,
@@ -37,17 +40,21 @@ function summarize(statuses) {
     completed: completed.slice(-ROLLBACK_LIMIT),
     open,
     // Each attempt at the release that is open or, with none open, closed last, and the versions it found.
-    attempts: newest.filter((s) => s.state === "pending").map(attempt).map(({ run, web, api }) => ({ run, web, api })),
+    attempts: newest.filter((s) => s.state === "pending").map(opening).map(({ web, api }) => ({ web, api })),
   };
 }
 
-const attempt = (s) => {
+// What a status's link gives: the run and the attempt that wrote the status, and what they recorded in it.
+const origin = (s) => {
   const link = URL.canParse(s.target_url) ? new URL(s.target_url) : null;
-  return {
-    run: link?.pathname.split("/").pop() ?? "unknown",
-    ...fields(s.description),
-    ...Object.fromEntries(link?.searchParams ?? []),
-  };
+  const [, run = "unknown", attempt = "unknown"] =
+    link?.pathname.match(/\/runs\/([^/]+)(?:\/attempts\/([^/]+))?$/) ?? [];
+  return { run, attempt, recorded: [...(link?.searchParams ?? [])] };
+};
+
+const opening = (s) => {
+  const { run, recorded } = origin(s);
+  return { run, ...fields(s.description), ...Object.fromEntries(recorded) };
 };
 
 const databases = (entries) => [
@@ -55,6 +62,77 @@ const databases = (entries) => [
 ].filter((id) => id && id !== "new");
 
 const fields = (description) => Object.fromEntries(description.split(" ").map((pair) => pair.split("=")));
+
+const named = ({ run, attempt }) => `run ${run} attempt ${attempt}`;
+
+const time = (text) => {
+  const at = Date.parse(text);
+  if (Number.isNaN(at)) throw new Error("a run without a readable time");
+  return at;
+};
+
+// The attempt that began publishing last, as { run, attempt }, or { unproven } with the reason. A rerun keeps its run's
+// ID, commit and place in GitHub's list, so only both numbers name an attempt and only the time of its publish step
+// orders it. The journal can lack that attempt, which can have migrated the database, so its entries have to name it.
+async function latestPublish({ github, context }, statuses) {
+  const all = (method, params) => github.paginate(method, { ...context.repo, per_page: 100, ...params });
+  const runs = await all(github.rest.actions.listWorkflowRuns, { workflow_id: WORKFLOW });
+  const running = runs.find((run) => run.status !== "completed");
+  if (running) {
+    const attempt = named({ run: running.id, attempt: running.run_attempt });
+    return { unproven: `${attempt} of \`Deploy production\` has not ended. Inspect again once it has` };
+  }
+  // Attempts that began publishing, with when, and attempts that may have, with when they ended.
+  const found = [];
+  const skipped = new Set();
+  for (const run of runs.sort((a, b) => time(b.updated_at) - time(a.updated_at))) {
+    if (found.some((other) => other.at > time(run.updated_at))) break;
+    if (!(run.run_attempt > 0)) throw new Error("a run without an attempt number");
+    for (let attempt = run.run_attempt; attempt > 0; attempt -= 1) {
+      const one = { run: String(run.id), attempt: String(attempt) };
+      const jobs = await all(github.rest.actions.listJobsForWorkflowRunAttempt, {
+        run_id: run.id,
+        attempt_number: attempt,
+      });
+      const steps = jobs.flatMap((job) => job.steps ?? []).filter((step) => step.name === PUBLISH_STEP);
+      const outcome = steps.length === 1 ? steps[0].conclusion : null;
+      if (outcome === "skipped") {
+        skipped.add(named(one));
+      } else if (outcome) {
+        found.push({ ...one, at: time(steps[0].started_at), began: true });
+        break; // Earlier attempts of a run ended before this one started.
+      } else if (steps.length || jobs.some((job) => job.runner_id)) {
+        found.push({ ...one, at: Math.max(...jobs.map((job) => time(job.completed_at))) });
+        break;
+      }
+    }
+  }
+  const [latest, second] = found.sort((a, b) => b.at - a.at);
+  if (!latest) return { unproven: `GitHub Actions shows no attempt that began "${PUBLISH_STEP}"` };
+  if (!latest.began || latest.at === second?.at) {
+    return {
+      unproven: `GitHub Actions does not show whether ${named(latest)} was the last to begin "${PUBLISH_STEP}"`,
+    };
+  }
+  // The close of the last completed release and every entry since.
+  const entries = entriesOf(statuses);
+  const known = entries.slice(Math.max(entries.findLastIndex((s) => s.state === "success"), 0)).map(origin).map(named);
+  const at = known.lastIndexOf(named(latest));
+  if (at < 0) {
+    return {
+      unproven: `${named(latest)} was the last to begin "${PUBLISH_STEP}", and the newest journal entries do not name ` +
+        "that run and attempt, so it can have changed the database unrecorded",
+    };
+  }
+  const later = known.slice(at + 1).find((name) => !skipped.has(name));
+  if (later) {
+    return {
+      unproven: `the journal lists ${later} after ${named(latest)}, and GitHub Actions does not show that it never ` +
+        `began "${PUBLISH_STEP}"`,
+    };
+  }
+  return { run: latest.run, attempt: latest.attempt };
+}
 
 async function journalOnMain({ github, context }) {
   const { data: main } = await github.rest.git.getRef({ ...context.repo, ref: "heads/main" });
@@ -68,7 +146,11 @@ async function journalOnMain({ github, context }) {
   });
   // The newest entry's ID also changes when a release opens and closes between two reads.
   const ids = statuses.filter((s) => s.context.startsWith(CONTEXT)).map((s) => s.id);
-  return { journal: JSON.stringify(summarize(statuses)), latest: String(Math.max(0, ...ids)) };
+  // Only an inspection uses this, so a release goes on without it.
+  const publish = await latestPublish({ github, context }, statuses).catch((error) => ({
+    unproven: `GitHub Actions could not be read (${error.message}). Inspect again`,
+  }));
+  return { journal: JSON.stringify({ ...summarize(statuses), publish }), latest: String(Math.max(0, ...ids)) };
 }
 
 async function read(kit) {
@@ -91,7 +173,8 @@ async function recheck(kit) {
   }
   const { journal, latest } = await journalOnMain(kit);
   if (journal !== process.env.RELEASE_JOURNAL || latest !== process.env.RELEASE_JOURNAL_LATEST) {
-    throw new Error("The release journal changed during the inspection, so its reads may mix two states. " +
+    throw new Error("The release journal changed during the inspection, or `Deploy production` runs did, so its reads " +
+      "may mix two states. " +
       `First read ${process.env.RELEASE_JOURNAL} (newest ${process.env.RELEASE_JOURNAL_LATEST}), now ${journal} ` +
       `(newest ${latest}). Inspect again once no release runs.`);
   }
@@ -102,6 +185,7 @@ async function recheck(kit) {
 
 async function record({ github, context }, state, description, details) {
   const run = `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`;
+  const attempt = `${run}/attempts/${process.env.GITHUB_RUN_ATTEMPT}`;
   await github.rest.repos.createCommitStatus({
     ...context.repo,
     sha: ANCHOR,
@@ -110,7 +194,7 @@ async function record({ github, context }, state, description, details) {
     state,
     description,
     // A status description holds at most 140 characters, so the hostnames and the versions left ride in the link.
-    target_url: `${run}?${new URLSearchParams(details)}`,
+    target_url: `${attempt}?${new URLSearchParams(details)}`,
   });
 }
 

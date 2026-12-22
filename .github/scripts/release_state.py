@@ -203,6 +203,11 @@ def lost_after_release(lost):
             "closed\" in docs/operations/03_release.md says.")
 
 
+def named(entry):
+    """A rerun keeps its run's ID, so only the run and the attempt together name what one attempt did."""
+    return f"run {entry['run']} attempt {entry['attempt']}"
+
+
 def completed_with(journal, web, api):
     """The completed release that left exactly this pair, or None. Every upload is a new version, so a version belongs
     to one release. One that several name proves nothing."""
@@ -254,13 +259,18 @@ def uploads_since(left, histories):
 def rollback_target(journal, live, histories):
     """The release that completed right before the one that is open or, with none open, closed last, as (release, None),
     or (None, why that is not proven). histories holds each Worker's deployments, web first. GitHub's list can lack any
-    record, so the deployments also have to show that no release completed in between."""
+    record, so the attempt that began publishing last has to be in it, and the deployments also have to show that no
+    release completed in between."""
+    if "unproven" in journal["publish"]:
+        return None, journal["publish"]["unproven"]
     done = came_before(journal)
     if not done:
         return None, "the journal does not show which completed release ran right before this one"
     left = dict(done["left"])
     if left["db"] != live.database:
-        return None, f"run {done['run']} came before this release but completed with database {left['db']}"
+        return None, f"{named(done)} came before this release but completed with database {left['db']}"
+    if named(done) == named(journal["publish"]) and (live.web, live.api) != (left["web"], left["api"]):
+        return None, f"no attempt began publishing after {named(done)}, so something else changed what runs now"
     uploads = uploads_since(left, histories)
     if uploads is None:
         proven = False
@@ -273,8 +283,8 @@ def rollback_target(journal, live, histories):
         ended = dict(journal["completed"][-1]["left"])
         proven = uploads[-2:] == [("api", ended.get("api")), ("web", ended.get("web"))]
     if not proven:
-        return None, ("the deployments of both Workers do not rule out that another release completed after run "
-                      f"{done['run']}")
+        return None, ("the deployments of both Workers do not rule out that another release completed after "
+                      f"{named(done)}")
     return done, None
 
 

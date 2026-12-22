@@ -19,6 +19,7 @@ import uuid
 
 import release_state
 from release_preflight import check_production_flags, legal_mode, release_vars
+from release_state import named
 from test_site_sweep import CF, http
 
 
@@ -251,10 +252,15 @@ def journal_from_workflow():
             raise TypeError
         journal["releases"] = [[str(uuid.UUID(db)) for db in dbs] for dbs in journal.get("releases", [])]
         journal["completed"] = [
-            {"run": str(done["run"]), "left": [(str(name), str(value)) for name, value in done["left"]]}
+            {"run": str(done["run"]), "attempt": str(done.get("attempt", "unknown")),
+             "left": [(str(name), str(value)) for name, value in done["left"]]}
             for done in journal.get("completed", [])]
         journal["attempts"] = [{str(name): str(value) for name, value in attempt.items()}
                                for attempt in journal.get("attempts", [])]
+        publish = journal.get("publish", {"unproven": "the workflow did not show which attempt began publishing last"})
+        journal["publish"] = {str(name): str(value) for name, value in publish.items()}
+        if set(publish) not in ({"unproven"}, {"run", "attempt"}):
+            raise ValueError
         if journal["released"] != bool(journal["releases"]):
             raise ValueError
         if opened is not None:
@@ -275,18 +281,12 @@ def rollback_advice(journal, live, histories, before, reason):
                 "\"Recovering\" in docs/operations/03_release.md says.")
     left, (web, api) = dict(before["left"]), histories
     if (live.web, live.api) == (left["web"], left["api"]):
-        return f"Run no rollback: both Workers already run what run {before['run']} left."
-    # An attempt that uploaded nothing can still have migrated, and the list can lack its record.
-    return (f"To go back from run {newest_run(journal)} to run {before['run']}, which completed right before it with "
-            "both versions and this database, check that no newer `Deploy production` run began its step \"Publish the "
-            "release\". Then run both "
+        return f"Run no rollback: both Workers already run what {named(before)} left."
+    return (f"To go back from {named(journal['publish'])} to {named(before)}, which completed right before it with "
+            "both versions and this database, check that no later attempt of any `Deploy production` run began "
+            "\"Publish the release\". Then run both "
             f"`wrangler rollback {left['api']} --name {api.service}` and "
             f"`wrangler rollback {left['web']} --name {web.service}`.")
-
-
-def newest_run(journal):
-    listed = journal["attempts"] if journal["open"] else journal["completed"]
-    return listed[-1]["run"] if listed else "none"
 
 
 def inspection_verdict(sha, kind, journal, live, histories):
@@ -298,24 +298,29 @@ def inspection_verdict(sha, kind, journal, live, histories):
         return (f"Inspection passed at {sha}: first release. {revision} Consumer ready: no, the journal shows no "
                 "completed release.")
     before, reason = release_state.rollback_target(journal, live, histories)
-    revision += (f" Newest run in the journal: {newest_run(journal)}. "
+    unproven = "unproven" in journal["publish"]
+    revision += (f" Last attempt to begin publishing: {'not proven' if unproven else named(journal['publish'])}. "
                  f"{rollback_advice(journal, live, histories, before, reason)}")
     if kind == "resume":
         # A close that GitHub keeps but does not list reads like one that never happened, however often it is read.
         return (f"Inspection passed at {sha}: resume of run {journal['open']['run']}. The journal shows no close for "
-                "that run, which does not prove that its release never completed, so remove nothing. Its entry stays "
+                "that release, which does not prove that it never completed, so remove nothing. Its entry stays "
                 f"open until a resumed release closes it. {revision} Consumer ready: no.")
     done = release_state.completed_with(journal, live.web, live.api)
     if done and dict(done["left"])["db"] == live.database:
+        if unproven:
+            return (f"Inspection passed at {sha}: upgrade release. {revision} Consumer ready: no, {named(done)} "
+                    "completed with these versions and this database, but nothing proves that no unrecorded attempt "
+                    "changed the database after it.")
         if done not in (journal["completed"][-1], before):
-            return (f"Inspection passed at {sha}: upgrade release. {revision} Consumer ready: no, run {done['run']} "
-                    "completed with these versions and this database, but nothing proves that only run "
-                    f"{newest_run(journal)} completed after it. They may not read what a later release wrote.")
+            return (f"Inspection passed at {sha}: upgrade release. {revision} Consumer ready: no, {named(done)} "
+                    "completed with these versions and this database, but nothing proves that only one release "
+                    "completed after it. They may not read what a later release wrote.")
         return (f"Inspection passed at {sha}: upgrade release. The journal's last release closed and none is "
-                f"open. {revision} Run {done['run']} completed with these versions and this database. "
+                f"open. {revision} {named(done).capitalize()} completed with these versions and this database. "
                 "Consumer ready: yes.")
     held = [done for done in journal["completed"] if {live.web, live.api} & {value for _, value in done["left"]}]
-    reason = "; ".join(f"run {done['run']} completed with {', '.join(' '.join(kept) for kept in done['left'])}"
+    reason = "; ".join(f"{named(done)} completed with {', '.join(' '.join(kept) for kept in done['left'])}"
                        for done in held) or "no completed release recorded either version"
     return (f"Inspection passed at {sha}: upgrade release. {revision} Consumer ready: no, these versions and this "
             f"database are not recorded as one completed release: {reason}.")
