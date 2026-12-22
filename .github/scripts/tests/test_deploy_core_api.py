@@ -1252,8 +1252,9 @@ class ReleaseFlowTest(unittest.TestCase):
             ("web", lambda world: world["workers"].pop(WEB)))
 
     def test_undoing_a_first_release_resumes_only_while_its_entry_is_open(self):
-        """docs/operations/03_release.md: an unfinished first release undone at any step resumes on its database
-        when named. A closed one never resumes. Only reattaching its hostnames brings it back to an upgrade."""
+        """Nothing asks anyone to take production down, but it can happen by hand. A first release whose entry is open
+        then resumes on its database when named, whatever is left. A closed one never resumes. Only reattaching its
+        hostnames brings it back to an upgrade."""
         lost = {1: f"production has since lost {SITE}, {ACCOUNT}",
                 2: f"production has since lost the API Worker, {SITE}, {ACCOUNT}", 3: "its Workers are gone"}
         for fault in ("attach-web", ""):
@@ -1679,10 +1680,17 @@ class InspectionJournalTest(unittest.TestCase):
         self.assertIn(reason, output)
         self.assertNotIn("Inspection passed", output)
         self.assertNotIn("Consumer ready", output)
+        return output
+
+    def takes_nothing_down(self, text):
+        """The text asks for no removal, points at no time to restore the database to, and does not claim that a
+        release never completed. Nothing read from the journal can show that."""
+        self.assertNotRegex(text.replace("remove nothing", ""), r"(?i)\b(remove|delete|undo|detach|withdraw)\b")
+        self.assertNotRegex(text, r"(?i)unfinished|did not finish|restore production|recovery point|from the time")
 
     @staticmethod
     def unwind(account):
-        """docs/operations/03_release.md, undo a first release: hostnames, then the API, then the web Worker."""
+        """What is left after someone removed the hostnames, then the API, then the web Worker by hand."""
         account.world["domains"] = {}
         account.world["workers"].pop(API, None)
         account.world["workers"].pop(WEB, None)
@@ -1708,7 +1716,7 @@ class InspectionJournalTest(unittest.TestCase):
         entry = account.open_entry()
         self.assertNotEqual(entry["db"], "new")
         self.stops(account, f"set CORE_API_RELEASE_RESUME to {entry['run']}")
-        self.stops(account, "did not finish", CORE_API_RELEASE_RESUME="999")
+        self.stops(account, "the journal shows no close for it", CORE_API_RELEASE_RESUME="999")
         self.passes(account, f"resume of run {entry['run']}", ready=False, CORE_API_RELEASE_RESUME=entry["run"])
 
     def test_an_unfinished_launch_that_lost_its_database_identity_adopts_nothing(self):
@@ -1727,7 +1735,7 @@ class InspectionJournalTest(unittest.TestCase):
         account.release(FAULT="attach-web")
         self.assertEqual(account.world["domains"], {ACCOUNT: API})
         entry = account.open_entry()
-        self.stops(account, "did not finish")
+        self.stops(account, "the journal shows no close for it")
         self.passes(account, f"resume of run {entry['run']}", ready=False, CORE_API_RELEASE_RESUME=entry["run"])
         self.stops(account, "partly deployed", journal='{"released": false, "open": null}')
 
@@ -1736,12 +1744,12 @@ class InspectionJournalTest(unittest.TestCase):
         account.release(FAULT="attach-web")
         entry = account.open_entry()
         self.unwind(account)
-        self.stops(account, "did not finish", CORE_API_D1_ID=entry["db"])
+        self.stops(account, "the journal shows no close for it", CORE_API_D1_ID=entry["db"])
         self.passes(account, f"resume of run {entry['run']}", ready=False, CORE_API_RELEASE_RESUME=entry["run"])
 
     def test_a_closed_release_whose_workers_are_gone_stops(self):
-        """Every step of the undo after a release closed stops the inspection before the database lookup. Only the
-        pair the release left passes again."""
+        """Taking a closed release down by hand stops the inspection at every step, before the database lookup. Only
+        the pair the release left passes again."""
         for depth, lost in ((1, f"production has since lost {SITE}, {ACCOUNT}"),
                             (2, f"production has since lost the API Worker, {SITE}, {ACCOUNT}"),
                             (3, "its Workers are gone")):
@@ -1782,19 +1790,21 @@ class InspectionJournalTest(unittest.TestCase):
             self.stops(account, reason, journal=json.dumps(journal), CORE_API_RELEASE_RESUME="7")
         self.passes(account, "upgrade release", ready=True)
 
-    UNFINISHED = "resume of run {}, an unfinished first release"
+    OPEN = ("resume of run {}. The journal shows no close for that run, which does not prove that its release never "
+            "completed, so remove nothing.")
 
-    def test_only_an_inspection_of_the_open_entry_confirms_an_unfinished_first_release(self):
-        """docs/operations/03_release.md, Undo an unfinished first release: a run can fail after it closed its entry,
-        and a job summary is written before its release ends. So neither gives steps to take production down. Only
-        a fresh inspection says whether the first release is unfinished, and a closed one is only fixed forward."""
+    def test_no_end_of_a_first_release_takes_it_down(self):
+        """A run can fail after it closed its entry, and a job summary is written before its release ends. So neither
+        they nor an inspection give steps to take production down. An open entry resumes, and a closed first release
+        is fixed forward."""
         cases = {"completed": ({}, "upgrade release"),
-                 "failed at its last check": ({"FAULT": "web-smoke"}, self.UNFINISHED),
-                 "failed at its first write": ({"FAULT": "create"}, self.UNFINISHED),
-                 "closing never reached GitHub": ({"lost": ("close", "before")}, self.UNFINISHED),
+                 "failed at its last check": ({"FAULT": "web-smoke"}, self.OPEN),
+                 "failed at its first write": ({"FAULT": "create"}, self.OPEN),
+                 "failed before its web hostname": ({"FAULT": "attach-web"}, self.OPEN),
+                 "closing never reached GitHub": ({"lost": ("close", "before")}, self.OPEN),
                  "closing lost its answer": ({"lost": ("close", "after")}, "upgrade release"),
                  "opening never reached GitHub": ({"lost": ("open", "before")}, "first release"),
-                 "opening lost its answer": ({"lost": ("open", "after")}, self.UNFINISHED)}
+                 "opening lost its answer": ({"lost": ("open", "after")}, self.OPEN)}
         for case, (faults, verdict) in cases.items():
             with self.subTest(first_release=case):
                 account = self.account()
@@ -1802,9 +1812,9 @@ class InspectionJournalTest(unittest.TestCase):
 
                 def told(output, summary=summary):
                     text = output + summary.read_text()
-                    self.assertNotRegex(text, r"(?i)\b(remove|delete|undo|detach|withdraw)\b")
-                    self.assertIn("There is no earlier version to go back to", text)
-                    self.assertIn("inspect again", text)
+                    self.takes_nothing_down(text)
+                    self.assertIn("can still have completed it, so remove nothing", text)
+                    self.assertIn("Inspect again", text)
                     self.assertIn('"Recovering" in docs/operations/03_release.md', text)
 
                 code, output = account.release(GITHUB_STEP_SUMMARY=str(summary), **faults)
@@ -1812,36 +1822,128 @@ class InspectionJournalTest(unittest.TestCase):
                 told(output)
                 run = str(account.run)
                 opened = account.open_entry()
-                self.assertEqual(opened is not None, verdict == self.UNFINISHED)
+                self.assertEqual(opened is not None, verdict == self.OPEN)
                 if opened:
                     self.assertEqual(opened["run"], run)
-                    self.stops(account, "did not finish")
-                output = self.passes(account, verdict.format(run), ready=verdict == "upgrade release",
-                                     CORE_API_RELEASE_RESUME=run)
-                self.assertEqual("unfinished first release" in output, opened is not None)
-                # The journal cannot be read: nothing confirms an unfinished release, so nothing may be undone.
+                    self.takes_nothing_down(self.stops(account, "the journal shows no close for it"))
+                self.takes_nothing_down(self.passes(account, verdict.format(run), ready=verdict == "upgrade release",
+                                                    CORE_API_RELEASE_RESUME=run))
                 self.stops(account, "readable release journal", journal="", CORE_API_RELEASE_RESUME=run)
                 if verdict == "first release":
                     continue
-                # The way on for both: an unfinished one resumes, a closed one is fixed forward with an upgrade.
+                # The way on for both: an open entry resumes, and a closed release is fixed forward with an upgrade.
                 summary.unlink()
                 code, output = account.release(CORE_API_RELEASE_RESUME=run, GITHUB_STEP_SUMMARY=str(summary))
                 self.assertEqual(code, 0, output)
                 if opened:
                     told(output)
-                self.assertNotIn("unfinished first release",
-                                 self.passes(account, "upgrade release", ready=True, CORE_API_RELEASE_RESUME=run))
+                self.passes(account, "upgrade release", ready=True, CORE_API_RELEASE_RESUME=run)
 
-    def test_an_unfinished_upgrade_is_never_called_a_first_release(self):
+    def test_a_missing_close_takes_nothing_down(self):
+        """GitHub can keep the status that closes a release and lose its answer, and a list can lack a status that
+        GitHub keeps. An inspection of such a list reads exactly like one after a close that never happened, however
+        often it reads. So it says the same for both, and what it says is safe for a release that completed."""
+        for live in (False, True):
+            said = {}
+            for lost in ("before", "after"):
+                account = self.account(live=live)
+                code, output = account.release(lost=("close", lost))
+                self.assertNotEqual(code, 0, output)
+                run, whole = str(account.run), account.statuses
+                cut = [status for status in whole if status["state"] == "pending" or run not in status["target_url"]]
+                self.assertEqual(len(whole) - len(cut), int(lost == "after"))
+                world = json.dumps([account.world[name] for name in ("workers", "domains", "databases")])
+                for shown, first, last in (("omitted on both reads", cut, cut), ("omitted first", cut, whole),
+                                           ("omitted last", whole, cut), ("complete", whole, whole)):
+                    with self.subTest(live=live, lost=lost, close=shown):
+                        account.statuses = first
+                        env = {"CORE_API_RELEASE_RESUME": run,
+                               "before_recheck": lambda account, last=last: setattr(account, "statuses", last)}
+                        if lost == "before" or first is last is cut:
+                            output = self.passes(account, self.OPEN.format(run), ready=False, **env)
+                            self.takes_nothing_down(output)
+                            self.assertEqual(said.setdefault("resume", output), output)
+                        elif first is last:
+                            self.passes(account, "upgrade release", ready=True, **env)
+                        else:
+                            self.takes_nothing_down(self.stops(account, "journal changed during the inspection", **env))
+                with self.subTest(live=live, lost=lost, then="the resume"):
+                    account.statuses = cut
+                    self.takes_nothing_down(self.stops(account, "the journal shows no close for it"))
+                    self.assertEqual(json.dumps([account.world[name] for name in ("workers", "domains", "databases")]),
+                                     world)
+                    before, summary = len(account.world["writes"]), account.tree / "release-summary.md"
+                    code, output = account.release(CORE_API_RELEASE_RESUME=run, GITHUB_STEP_SUMMARY=str(summary))
+                    self.assertEqual(code, 0, output)
+                    self.takes_nothing_down(output + summary.read_text())
+                    self.assertEqual(account.world["writes"][before:], UPGRADE_WRITES)
+                    self.assertEqual(account.world["domains"], {SITE: WEB, ACCOUNT: API})
+                    self.assertEqual(list(account.world["databases"]), list(json.loads(world)[2]))
+                    resumed = account.statuses[len(cut):]
+                    for statuses in (cut + resumed, whole + resumed):
+                        account.statuses = statuses
+                        self.passes(account, "upgrade release", ready=True)
+
+    def test_an_older_missing_close_takes_nothing_down(self):
+        """The list lacks the close of a completed first release, and a later upgrade failed. The oldest open entry
+        is then the first release's, which names no earlier versions."""
+        account = self.account()
+        self.assertEqual(account.release()[0], 0)
+        first, (database,) = str(account.run), account.world["databases"]
+        self.assertNotEqual(account.release(FAULT="web-smoke")[0], 0)
+        later, whole = str(account.run), account.statuses
+        self.passes(account, self.OPEN.format(later), ready=False, CORE_API_RELEASE_RESUME=later)
+        account.statuses = [status for status in whole if status["state"] == "pending"]
+        self.takes_nothing_down(self.stops(account, f"Run {first} opened a release", CORE_API_RELEASE_RESUME=later))
+        self.takes_nothing_down(self.passes(account, self.OPEN.format(first), ready=False,
+                                            CORE_API_RELEASE_RESUME=first))
+        summary = account.tree / "release-summary.md"
+        code, output = account.release(CORE_API_RELEASE_RESUME=first, GITHUB_STEP_SUMMARY=str(summary))
+        self.assertEqual(code, 0, output)
+        self.takes_nothing_down(output + summary.read_text())
+        self.assertEqual((list(account.world["databases"]), account.world["domains"]),
+                         ([database], {SITE: WEB, ACCOUNT: API}))
+        self.passes(account, "upgrade release", ready=True)
+
+    def test_a_list_that_lacks_a_whole_release_takes_nothing_down(self):
+        """A list can lack the status that opened a release too. What the release left then has no entry to explain
+        it, down to one web Worker with no hostname."""
+        for fault in ("create", "migrate", "api-publish", "attach-api", "api-smoke", "web-publish", "attach-web",
+                      "web-smoke", ""):
+            with self.subTest(first_release=fault or "completed"):
+                account = self.account()
+                account.release(FAULT=fault)
+                run, whole, account.statuses = str(account.run), account.statuses, []
+                left = json.dumps(account.world)
+                if set(account.world["domains"]) == {SITE, ACCOUNT}:
+                    self.takes_nothing_down(self.passes(account, "upgrade release", ready=False))
+                else:
+                    held = "nothing identifies it" if fault in ("migrate", "api-publish") else "so remove nothing"
+                    self.takes_nothing_down(self.stops(account, held))
+                    code, output = account.release()
+                    self.assertNotEqual(code, 0, output)
+                    self.assertIn(held, output)
+                    self.takes_nothing_down(output)
+                    self.assertEqual(account.statuses, [])
+                for kept in ("workers", "domains", "databases"):
+                    self.assertEqual(account.world[kept], json.loads(left)[kept])
+                account.statuses = whole
+                code, output = account.release(CORE_API_RELEASE_RESUME=run)
+                self.assertEqual(code, 0, output)
+                self.passes(account, "upgrade release", ready=True)
+
+    def test_an_open_upgrade_takes_nothing_down(self):
         account = self.account(live=True)
-        account.release(FAULT="web-smoke")
+        summary = account.tree / "release-summary.md"
+        _, output = account.release(FAULT="web-smoke", GITHUB_STEP_SUMMARY=str(summary))
+        self.takes_nothing_down(output + summary.read_text())
+        self.assertIn("d1-restore.md with the last time the data is known to be good", summary.read_text())
         run = account.open_entry()["run"]
-        self.passes(account, f"resume of run {run}, an unfinished upgrade", ready=False, CORE_API_RELEASE_RESUME=run)
+        self.passes(account, self.OPEN.format(run), ready=False, CORE_API_RELEASE_RESUME=run)
         # An entry that names no earlier versions after a completed release contradicts itself.
         for entry in account.statuses[-1:]:
             entry["description"] = f"db={DB} web=none api=none"
-        self.assertNotIn("first release", self.passes(account, f"resume of run {run}", ready=False,
-                                                      CORE_API_RELEASE_RESUME=run))
+        self.takes_nothing_down(self.passes(account, self.OPEN.format(run), ready=False, CORE_API_RELEASE_RESUME=run))
 
     def test_only_a_pair_that_one_completed_release_left_clears_consumers(self):
         account = self.account()
@@ -1989,7 +2091,7 @@ class InspectionJournalTest(unittest.TestCase):
         self.assertNotEqual(code, 0)
         self.assertEqual(account.world["domains"], {SITE: WEB, ACCOUNT: API})
         entry = account.open_entry()
-        self.stops(account, "did not finish")
+        self.stops(account, "the journal shows no close for it")
         self.passes(account, f"resume of run {entry['run']}", ready=False, CORE_API_RELEASE_RESUME=entry["run"])
 
     def test_a_deployed_pair_without_a_closed_release_does_not_clear_consumers(self):
@@ -2005,7 +2107,7 @@ class InspectionJournalTest(unittest.TestCase):
         code, out, _ = self.journal_step(account, "read")
         self.assertEqual(code, 0)
         self.assertEqual(json.loads(json.loads(out.splitlines()[0])["RELEASE_JOURNAL"]), json.loads(account.journal()))
-        self.stops(account, "did not finish", CORE_API_D1_ID=entry["db"])
+        self.stops(account, "the journal shows no close for it", CORE_API_D1_ID=entry["db"])
         for main, fail, why in (("def", "", "main has moved"), ("abc", "HTTP 403", "HTTP 403")):
             with self.subTest(why=why):
                 code, out, error = self.journal_step(account, "read", main, fail)
