@@ -31,6 +31,7 @@ SITE = "site.example.test"
 ACCOUNT = tomllib.loads((ROOT / "workers/api/wrangler.toml").read_text())["env"]["production"]["routes"][0]["pattern"]
 DB = "11111111-2222-4333-8444-555555555555"
 OTHER = "aaaaaaaa-2222-4333-8444-555555555555"
+RUNS = "https://api.github.com/repos/owner/repo/actions/runs"
 FIRST_WRITES = ["web upload", "create database", "migrate to 14", "api publish", "attach api", "web upload",
                 "attach web"]
 UPGRADE_WRITES = ["migrate to 14", "api publish", "web upload"]
@@ -207,7 +208,8 @@ class Account:
                  {"name": "Publish the release", "conclusion": publish, "started_at": f"{at}:20Z"}]
         job = {"status": "completed", "conclusion": "success" if publish == "success" else "failure",
                "created_at": f"{at}:01Z", "started_at": f"{at}:04Z", "completed_at": f"{at}:40Z",
-               "runner_id": 7, "runner_name": "GitHub Actions 7", "steps": steps}
+               "runner_id": 7, "runner_name": "GitHub Actions 7", "steps": steps, "id": 9000 + len(self.tried),
+               "run_id": self.run, "run_attempt": attempt, "run_url": f"{RUNS}/{self.run}"}
         created = next((tried["created_at"] for tried in self.tried if tried["run"] == self.run), f"{at}:00Z")
         self.tried.append({"run": self.run, "attempt": attempt, "status": "completed", "created_at": created,
                            "run_started_at": f"{at}:00Z", "updated_at": f"{at}:50Z", "jobs": [job]})
@@ -237,12 +239,17 @@ class Account:
 
     def actions(self):
         """GitHub's answers about the workflow's runs. A rerun changes its run's row and leaves it in its old place. A run
-        ends as its one job does."""
+        ends as its one job does. A test puts what a row says otherwise in the attempt's "row"."""
+        def before(tried):
+            return f"{RUNS}/{tried['run']}/attempts/{tried['attempt'] - 1}" if (tried["attempt"] or 1) > 1 else None
+
         runs = {tried["run"]: {"id": tried["run"], "run_attempt": tried["attempt"], "status": tried["status"],
+                               "path": ".github/workflows/deploy-production.yml", "url": f"{RUNS}/{tried['run']}",
+                               "previous_attempt_url": before(tried),
                                "conclusion": tried.get("conclusion", next(
                                    (job.get("conclusion") for job in tried["jobs"]), None)),
                                "created_at": tried["created_at"], "run_started_at": tried["run_started_at"],
-                               "updated_at": tried["updated_at"]}
+                               "updated_at": tried["updated_at"]} | tried.get("row", {})
                 for tried in self.tried}
         jobs = {f"{tried['run']} {tried['attempt']}": tried["jobs"] for tried in self.tried}
         return {"runs": list(runs.values())[::-1], "jobs": jobs}
@@ -2495,7 +2502,6 @@ class InspectionJournalTest(unittest.TestCase):
                 ("the step has no end", step(conclusion=None), f"{unsettled}101 attempt 1"),
                 ("the step has no start", step(started_at=None), f"{unread}a readable time)"),
                 ("the run has no date", last(lambda tried: tried.update(updated_at=None)), f"{unread}a readable time)"),
-                ("the run has no attempts", last(lambda tried: tried.update(attempt=None)), f"{unread}an attempt number)"),
                 ("another version of the workflow", rerun_of_another_workflow_version, f"{unsettled}100 attempt 2"),
                 ("two at once", at_the_same_time, unsettled)):
             with self.subTest(case=case):
@@ -2543,7 +2549,7 @@ class InspectionJournalTest(unittest.TestCase):
             tried["jobs"][0]["steps"] *= 2
 
         def two_jobs(tried):
-            tried["jobs"].append(dict(tried["jobs"][0], steps=[], conclusion="skipped"))
+            tried["jobs"].append(dict(tried["jobs"][0], id=9999, steps=[], conclusion="skipped"))
 
         def run(**values):
             return lambda tried: tried.update(values)
@@ -2635,6 +2641,125 @@ class InspectionJournalTest(unittest.TestCase):
         runners["null"](account.tried[-1])
         self.back_by_hand(account, before)
         self.fixes_forward(account, self.refuses(account, reason))
+
+    # How the inspection says that a record is not the one it asked for.
+    STRANGE_JOB = "GitHub Actions could not be read (its job for run {} attempt {} does not name that run and attempt"
+    STRANGE_RUN = "GitHub Actions could not be read (its record of run "
+
+    def test_a_job_of_the_next_attempt_never_hides_a_migration(self):
+        """Run 102 migrates and stops, its rerun is refused at planning, and the journal's list lacks what the first attempt
+        recorded. GitHub Actions gives the rerun's job for both attempts, as it is or with some of its numbers changed, or a
+        job that is older than the run."""
+        account = self.account(live=True)
+        before = self.pair(account)
+        self.attempt(account)
+        self.attempt(account, "api-publish")
+        account.statuses.pop()
+        account.starts()
+        hidden = 'run 102 attempt 1 was the last to begin "Publish the release", and the newest journal'
+        self.refuses(account, hidden)
+        world, own = json.dumps(account.world), account.tried[-2]["jobs"]
+        unsettled = "GitHub Actions does not show whether run 102 attempt 1 was the last to begin"
+        renamed = {"run_attempt": 1, "id": 9999}
+        for case, values, reason in (
+                ("as it is", {}, self.STRANGE_JOB.format(102, 1)),
+                ("under this attempt's number", {"run_attempt": 1}, self.STRANGE_JOB.format(102, 1)),
+                ("under this attempt's number and another job's", renamed, unsettled),
+                ("so, and created before the run", renamed | {
+                    "created_at": "2026-01-02T00:00:01Z", "completed_at": "2026-01-02T00:02:40Z"}, unsettled),
+                ("so, and ended before the run", renamed | {"completed_at": "2026-01-02T00:00:40Z"}, unsettled)):
+            with self.subTest(case=case):
+                account.tried[-2]["jobs"] = [account.tried[-1]["jobs"][0] | values]
+                self.refuses(account, reason)
+                self.back_by_hand(account, before)
+                self.refuses(account, reason)
+                account.world = json.loads(world)
+                account.tried[-2]["jobs"] = own
+                self.refuses(account, hidden)
+        account.tried[-2]["jobs"] = account.tried[-1]["jobs"]
+        self.fixes_forward(account, self.refuses(account, self.STRANGE_JOB.format(102, 1)))
+
+    def test_a_job_of_the_attempt_before_never_hides_a_migration(self):
+        """Run 102 is refused at planning or cancelled in the queue, its rerun migrates and stops, and the journal's list lacks
+        what the rerun recorded. GitHub Actions gives the first attempt's job for the rerun, with the rerun's numbers."""
+        for end in (lambda tried: None, Account.never_started):
+            with self.subTest(never_started=end is Account.never_started):
+                account = self.account(live=True)
+                self.attempt(account)
+                listed = list(account.statuses)
+                account.run = 102
+                end(account.starts())
+                self.rerun(account, 102, "migrate")
+                account.statuses = listed
+                self.refuses(account, 'run 102 attempt 2 was the last to begin "Publish the release", and the newest')
+                account.tried[-1]["jobs"] = [account.tried[-2]["jobs"][0] | {"run_attempt": 2, "id": 9999}]
+                self.refuses(account, "GitHub Actions does not show whether run 102 attempt 2 was the last to begin")
+
+    def test_a_record_counts_only_for_the_run_and_attempt_that_it_names(self):
+        """Nothing is missing from the journal. An upgrade completes and its rerun is refused at planning or cancelled in the
+        queue, so going back is right. Then one record does not name the run or the attempt that it was asked for."""
+        def lacks(field):
+            return lambda record: record.pop(field)
+
+        def says(**values):
+            return lambda record: record.update(values)
+
+        job = {
+            "no job ID": lacks("id"), "a null job ID": says(id=None), "the other attempt's job ID": says(id=9001),
+            "no run": lacks("run_id"), "a null run": says(run_id=None), "another run": says(run_id=100),
+            "a run as text": says(run_id="101"), "no attempt": lacks("run_attempt"), "a null attempt": says(run_attempt=None),
+            "the attempt before": says(run_attempt=1), "the attempt after": says(run_attempt=3),
+            "an attempt as text": says(run_attempt="2"), "no link to its run": lacks("run_url"),
+            "a link to another run": says(run_url=f"{RUNS}/100"),
+        }
+        row = {
+            "no run": {"id": None}, "a run as text": {"id": "101"}, "another run": {"id": 102},
+            "a run that is listed": {"id": 100, "run_attempt": 1, "url": f"{RUNS}/100", "previous_attempt_url": None},
+            "no attempt": {"run_attempt": None}, "attempt zero": {"run_attempt": 0, "previous_attempt_url": None}, "the attempt before": {"run_attempt": 1},
+            "the attempt after": {"run_attempt": 3}, "an attempt as text": {"run_attempt": "2"},
+            "no link": {"url": None}, "a link to another run": {"url": f"{RUNS}/100"},
+            "no attempt before it": {"previous_attempt_url": None},
+            "another run's attempt before it": {"previous_attempt_url": f"{RUNS}/100/attempts/1"},
+            "no workflow": {"path": None}, "another workflow": {"path": ".github/workflows/ci.yml"},
+        }
+        for end, cases in ((lambda tried: None, [(2, case) for case in job] + [(1, "no run"), (1, "another run")]),
+                           (Account.never_started, [(2, "no run"), (2, "no attempt"), (2, "the attempt before")])):
+            account = self.account(live=True)
+            before = self.pair(account)
+            self.attempt(account)
+            end(account.starts())
+            self.assertEqual(self.named(self.passes(account, "upgrade release", ready=True)), before)
+            whole = json.dumps(account.tried)
+            for attempt, case in cases:
+                with self.subTest(never_started=end is Account.never_started, job_of_attempt=attempt, names=case):
+                    job[case](account.tried[attempt - 3]["jobs"][0])
+                    # Attempts are read from the newest, so a job ID that both have is found at the older one.
+                    found = 1 if case == "the other attempt's job ID" else attempt
+                    self.refuses(account, self.STRANGE_JOB.format(101, found))
+                    account.tried = json.loads(whole)
+            for case, values in row.items() if end is not Account.never_started else ():
+                with self.subTest(run_names=case):
+                    account.tried[-1]["row"] = values
+                    self.refuses(account, self.STRANGE_RUN)
+                    account.tried = json.loads(whole)
+            account.tried[-1]["row"] = {"path": ".github/workflows/deploy-production.yml@main"}
+            self.assertEqual(self.follow(account, self.passes(account, "upgrade release", ready=True)), before)
+
+    def test_a_record_of_another_attempt_in_one_of_the_two_reads_reports_nothing(self):
+        account = self.account(live=True)
+        self.attempt(account)
+        account.starts()
+        whole = json.dumps(account.tried)
+
+        def mismatch(account):
+            account.tried[-1]["jobs"][0]["run_attempt"] = 1
+
+        def restored(account):
+            account.tried = json.loads(whole)
+
+        self.stops(account, "changed during the inspection", before_recheck=mismatch)
+        self.stops(account, "changed during the inspection", before_recheck=restored)
+        self.passes(account, "upgrade release", ready=True)
 
     def test_attempts_that_overlap_have_no_proven_order(self):
         """`Deploy production` runs one job at a time. An attempt that ended after the last one began contradicts that."""
