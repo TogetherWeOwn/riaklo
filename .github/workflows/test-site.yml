@@ -68,7 +68,7 @@ jobs:
               fi
               gh api "repos/$GITHUB_REPOSITORY/pulls/$pr" |
                 jq -e --arg sha "$revision" '.state == "open" and .head.sha == $sha and .base.ref == "main"'
-              artifact=web-test-site
+              artifact="web-test-site-$pr"
               ;;
             *) exit 2 ;;
           esac
