@@ -59,10 +59,10 @@ const journal = require(file);
 
 JOURNAL_STEP = """
 const [file, action, saved, main, fail, actions] = process.argv.slice(1);
-const { runs, jobs, unreadable } = JSON.parse(actions);
-const listed = (rows) => {
+const { runs, jobs, unlisted = {}, unreadable } = JSON.parse(actions);
+const listed = (rows, name) => {
   if (unreadable) throw new Error(unreadable);
-  return rows;
+  return Object.assign(rows, { total_count: rows.length + (unlisted[name] ?? 0) });
 };
 const github = {
   rest: {
@@ -74,11 +74,12 @@ const github = {
       },
     },
     actions: {
-      listWorkflowRuns: ({ workflow_id }) => listed(workflow_id === "deploy-production.yml" ? runs : []),
-      listJobsForWorkflowRunAttempt: ({ run_id, attempt_number }) => listed(jobs[`${run_id} ${attempt_number}`]),
+      listWorkflowRuns: ({ workflow_id }) => listed(workflow_id === "deploy-production.yml" ? runs : [], "runs"),
+      listJobsForWorkflowRunAttempt: ({ run_id, attempt_number }) =>
+        listed(jobs[`${run_id} ${attempt_number}`], `${run_id} ${attempt_number}`),
     },
   },
-  paginate: async (method, params) => method(params),
+  paginate: async (method, params, map = ({ data }) => data) => map({ data: method(params) }),
 };
 const core = { exportVariable: (name, value) => console.log(JSON.stringify({ [name]: value })) };
 require(file)[action]({ github, context: { repo: { owner: "o", repo: "r" }, sha: "abc" }, core })
@@ -200,16 +201,34 @@ class Account:
         ends."""
         attempt = 1 + sum(tried["run"] == self.run for tried in self.tried)
         at = f"2026-01-02T{len(self.tried) // 60:02}:{len(self.tried) % 60:02}"
-        steps = [{"name": "Plan the release and build", "conclusion": "success", "started_at": f"{at}:10Z"},
+        planned, opened = ("failure", "skipped") if publish == "skipped" else ("success", "success")
+        steps = [{"name": "Plan the release and build", "conclusion": planned, "started_at": f"{at}:10Z"},
+                 {"name": "Open the release in the journal", "conclusion": opened, "started_at": f"{at}:15Z"},
                  {"name": "Publish the release", "conclusion": publish, "started_at": f"{at}:20Z"}]
-        self.tried.append({"run": self.run, "attempt": attempt, "status": "completed", "updated_at": f"{at}:50Z",
-                           "jobs": [{"runner_id": 7, "completed_at": f"{at}:40Z", "steps": steps}]})
+        job = {"status": "completed", "conclusion": "success" if publish == "success" else "failure",
+               "created_at": f"{at}:01Z", "started_at": f"{at}:04Z", "completed_at": f"{at}:40Z",
+               "runner_id": 7, "runner_name": "GitHub Actions 7", "steps": steps}
+        created = next((tried["created_at"] for tried in self.tried if tried["run"] == self.run), f"{at}:00Z")
+        self.tried.append({"run": self.run, "attempt": attempt, "status": "completed", "created_at": created,
+                           "run_started_at": f"{at}:00Z", "updated_at": f"{at}:50Z", "jobs": [job]})
         return self.tried[-1]
+
+    @staticmethod
+    def never_started(tried, conclusion="cancelled"):
+        """GitHub's record of a job that no runner took. It gives the time of its creation as its start."""
+        job = tried["jobs"][0]
+        job.update(conclusion=conclusion, started_at=job["created_at"], runner_id=0, runner_name="", steps=[])
+
+    @staticmethod
+    def startup_failure(tried):
+        """GitHub's record of a run whose workflow file it could not use."""
+        tried.update(conclusion="startup_failure", jobs=[])
 
     @staticmethod
     def publishing(tried):
         """The step of an attempt that publishes, or one that never began when no job of it ran."""
-        return next((job["steps"][1] for job in tried["jobs"] if job["steps"]), {"conclusion": "skipped"})
+        return next((step for job in tried["jobs"] for step in job.get("steps", [])
+                     if step["name"] == "Publish the release"), {"conclusion": "skipped"})
 
     def published_last(self):
         """The attempt that an operator finds in GitHub Actions as the last whose publish step began."""
@@ -217,9 +236,14 @@ class Account:
                    key=lambda tried: self.publishing(tried)["started_at"])
 
     def actions(self):
-        """GitHub's answers about the workflow's runs. A rerun changes its run's row and leaves it in its old place."""
+        """GitHub's answers about the workflow's runs. A rerun changes its run's row and leaves it in its old place. A run
+        ends as its one job does."""
         runs = {tried["run"]: {"id": tried["run"], "run_attempt": tried["attempt"], "status": tried["status"],
-                               "updated_at": tried["updated_at"]} for tried in self.tried}
+                               "conclusion": tried.get("conclusion", next(
+                                   (job.get("conclusion") for job in tried["jobs"]), None)),
+                               "created_at": tried["created_at"], "run_started_at": tried["run_started_at"],
+                               "updated_at": tried["updated_at"]}
+                for tried in self.tried}
         jobs = {f"{tried['run']} {tried['attempt']}": tried["jobs"] for tried in self.tried}
         return {"runs": list(runs.values())[::-1], "jobs": jobs}
 
@@ -271,6 +295,8 @@ class Account:
         code, output = self.phase("build", **env)
         if code:
             return code, output
+        plan, opening, _ = tried["jobs"][0]["steps"]
+        plan["conclusion"], opening["conclusion"] = "success", "failure" if lost[0] == "open" else "success"
         journal = self.journal()
         self.record("open", lost[1] if lost[0] == "open" else "")
         if lost[0] == "open":
@@ -280,6 +306,7 @@ class Account:
         code, output = self.command(
             ["bash", "scripts/release-deploy.sh", "publish"], RELEASE_JOURNAL=journal, **env)
         self.publishing(tried)["conclusion"] = "failure" if code else "success"
+        tried["jobs"][0]["conclusion"] = "failure" if code or lost[0] else "success"
         self.record("remember")
         if not code:
             self.record("close", lost[1])
@@ -1632,6 +1659,16 @@ class ReleaseFlowTest(unittest.TestCase):
                  "release-deploy.sh publish", "release-journal.cjs').remember(", "release-journal.cjs').close("]
         self.assertEqual(sorted(order, key=steps.index), order)
 
+    def test_the_workflow_has_the_one_job_and_the_steps_that_the_inspection_reads(self):
+        """GitHub Actions gives an attempt's steps by these names, as the account above does."""
+        workflow = (ROOT / ".github/workflows/deploy-production.yml").read_text()
+        self.assertEqual(re.findall(r"^  (\w+):$", workflow.split("\njobs:\n")[1], re.M), ["deploy_production"])
+        for name, runs in (("Publish the release", "release-deploy.sh publish"),
+                           ("Close the release and publish the deploy commit status", "release-journal.cjs').close(")):
+            step = workflow.split(f"      - name: {name}\n")[1].split("      - name: ")[0]
+            self.assertIn(runs, step)
+            self.assertNotIn("if:", step)
+
     def test_inspection_sends_only_reads_and_names_every_blank_setting(self):
         inspect = ["python3", "-B", ".github/scripts/deploy_core_api.py", "--preflight"]
         account = self.account(live=True)
@@ -2050,7 +2087,6 @@ class InspectionJournalTest(unittest.TestCase):
         self.assertEqual(self.named(self.stops(account, "does not name one database for every release")), [])
 
     def test_an_upgrade_goes_back_to_the_completed_release_before_it(self):
-        self.assertIn("- name: Publish the release\n", (ROOT / ".github/workflows/deploy-production.yml").read_text())
         self.goes_back(["api-smoke"], ["web-smoke"], [""])
 
     def test_a_resumed_upgrade_goes_back_to_the_completed_release_before_it(self):
@@ -2324,20 +2360,23 @@ class InspectionJournalTest(unittest.TestCase):
                 self.fixes_forward(account, output)
 
     def test_an_attempt_that_never_began_publishing_stops_nothing(self):
-        """A merge that a release refuses, a run cancelled in the queue and a run the job condition skips change nothing,
-        whether they are new or reruns."""
-        def refused(tried):
-            pass
+        """A merge that a release refuses, a run cancelled in the queue, one the job condition skips and one whose workflow
+        file GitHub could not use change nothing, whether they are new or reruns."""
+        def job(**values):
+            return lambda tried: tried["jobs"][0].update(values)
 
-        def queued(tried):
-            tried["jobs"][0].update(runner_id=0, steps=[])
-
-        def without_jobs(tried):
-            tried["jobs"].clear()
+        def skipped_job(**values):
+            return lambda tried: (Account.never_started(tried, "skipped"), tried["jobs"][0].update(values))
 
         for run in (102, 101, 100):
-            for end in (refused, queued, without_jobs):
-                with self.subTest(run=run, end=end.__name__):
+            for case, end in (
+                    ("refused", job()),
+                    ("cancelled before it published", job(conclusion="cancelled")),
+                    ("refused, and GitHub names no runner", job(runner_id=None, runner_name=None)),
+                    ("cancelled in the queue", Account.never_started),
+                    ("the job condition skips it", skipped_job(runner_id=None, runner_name=None)),
+                    ("the workflow file is not usable", Account.startup_failure)):
+                with self.subTest(run=run, case=case):
                     account = self.account(live=True)
                     before = self.pair(account)
                     self.attempt(account)
@@ -2362,7 +2401,7 @@ class InspectionJournalTest(unittest.TestCase):
                 self.assertIn("Last attempt to begin publishing: run 101 attempt 1.", output)
                 self.assertEqual(self.follow(account, output), before)
                 # GitHub Actions shows no publish step of an attempt that the journal lists later, so one source is wrong.
-                account.tried[-1]["jobs"][0].update(runner_id=0, steps=[])
+                Account.never_started(account.tried[-1])
                 attempt = account.tried[-1]["attempt"]
                 self.refuses(account, f"the journal lists run {run} attempt {attempt} after run 101 attempt 1")
 
@@ -2452,6 +2491,7 @@ class InspectionJournalTest(unittest.TestCase):
                 ("not ended", last(lambda tried: tried.update(status="in_progress")),
                  "run 101 attempt 1 of `Deploy production` has not ended. Inspect again once it has"),
                 ("the steps are gone", last(lambda tried: tried["jobs"][0].update(steps=[])), f"{unsettled}101 attempt 1"),
+                ("the jobs are gone", last(lambda tried: tried["jobs"].clear()), f"{unsettled}101 attempt 1"),
                 ("the step has no end", step(conclusion=None), f"{unsettled}101 attempt 1"),
                 ("the step has no start", step(started_at=None), f"{unread}a readable time)"),
                 ("the run has no date", last(lambda tried: tried.update(updated_at=None)), f"{unread}a readable time)"),
@@ -2475,6 +2515,135 @@ class InspectionJournalTest(unittest.TestCase):
         Account.publishing(account.tried[0])["name"] = "Deploy production"
         self.attempt(account)
         self.assertEqual(self.follow(account, self.passes(account, "upgrade release", ready=True)), before)
+
+    def test_only_proof_that_an_attempt_never_published_clears_it(self):
+        """Run 102 migrates and stops, and the journal's list lacks its entry. Whatever GitHub Actions leaves out of that
+        attempt's record, or contradicts in it, the inspection does not take the attempt for one that never published."""
+        def job(*lacks, **values):
+            def change(tried):
+                tried["jobs"][0].update(values)
+                for field in lacks:
+                    del tried["jobs"][0][field]
+            return change
+
+        def steps(*lacks, then=None, **publish):
+            """The job's steps without some, with another end of the one that publishes, and with one more after it."""
+            def change(tried):
+                job = tried["jobs"][0]
+                Account.publishing(tried).update(publish)
+                job["steps"] = [step for at, step in enumerate(job["steps"]) if at not in lacks]
+                if then:
+                    job["steps"].append(dict(job["steps"][0], name=then[0], conclusion=then[1]))
+            return change
+
+        def never_started(*lacks, **values):
+            return lambda tried: (Account.never_started(tried), job(*lacks, **values)(tried))
+
+        def twice(tried):
+            tried["jobs"][0]["steps"] *= 2
+
+        def two_jobs(tried):
+            tried["jobs"].append(dict(tried["jobs"][0], steps=[], conclusion="skipped"))
+
+        def run(**values):
+            return lambda tried: tried.update(values)
+
+        def both(*changes):
+            return lambda tried: [change(tried) for change in changes]
+
+        plan = [{"name": "Plan the release and build", "conclusion": "success", "started_at": "2026-01-02T00:02:10Z"}]
+        skipped = steps(conclusion="skipped")
+        never_published = both(skipped, job(conclusion="cancelled"))
+        runners = {"named": job(), "null": job(runner_id=None, runner_name=None), "zero": job(runner_id=0, runner_name=""),
+                   "absent": job("runner_id", "runner_name")}
+        cases = {
+            "the publish step is missing": steps(2),
+            "and the job was cancelled": both(steps(2), job(conclusion="cancelled")),
+            "and the job was skipped": both(steps(2), job(conclusion="skipped")),
+            "every step is missing": steps(0, 1, 2),
+            "and the job was cancelled after it started": both(steps(0, 1, 2), job(conclusion="cancelled")),
+            "the steps are not given": job("steps", conclusion="cancelled"),
+            "the publish step is listed twice": twice,
+            "skipped, but the job succeeded": both(skipped, job(conclusion="success")),
+            "skipped, but no step before it failed": skipped,
+            "skipped, but the job has no end": both(skipped, job(conclusion=None)),
+            "skipped, but the job has not ended": both(never_published, job(status="in_progress")),
+            "skipped, but only a later step failed": steps(conclusion="skipped", then=("Clean up", "failure")),
+            "skipped, but the release closed": both(
+                steps(conclusion="skipped", then=("Close the release and publish the deploy commit status", "success")),
+                job(conclusion="cancelled")),
+            "skipped, but there is another job": both(never_published, two_jobs),
+            "never started, but a step ran": never_started(steps=plan),
+            "never started, but without steps": never_started("steps"),
+            "never started, but failed": never_started(conclusion="failure"),
+            "never started, but succeeded": never_started(conclusion="success"),
+            "never started, but later than it was created": never_started(started_at="2026-01-02T00:02:02Z"),
+            "never started, but no start": never_started("started_at"),
+            "never started, but no creation": never_started("created_at"),
+            "never started, but neither time": never_started("started_at", "created_at"),
+            "began after its job ended": steps(started_at="2026-01-02T00:02:45Z"),
+            "its job ended before the run started": both(
+                steps(started_at="2026-01-02T00:00:20Z"), job(completed_at="2026-01-02T00:00:40Z")),
+        }
+        checks = [(f"{case}, runner {runner}", both(change, known))
+                  for case, change in cases.items() for runner, known in runners.items()
+                  if runner in ("named", "null") or case in ("the publish step is missing", "every step is missing")]
+        checks += [
+            ("never started, but a runner has a number", never_started(runner_id=7)),
+            ("never started, but a runner has a name", never_started(runner_name="GitHub Actions 7")),
+            ("no job of a cancelled run", run(conclusion="cancelled", jobs=[])),
+            ("no job of a failed run", run(conclusion="failure", jobs=[])),
+            ("no job and no end of the run", run(jobs=[])),
+            ("a job of a run that did not start", run(conclusion="startup_failure")),
+            ("never started, but the run failed", both(never_started(), run(conclusion="failure"))),
+            ("the run was updated before it started", run(updated_at="2026-01-02T00:01:15Z")),
+            ("the run started before it was created", run(run_started_at="2026-01-02T00:00:00Z",
+                                                          updated_at="2026-01-02T00:00:50Z")),
+        ]
+        account = self.account(live=True)
+        before = self.pair(account)
+        self.attempt(account)
+        middle = self.pair(account)
+        self.attempt(account, "api-publish")
+        self.assertEqual(self.pair(account), middle)
+        account.statuses.pop()
+        world, tried = json.dumps(account.world), json.dumps(account.tried)
+        reason = "GitHub Actions does not show whether run 102 attempt 1 was the last to begin"
+        for case, change in checks:
+            with self.subTest(case=case):
+                account.tried = json.loads(tried)
+                change(account.tried[-1])
+                self.refuses(account, reason)
+        # The lists themselves can be short. GitHub gives the number of rows that it has.
+        for case, name in (("runs", "runs"), ("jobs of the attempt", "102 1")):
+            with self.subTest(list_lacks_one_of_its=case):
+                account.tried = json.loads(tried)
+                whole = Account.actions(account)
+                if name == "runs":
+                    whole["runs"] = whole["runs"][1:]
+                else:
+                    whole["jobs"][name] = []
+                with mock.patch.object(Account, "actions", lambda _, whole=whole, name=name: whole | {"unlisted": {name: 1}}):
+                    output = self.refuses(account, "GitHub Actions could not be read (it listed ")
+                    self.back_by_hand(account, before)
+                    self.refuses(account, "GitHub Actions could not be read (it listed ")
+                account.world = json.loads(world)
+                self.assertIn("Inspect again", output)
+        # Going back by hand clears nothing either. A fix released forward does.
+        account.tried = json.loads(tried)
+        steps(2)(account.tried[-1])
+        runners["null"](account.tried[-1])
+        self.back_by_hand(account, before)
+        self.fixes_forward(account, self.refuses(account, reason))
+
+    def test_attempts_that_overlap_have_no_proven_order(self):
+        """`Deploy production` runs one job at a time. An attempt that ended after the last one began contradicts that."""
+        account = self.account(live=True)
+        self.attempt(account)
+        began = Account.publishing(account.tried[1])["started_at"]
+        account.tried[0]["updated_at"] = account.tried[0]["jobs"][0]["completed_at"] = began
+        self.fixes_forward(account, self.refuses(
+            account, "GitHub Actions does not show whether run 101 attempt 1 was the last to begin"))
 
     def test_unreadable_github_actions_stop_only_the_rollback_and_consumers(self):
         """A release goes on without them. Once they are readable again, the inspection names what it did before."""
