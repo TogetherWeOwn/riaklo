@@ -3,7 +3,7 @@
 — Effective {LEGAL_EFFECTIVE_DATE}
 
 ## 1. Who we are and this agreement
-{APP_NAME} is provided by TWO Gaming LLC, a Texas limited liability company, 709 Stewart St, Killeen, TX 76541, USA ("{APP_NAME}", "we"). Contact: {SUPPORT_EMAIL}. These Terms and our [Privacy Policy](/legal/privacy) make up the whole agreement between you and us. Once they are published, the Billing Terms (§7) are part of it too. You accept these Terms when you create an account. We record which version you accepted and when.
+{APP_NAME} is provided by TWO Gaming LLC, a Texas limited liability company ("{APP_NAME}", "we"). Contact: {SUPPORT_EMAIL}. These Terms and our [Privacy Policy](/legal/privacy) make up the whole agreement between you and us. Once they are published, the Billing Terms (§7) are part of it too. You accept these Terms when you create an account. We record which version you accepted and when.
 
 ## 2. The service
 {APP_NAME} is a set of apps you use with one {APP_NAME} account. The first app is {APP_NAME} Drive (drive.riaklo.com), for storing, organising and sharing files. Features and limits are described in the apps and on our website. We may improve or change features. If we end the service or materially reduce it, we will tell you at least 30 days ahead and give you time to download your files.
@@ -88,4 +88,4 @@ These Terms are governed by the laws of the State of Texas and applicable United
 ## 14. General
 Neither side is responsible for delays caused by events beyond its reasonable control. You may not transfer this agreement without our consent. We may transfer it to a company that takes over {APP_NAME}, and we will tell you if we do. If part of these Terms is invalid, the rest still applies. Not enforcing a right is not giving it up.
 
-**Notices.** We send notices to the email address on your account. Send notices to us at {SUPPORT_EMAIL}. Formal legal notices (such as legal process) go by mail to TWO Gaming LLC, 709 Stewart St, Killeen, TX 76541, USA.
+**Notices.** We send notices to the email address on your account. Send notices under these Terms to {SUPPORT_EMAIL}, unless these Terms specify another method. Service of process is governed by applicable law.
