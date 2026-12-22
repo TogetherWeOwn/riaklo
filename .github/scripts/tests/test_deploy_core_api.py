@@ -1945,6 +1945,223 @@ class InspectionJournalTest(unittest.TestCase):
             entry["description"] = f"db={DB} web=none api=none"
         self.takes_nothing_down(self.passes(account, self.OPEN.format(run), ready=False, CORE_API_RELEASE_RESUME=run))
 
+    @staticmethod
+    def named(text):
+        """The rollback commands in a text, as (service, version) in order."""
+        return [(service, version) for version, service in re.findall(r"wrangler rollback (\S+) --name ([\w-]+)", text)]
+
+    def attempt(self, account, fault=""):
+        """One release, or a resume when an entry is open. Returns what it wrote to its log and job summary."""
+        summary = account.tree / "release-summary.md"
+        summary.unlink(missing_ok=True)
+        opened = account.open_entry()
+        code, output = account.release(FAULT=fault, GITHUB_STEP_SUMMARY=str(summary),
+                                       CORE_API_RELEASE_RESUME=opened["run"] if opened else "")
+        self.assertEqual(bool(code), bool(fault), output)
+        return output + summary.read_text()
+
+    @staticmethod
+    def pair(account):
+        """What a rollback to the release that serves now names, the API first."""
+        return [(service, account.world["workers"][service]["version"]) for service in (API, WEB)]
+
+    def seen(self, account, **env):
+        """An inspection of the account's journal as it lists it, told to resume whatever entry that shows."""
+        opened = account.open_entry()
+        return self.inspect(account, CORE_API_RELEASE_RESUME=opened["run"] if opened else "", **env)
+
+    def test_only_an_inspection_names_what_to_roll_back_to(self):
+        """An upgrade fails its API smoke check, so the old web and the failed API serve. The resume records that pair
+        and completes. No text of either run may name it, or any other pair, to roll back to."""
+        account = self.account(live=True)
+        for fault in ("api-smoke", ""):
+            self.assertEqual(self.named(self.attempt(account, fault)), [])
+            if fault:
+                failed = account.world["workers"][API]["version"]
+                refusal = self.stops(account, "the journal shows no close for it")
+                self.assertNotRegex(refusal, "web-old|api-old|" + failed)
+        self.assertIn(f"web=web-old api={failed}", account.statuses[-2]["description"])
+        whole = account.statuses
+        for lacks in (None, 2, 3):
+            with self.subTest(list_lacks=lacks):
+                account.statuses = [status for at, status in enumerate(whole) if at != lacks]
+                output = self.passes(account, "upgrade release", ready=True)
+                self.assertEqual(self.named(output), [(API, "api-old"), (WEB, "web-old")])
+                self.assertNotIn(failed, output)
+        account.statuses = [*whole[:2], whole[4]]
+        self.assertEqual(self.named(self.stops(account, "does not name one database for every release")), [])
+
+    def test_an_upgrade_goes_back_to_the_completed_release_before_it(self):
+        self.goes_back(["api-smoke"], ["web-smoke"], [""])
+
+    def test_a_resumed_upgrade_goes_back_to_the_completed_release_before_it(self):
+        self.goes_back(["api-smoke", "web-smoke"], ["api-publish", "api-smoke", "web-smoke", ""])
+
+    def test_a_later_upgrade_goes_back_to_the_completed_release_before_it(self):
+        self.goes_back(["", "api-smoke"], ["", "web-smoke", "api-smoke"])
+
+    def goes_back(self, *cases):
+        """Each step of a case is one attempt and its fault, and a blank one completes. Whatever one status the list
+        lacks, the inspection names the last completed release before this one or names nothing."""
+        for steps in cases:
+            with self.subTest(attempts=steps):
+                account = self.account(live=True)
+                before = after = self.pair(account)
+                for fault in steps:
+                    if not account.open_entry():
+                        before = after
+                    self.attempt(account, fault)
+                    after = self.pair(account)
+                whole = account.statuses
+                for lacks in range(len(whole)):
+                    account.statuses = whole[:lacks] + whole[lacks + 1:]
+                    self.assertIn(self.named(self.seen(account)[1]), ([], before), f"without {whole[lacks]}")
+                account.statuses = whole
+                code, output = self.seen(account)
+                self.assertEqual((code, self.named(output)), (0, before), output)
+                # Half a rollback names the same pair, and a whole one leaves nothing further to go back to.
+                for service, version in before:
+                    if account.world["workers"][service]["version"] != version:
+                        self.assertEqual(self.named(self.seen(account)[1]), before)
+                    serve(account.world, service, version, **kept(account.world["workers"][service]))
+                code, output = self.seen(account)
+                self.assertEqual((code, self.named(output)), (0, []), output)
+                self.assertIn("both Workers already run", output)
+                self.assertIn(f"Consumer ready: {'no' if account.open_entry() else 'yes'}", output)
+                # The next attempt completes, and what it can go back to is still that release.
+                self.attempt(account)
+                self.assertEqual(self.named(self.passes(account, "upgrade release", ready=True)), before)
+
+    def test_a_failed_migration_leaves_nothing_to_roll_back(self):
+        account = self.account(live=True)
+        self.attempt(account, "migrate")
+        code, output = self.seen(account)
+        self.assertEqual((code, self.named(output)), (0, []), output)
+        self.assertIn("both Workers already run what run 100 left", output)
+
+    def test_a_first_release_names_nothing_to_roll_back_to(self):
+        for steps in (["api-smoke"], ["web-smoke"], [""], ["api-smoke", "web-smoke", ""]):
+            with self.subTest(attempts=steps):
+                account = self.account()
+                for fault in steps:
+                    self.assertEqual(self.named(self.attempt(account, fault)), [])
+                code, output = self.seen(account)
+                self.assertEqual((code, self.named(output)), (0, []), output)
+                self.assertIn("Run no rollback", output)
+
+    def test_a_rollback_without_proof_names_nothing(self):
+        """The old pair stays deployed and recorded in every case, and one thing about it is missing or conflicts."""
+        def linked(at, change):
+            def edit(account):
+                account.statuses[at]["target_url"] = change(account.statuses[at]["target_url"])
+            return edit
+
+        def hidden(*lacks):
+            def edit(account):
+                account.statuses = [status for at, status in enumerate(account.statuses) if at not in lacks]
+            return edit
+
+        def deployed(account):
+            for version in ("by-hand", "by-hand-again"):
+                serve(account.world, API, version, **kept(account.world["workers"][API]))
+
+        def gone(account):
+            account.world["deployed"][WEB] = [
+                row for row in account.world["deployed"][WEB] if row["versions"][0]["version_id"] != "web-old"]
+
+        def earlier(account, link):
+            """An older completed release of the same database whose close has this link."""
+            rows = [account.statuses[0], dict(account.statuses[1], target_url=link), *account.statuses]
+            account.statuses = [dict(row, id=n) for n, row in enumerate(rows)]
+
+        def again(name, value):
+            return lambda account: earlier(account, f"https://example.test/o/r/actions/runs/9?{name}={value}")
+
+        def found(account):
+            """The API that the resume found and recorded was left by another completed release."""
+            again("api", account.statuses[3]["description"].split("api=")[1])(account)
+
+        def repeated(account):
+            earlier(account, account.statuses[1]["target_url"])
+
+        # Statuses 0 and 1 are the completed release before, 2 opens the upgrade, and 3 closes it or resumes it.
+        back = "back=web-old"
+        for steps, cases in (
+                (["web-smoke", "api-smoke"], {
+                    "it is not listed": hidden(0, 1), "it is listed twice": repeated,
+                    "another completed release names its web": again("web", "web-old"),
+                    "another completed release names its API": again("api", "api-old"),
+                    "it records another database": linked(1, lambda url: url.replace(DB, OTHER)),
+                    "it records no database": linked(1, lambda url: url.replace(f"db={DB}&", "")),
+                    "a resume names no release": linked(3, lambda url: url.replace(back, "")),
+                    "a resume names another pair": linked(3, lambda url: url.replace(back, "back=web-0")),
+                    "a resume found another completed release's API": found,
+                    "the resume is not listed": hidden(3), "two changes by hand": deployed,
+                    "its web version left the deployment list": gone}),
+                ([""], {
+                    "its close is not listed": hidden(1), "it is listed twice": repeated,
+                    "it records another database": linked(1, lambda url: url.replace(DB, OTHER)),
+                    "the close names no release": linked(3, lambda url: url.replace(back, "")),
+                    "the close names another pair": linked(3, lambda url: url.replace(back, "back=web-0")),
+                    "a change by hand": deployed, "its web version left the deployment list": gone})):
+            for name, change in cases.items():
+                with self.subTest(attempts=steps, record=name):
+                    account = self.account(live=True)
+                    for fault in steps:
+                        self.attempt(account, fault)
+                    self.assertEqual(self.named(self.seen(account)[1]), [(API, "api-old"), (WEB, "web-old")])
+                    change(account)
+                    output = self.seen(account)[1]
+                    self.assertEqual(self.named(output), [], output)
+                    self.assertIn("Run no rollback", output)
+
+    def test_a_release_the_list_lacks_is_never_skipped(self):
+        """Two upgrades follow one another. The list lacks the first one's close and what the second one recorded, so
+        going back would skip a completed release whose successor may have changed the schema."""
+        account = self.account(live=True)
+        self.attempt(account)
+        self.attempt(account, "api-smoke")
+        whole = account.statuses
+        for lacks in ((3,), (3, 4)):
+            with self.subTest(list_lacks=lacks):
+                account.statuses = [status for at, status in enumerate(whole) if at not in lacks]
+                output = self.passes(account, self.OPEN.format(account.open_entry()["run"]), ready=False,
+                                     CORE_API_RELEASE_RESUME=account.open_entry()["run"])
+                self.assertEqual(self.named(output), [])
+                self.assertIn("Run no rollback", output)
+
+    def test_a_release_that_a_plan_did_not_see_is_never_skipped(self):
+        """The list lacked an upgrade's close when the next one was planned and resumed, so both name the release before
+        that upgrade. The list has the close again, and the deployments show that the upgrade served in between."""
+        account = self.account(live=True)
+        self.attempt(account)
+        close = account.statuses.pop()
+        self.attempt(account, "web-smoke")
+        self.attempt(account)
+        self.assertIn("back=web-old", account.statuses[-1]["target_url"])
+        whole = [dict(row, id=n) for n, row in enumerate([*account.statuses[:3], close, *account.statuses[3:]])]
+        for lacks, reason in ((None, "does not show which completed release"), (4, "do not match the journal")):
+            with self.subTest(list_lacks=lacks):
+                account.statuses = [status for at, status in enumerate(whole) if at != lacks]
+                output = self.passes(account, "upgrade release", ready=True)
+                self.assertEqual(self.named(output), [])
+                self.assertIn(reason, output)
+
+    def test_a_split_or_a_drifted_database_stops_before_any_version_is_named(self):
+        for reason, change in (
+                ("is split between versions", lambda account: serve(
+                    account.world, API, "api-old", split=[{"version_id": "api-old", "percentage": 50},
+                                                          {"version_id": "by-hand", "percentage": 50}], db=DB)),
+                ("Database drift", lambda account: account.world["workers"][API].update(db=OTHER))):
+            for fault in ("", "api-smoke"):
+                with self.subTest(reason=reason, fault=fault):
+                    account = self.account(live=True)
+                    self.attempt(account, fault)
+                    change(account)
+                    opened = account.open_entry()
+                    self.assertEqual(self.named(self.stops(
+                        account, reason, CORE_API_RELEASE_RESUME=opened["run"] if opened else "")), [])
+
     def test_only_a_pair_that_one_completed_release_left_clears_consumers(self):
         account = self.account()
         self.assertEqual(account.release()[0], 0)
