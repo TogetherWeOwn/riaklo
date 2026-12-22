@@ -5,8 +5,9 @@ const CONTEXT = "release / production";
 // https://developers.cloudflare.com/workers/configuration/versions-and-deployments/rollbacks/
 const ROLLBACK_LIMIT = 100;
 const WORKFLOW = "deploy-production.yml";
-// The step of that workflow that migrates the database and uploads both Workers.
+// The step of that workflow that migrates the database and uploads both Workers, and the one that needs it to succeed.
 const PUBLISH_STEP = "Publish the release";
+const CLOSE_STEP = "Close the release and publish the deploy commit status";
 
 const entriesOf = (statuses) =>
   statuses.filter((s) => s.context.startsWith(CONTEXT)).sort((a, b) => a.id - b.id);
@@ -71,18 +72,64 @@ const time = (text) => {
   return at;
 };
 
+// What GitHub Actions proves about one attempt, or null. Its state is "published" once it began publishing, with when that
+// began and when its job ended, "skipped" if its job stopped before that, or "unstarted" if no runner took its job. A job
+// that ran can lack its steps or its runner in GitHub's answer, so a field that is missing, or that contradicts another,
+// proves nothing.
+function published(run, attempt, jobs) {
+  const newest = attempt === run.run_attempt;
+  if (!jobs.length) return newest && run.conclusion === "startup_failure" ? { state: "unstarted" } : null;
+  const [job] = jobs;
+  if (jobs.length > 1 || job.status !== "completed" || (newest && job.conclusion !== run.conclusion)) return null;
+  const steps = job.steps ?? [];
+  const publish = steps.findIndex((step) => step.name === PUBLISH_STEP);
+  if (publish < 0) {
+    // GitHub gives a job that no runner took the time of its creation as its start. Every other job starts later.
+    const unstarted = ["cancelled", "skipped"].includes(job.conclusion) && job.steps && !steps.length &&
+      !job.runner_id && !job.runner_name && job.created_at && job.started_at === job.created_at;
+    return unstarted ? { state: "unstarted" } : null;
+  }
+  const { conclusion, started_at } = steps[publish];
+  const ended = time(job.completed_at);
+  if (!conclusion || steps.filter((step) => step.name === PUBLISH_STEP).length > 1) return null;
+  if (newest && ended < time(run.run_started_at)) return null;
+  if (conclusion !== "skipped") {
+    const at = time(started_at);
+    return at <= ended ? { state: "published", at, ended } : null;
+  }
+  // GitHub skips that step only once the job is cancelled or a step before it failed, and then the closing step too.
+  const cause = job.conclusion === "cancelled" || (job.conclusion === "failure" &&
+    steps.slice(0, publish).some((step) => ["failure", "cancelled"].includes(step.conclusion)));
+  const closed = steps.some((step) => step.name === CLOSE_STEP && step.conclusion !== "skipped");
+  return cause && !closed ? { state: "skipped" } : null;
+}
+
 // The attempt that began publishing last, as { run, attempt }, or { unproven } with the reason. A rerun keeps its run's
 // ID, commit and place in GitHub's list, so only both numbers name an attempt and only the time of its publish step
 // orders it. The journal can lack that attempt, which can have migrated the database, so its entries have to name it.
 async function latestPublish({ github, context }, statuses) {
-  const all = (method, params) => github.paginate(method, { ...context.repo, per_page: 100, ...params });
+  const all = async (method, params) => {
+    let total;
+    const rows = await github.paginate(method, { ...context.repo, per_page: 100, ...params }, ({ data }) => {
+      total = data.total_count;
+      return data;
+    });
+    if (rows.length !== total) throw new Error(`it listed ${rows.length} of ${total} rows`);
+    return rows;
+  };
   const runs = await all(github.rest.actions.listWorkflowRuns, { workflow_id: WORKFLOW });
   const running = runs.find((run) => run.status !== "completed");
   if (running) {
     const attempt = named({ run: running.id, attempt: running.run_attempt });
     return { unproven: `${attempt} of \`Deploy production\` has not ended. Inspect again once it has` };
   }
-  // Attempts that began publishing, with when, and attempts that may have, with when they ended.
+  const unsettled = (one) => ({
+    unproven: `GitHub Actions does not show whether ${named(one)} was the last to begin "${PUBLISH_STEP}"`,
+  });
+  // A run is read only if it was updated after the last known publish began, so its own times have to agree on that.
+  const odd = runs.find(({ created_at, run_started_at, updated_at }) =>
+    time(created_at) > time(run_started_at) || time(run_started_at) > time(updated_at));
+  if (odd) return unsettled({ run: odd.id, attempt: odd.run_attempt });
   const found = [];
   const skipped = new Set();
   for (const run of runs.sort((a, b) => time(b.updated_at) - time(a.updated_at))) {
@@ -94,26 +141,19 @@ async function latestPublish({ github, context }, statuses) {
         run_id: run.id,
         attempt_number: attempt,
       });
-      const steps = jobs.flatMap((job) => job.steps ?? []).filter((step) => step.name === PUBLISH_STEP);
-      const outcome = steps.length === 1 ? steps[0].conclusion : null;
-      if (outcome === "skipped") {
-        skipped.add(named(one));
-      } else if (outcome) {
-        found.push({ ...one, at: time(steps[0].started_at), began: true });
+      const outcome = published(run, attempt, jobs);
+      if (!outcome) return unsettled(one);
+      if (outcome.state === "skipped") skipped.add(named(one));
+      if (outcome.state === "published") {
+        found.push({ ...one, ...outcome });
         break; // Earlier attempts of a run ended before this one started.
-      } else if (steps.length || jobs.some((job) => job.runner_id)) {
-        found.push({ ...one, at: Math.max(...jobs.map((job) => time(job.completed_at))) });
-        break;
       }
     }
   }
-  const [latest, second] = found.sort((a, b) => b.at - a.at);
+  const [latest, ...others] = found.sort((a, b) => b.at - a.at);
   if (!latest) return { unproven: `GitHub Actions shows no attempt that began "${PUBLISH_STEP}"` };
-  if (!latest.began || latest.at === second?.at) {
-    return {
-      unproven: `GitHub Actions does not show whether ${named(latest)} was the last to begin "${PUBLISH_STEP}"`,
-    };
-  }
+  // The workflow runs one job at a time, so every other attempt ended before the last one began.
+  if (others.some((other) => other.ended >= latest.at)) return unsettled(latest);
   // The close of the last completed release and every entry since.
   const entries = entriesOf(statuses);
   const known = entries.slice(Math.max(entries.findLastIndex((s) => s.state === "success"), 0)).map(origin).map(named);
