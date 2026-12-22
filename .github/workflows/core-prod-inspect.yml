@@ -13,7 +13,7 @@ permissions:
   statuses: read
 
 concurrency:
-  group: core-prod-inspect${{ github.ref != 'refs/heads/main' && '-probe' || '' }}
+  group: core-prod-inspect
   cancel-in-progress: false
 
 jobs:
@@ -67,26 +67,3 @@ jobs:
         with:
           script: |
             await require('./.github/scripts/release-journal.cjs').recheck({ github, context, core });
-
-  # Proof only, removed again before review. It runs on this one branch, without an environment, and reads GitHub Actions
-  # with this workflow's own token and permissions, through the same script as the two passes above.
-  probe:
-    name: Prove that both passes can read GitHub Actions
-    if: github.ref == 'refs/heads/core-prod/release-readiness'
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: First pass
-        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8.0.0
-        with:
-          script: |
-            await require('./.github/scripts/inspection-probe.cjs')({ github, context, core }, 'read');
-      - name: Second pass
-        if: ${{ !cancelled() }}
-        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8.0.0
-        with:
-          script: |
-            await require('./.github/scripts/inspection-probe.cjs')({ github, context, core }, 'recheck');
