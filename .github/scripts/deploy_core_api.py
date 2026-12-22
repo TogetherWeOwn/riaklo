@@ -253,8 +253,8 @@ def journal_from_workflow():
         journal["completed"] = [
             {"run": str(done["run"]), "left": [(str(name), str(value)) for name, value in done["left"]]}
             for done in journal.get("completed", [])]
-        journal["records"] = [{str(name): str(value) for name, value in record.items()}
-                              for record in journal.get("records", [])]
+        journal["attempts"] = [{str(name): str(value) for name, value in attempt.items()}
+                               for attempt in journal.get("attempts", [])]
         if journal["released"] != bool(journal["releases"]):
             raise ValueError
         if opened is not None:
@@ -265,37 +265,52 @@ def journal_from_workflow():
     return journal
 
 
-def rollback_advice(journal, live, histories):
+def rollback_advice(journal, live, histories, before, reason):
     """The one place that names versions to roll back to. What an entry, a plan or a deployment list shows only ran,
-    and a failed release can have been part of it."""
-    done, reason = release_state.rollback_target(journal, live, histories)
-    if not done:
-        return f"Run no rollback: {reason}."
-    left, (web, api) = dict(done["left"]), histories
-    newest = journal["open"] or journal["completed"][-1]
-    return (f"To go back from run {newest['run']} to run {done['run']}, which completed with both versions and this "
-            "database, run both "
+    and a failed release can have been part of it. before and reason come from release_state.rollback_target."""
+    if not before:
+        opened = journal["open"]
+        fix = f"resume run {opened['run']} by hand" if opened else "release it as the next upgrade"
+        return (f"Run no rollback: {reason}. If this release is at fault, fix forward: merge the fix and {fix}, as "
+                "\"Recovering\" in docs/operations/03_release.md says.")
+    left, (web, api) = dict(before["left"]), histories
+    if (live.web, live.api) == (left["web"], left["api"]):
+        return f"Run no rollback: both Workers already run what run {before['run']} left."
+    # An attempt that uploaded nothing can still have migrated, and the list can lack its record.
+    return (f"To go back from run {newest_run(journal)} to run {before['run']}, which completed right before it with "
+            "both versions and this database, check that no newer `Deploy production` run began its step \"Publish the "
+            "release\". Then run both "
             f"`wrangler rollback {left['api']} --name {api.service}` and "
             f"`wrangler rollback {left['web']} --name {web.service}`.")
 
 
+def newest_run(journal):
+    listed = journal["attempts"] if journal["open"] else journal["completed"]
+    return listed[-1]["run"] if listed else "none"
+
+
 def inspection_verdict(sha, kind, journal, live, histories):
-    """Only the versions and database that one completed release left together clear consumers. A resume is recovery,
-    not readiness."""
+    """Only the versions and database that the newest completed release left, or the one proven to come right before it,
+    clear consumers. A resume is recovery, not readiness."""
     revision = (f"Verified live revision: web {live.web or 'none'}, API {live.api or 'none'}, database "
                 f"{live.database or 'none'}.")
+    if kind == "first":
+        return (f"Inspection passed at {sha}: first release. {revision} Consumer ready: no, the journal shows no "
+                "completed release.")
+    before, reason = release_state.rollback_target(journal, live, histories)
+    revision += (f" Newest run in the journal: {newest_run(journal)}. "
+                 f"{rollback_advice(journal, live, histories, before, reason)}")
     if kind == "resume":
         # A close that GitHub keeps but does not list reads like one that never happened, however often it is read.
         return (f"Inspection passed at {sha}: resume of run {journal['open']['run']}. The journal shows no close for "
                 "that run, which does not prove that its release never completed, so remove nothing. Its entry stays "
-                f"open until a resumed release closes it. {revision} {rollback_advice(journal, live, histories)} "
-                "Consumer ready: no.")
-    if kind == "first":
-        return (f"Inspection passed at {sha}: first release. {revision} Consumer ready: no, the journal shows no "
-                "completed release.")
-    revision += f" {rollback_advice(journal, live, histories)}"
+                f"open until a resumed release closes it. {revision} Consumer ready: no.")
     done = release_state.completed_with(journal, live.web, live.api)
     if done and dict(done["left"])["db"] == live.database:
+        if done not in (journal["completed"][-1], before):
+            return (f"Inspection passed at {sha}: upgrade release. {revision} Consumer ready: no, run {done['run']} "
+                    "completed with these versions and this database, but nothing proves that only run "
+                    f"{newest_run(journal)} completed after it. They may not read what a later release wrote.")
         return (f"Inspection passed at {sha}: upgrade release. The journal's last release closed and none is "
                 f"open. {revision} Run {done['run']} completed with these versions and this database. "
                 "Consumer ready: yes.")
@@ -328,11 +343,7 @@ def plan(sha, path):
                          "inspection a resume needs. Nothing was written. Inspect, then run Deploy production by hand.")
     before = f"db={live.database or 'new'} web={live.web or 'none'} api={live.api or 'none'}"
     hosts = {"web_host": web.host, "api_host": api.host}
-    # What a rollback of this release would go back to. An inspection proves it again before anyone uses it.
-    left = release_state.went_live_after(journal, live)
-    back = {"back": dict(left["left"])["web"]} if left else {}
-    Path(path).write_text(
-        json.dumps({"sha": sha, "live": asdict(live), "journal": before, "hosts": hosts, "back": back}))
+    Path(path).write_text(json.dumps({"sha": sha, "live": asdict(live), "journal": before, "hosts": hosts}))
     note(f"Planned a {kind} release of {sha}. Before it: {before}.")
     if kind == "resume":
         note(f"Resuming run {journal['open']['run']}. It opened at {journal['open']['at']}.")

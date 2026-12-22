@@ -8,18 +8,7 @@ const ROLLBACK_LIMIT = 100;
 function summarize(statuses) {
   const entries = statuses.filter((s) => s.context.startsWith(CONTEXT)).sort((a, b) => a.id - b.id);
   const lastSuccess = entries.map((s) => s.state).lastIndexOf("success");
-  const pending = entries
-    .slice(lastSuccess + 1)
-    .filter((s) => s.state === "pending")
-    .map((s) => {
-      const link = new URL(s.target_url);
-      return {
-        run: link.pathname.split("/").pop(),
-        at: s.created_at,
-        ...fields(s.description),
-        ...Object.fromEntries(link.searchParams),
-      };
-    });
+  const pending = entries.slice(lastSuccess + 1).filter((s) => s.state === "pending");
   const dbs = databases(entries.slice(lastSuccess + 1));
   const db = dbs[0] ?? "new";
   // For each success, the databases recorded by the entries since the success before it, retries included.
@@ -34,12 +23,12 @@ function summarize(statuses) {
     const link = URL.canParse(s.target_url) ? new URL(s.target_url) : null;
     completed.push({
       run: link?.pathname.split("/").pop() ?? "unknown",
-      left: [...(link?.searchParams ?? [])].filter(([name]) => name !== "back"),
+      left: [...(link?.searchParams ?? [])],
     });
     newest = entries.slice(since, i + 1);
     since = i + 1;
   });
-  const open = pending.length ? { ...pending[0], db, dbs } : null;
+  const open = pending.length ? { ...attempt(pending[0]), at: pending[0].created_at, db, dbs } : null;
   if (open) newest = entries.slice(since);
   return {
     released: lastSuccess >= 0,
@@ -47,17 +36,18 @@ function summarize(statuses) {
     // No rollback reaches versions older than these, and the summary has to fit in one environment variable.
     completed: completed.slice(-ROLLBACK_LIMIT),
     open,
-    // The records of the release that is open or, with none open, closed last.
-    records: newest.map(before),
+    // Each attempt at the release that is open or, with none open, closed last, and the versions it found.
+    attempts: newest.filter((s) => s.state === "pending").map(attempt).map(({ run, web, api }) => ({ run, web, api })),
   };
 }
 
-// What one record says ran before its release. An attempt records the web and API versions it found. A resume finds
-// what a failed attempt left, so every record also names the last completed release, by the web version it left.
-const before = (s) => {
-  const { web, api } = s.state === "pending" ? fields(s.description) : {};
-  const back = URL.canParse(s.target_url) ? new URL(s.target_url).searchParams.get("back") : null;
-  return { web, api, back: back ?? undefined };
+const attempt = (s) => {
+  const link = URL.canParse(s.target_url) ? new URL(s.target_url) : null;
+  return {
+    run: link?.pathname.split("/").pop() ?? "unknown",
+    ...fields(s.description),
+    ...Object.fromEntries(link?.searchParams ?? []),
+  };
 };
 
 const databases = (entries) => [
@@ -128,22 +118,22 @@ const runnerFile = (name) => `${process.env.RUNNER_TEMP}/${name}`;
 const plan = () => JSON.parse(readFileSync(runnerFile("release-plan.json"), "utf8"));
 
 async function open(kit) {
-  const { journal, hosts, back } = plan();
-  await record(kit, "pending", journal, { ...hosts, ...back });
+  const { journal, hosts } = plan();
+  await record(kit, "pending", journal, hosts);
 }
 
 async function remember(kit) {
   if (!existsSync(runnerFile("release-database"))) return;
   const id = readFileSync(runnerFile("release-database"), "utf8").trim();
-  const { journal, hosts, back } = plan();
-  await record(kit, "pending", journal.replace("db=new", `db=${id}`), { ...hosts, ...back });
+  const { journal, hosts } = plan();
+  await record(kit, "pending", journal.replace("db=new", `db=${id}`), hosts);
 }
 
 // The publish step writes release-verified.json only after its last read showed its own uploads serving together.
 // Without that file nothing is closed.
 async function close(kit) {
   const left = JSON.parse(readFileSync(runnerFile("release-verified.json"), "utf8"));
-  await record(kit, "success", `released ${kit.context.sha}`, { ...left, ...plan().back });
+  await record(kit, "success", `released ${kit.context.sha}`, left);
 }
 
 module.exports = { ANCHOR, CONTEXT, close, open, read, recheck, remember, summarize };

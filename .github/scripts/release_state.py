@@ -214,49 +214,67 @@ def completed_with(journal, web, api):
 
 
 def came_before(journal):
-    """The completed release that every record of the newest release says ran before it, or None. A record that leads to
-    no completed release means that the list lacks one or that production changed outside a release. Records that name
-    versions of two completed releases contradict each other."""
-    versions = {version for record in journal["records"] for version in record.values()}
-    named = [done for done in journal["completed"] if versions & {value for _, value in done["left"]}]
+    """The completed release whose web version every attempt at the newest release found, or None. A release uploads web
+    last, so an attempt that found another web version can follow a completed release whose close the list lacks.
+    Attempts that name versions of two completed releases contradict each other."""
+    found = {attempt.get(name) for attempt in journal["attempts"] for name in ("web", "api")}
+    named = [done for done in journal["completed"] if found & {value for _, value in done["left"]}]
     left = dict(named[0]["left"]) if len(named) == 1 else {}
-    web, api = left.get("web"), left.get("api")
-    if completed_with(journal, web, api) and all(
-            record.get("back") == web or (record.get("web"), record.get("api")) == (web, api)
-            for record in journal["records"]):
-        return named[0]
-    return None
+    if {attempt.get("web") for attempt in journal["attempts"]} != {left.get("web")}:
+        return None
+    return completed_with(journal, left.get("web"), left.get("api"))
 
 
-def went_live_after(journal, live):
-    """The completed release a new attempt records as the one before it: what runs now, or what the open entry's
-    records lead to."""
-    return completed_with(journal, live.web, live.api) or journal["open"] and came_before(journal)
+def uploads_since(left, histories):
+    """What was uploaded since both Workers served the pair in left, as (worker, version), oldest first. Its return
+    starts that over, unless a web upload came before, which can have completed a release. When they serve it now, what
+    was uploaded before it came back. None if they never served it, if anything but its return follows a web upload, or
+    if another version came back or a split served, which no release does."""
+    rows = [(datetime.fromisoformat(row["created_on"]), worker, row["versions"])
+            for worker, deployments in zip(("web", "api"), histories.values()) for row in deployments or []]
+    try:
+        rows.sort(key=lambda row: row[0])
+    except TypeError:
+        return None
+    pair, serving, known = {name: left[name] for name in ("web", "api")}, {}, set()
+    uploads, returned = None, []
+    for _, worker, versions in rows:
+        version = serving[worker] = versions[0]["version_id"] if len(versions) == 1 else None
+        replaced = "web" in dict(uploads or [])
+        if serving == pair and not replaced:
+            uploads, returned = [], uploads or returned
+        elif uploads is not None and version != pair[worker]:
+            if replaced or version is None or version in known:
+                return None
+            uploads.append((worker, version))
+        known.add(version)
+    return None if uploads is None else uploads or returned
 
 
 def rollback_target(journal, live, histories):
-    """What to go back to from the release that is open or, with none open, closed last: (the completed release before
-    it, None) or (None, why none is proven). histories holds each Worker's deployments, web first. They show changes
-    that the journal's list can lack."""
+    """The release that completed right before the one that is open or, with none open, closed last, as (release, None),
+    or (None, why that is not proven). histories holds each Worker's deployments, web first. GitHub's list can lack any
+    record, so the deployments also have to show that no release completed in between."""
     done = came_before(journal)
     if not done:
-        return None, "the journal does not show which completed release ran before this one"
+        return None, "the journal does not show which completed release ran right before this one"
     left = dict(done["left"])
     if left["db"] != live.database:
         return None, f"run {done['run']} came before this release but completed with database {left['db']}"
-    # What each Worker ran at the newest record. An open attempt can upload once more to each without another record.
-    # A third completed release that served after the one to go back to would be skipped.
-    closed = None if journal["open"] else journal["completed"][-1]
-    recorded = dict(closed["left"]) if closed else journal["records"][-1]
-    skipped = {value for other in journal["completed"] if other not in (done, closed) for _, value in other["left"]}
-    for (target, deployments), name in zip(histories.items(), ("web", "api")):
-        version, since = left[name], recorded.get(name)
-        served = [row["versions"][0]["version_id"] if len(row["versions"]) == 1 else None for row in deployments or []]
-        if version not in served or since not in served or skipped & set(served[:served.index(version)]) or (
-                0 if closed else 1) < sum(other != version for other in served[:served.index(since)]):
-            return None, f"the deployments of {target.service} do not match the journal"
-    if (live.web, live.api) == (left["web"], left["api"]):
-        return None, f"both Workers already run what run {done['run']} left"
+    uploads = uploads_since(left, histories)
+    if uploads is None:
+        proven = False
+    elif journal["open"]:
+        # After the API version it found, the newest attempt uploads the API and then web, or stops before either.
+        went, found = [("api", left["api"]), *uploads], ("api", journal["attempts"][-1].get("api"))
+        after = [worker for worker, _ in went[went.index(found) + 1:]] if found in went else None
+        proven = after in ([], ["api"], ["api", "web"])
+    else:
+        ended = dict(journal["completed"][-1]["left"])
+        proven = uploads[-2:] == [("api", ended.get("api")), ("web", ended.get("web"))]
+    if not proven:
+        return None, ("the deployments of both Workers do not rule out that another release completed after run "
+                      f"{done['run']}")
     return done, None
 
 
