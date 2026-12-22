@@ -2,6 +2,8 @@ const { appendFileSync, existsSync, readFileSync } = require("node:fs");
 
 const ANCHOR = "282e0a621925426acc1ec62d807445accb8e5e5c";
 const CONTEXT = "release / production";
+// https://developers.cloudflare.com/workers/configuration/versions-and-deployments/rollbacks/
+const ROLLBACK_LIMIT = 100;
 
 function summarize(statuses) {
   const entries = statuses.filter((s) => s.context.startsWith(CONTEXT)).sort((a, b) => a.id - b.id);
@@ -28,7 +30,16 @@ function summarize(statuses) {
     releases.push(databases(entries.slice(since, i)));
     since = i + 1;
   });
-  return { released: lastSuccess >= 0, releases, open: pending.length ? { ...pending[0], db, dbs } : null };
+  // What each success says it left, as its link gives it: a name and a value for each version and the database. No
+  // rollback reaches versions older than these, and the summary has to fit in one environment variable.
+  const completed = entries
+    .filter((s) => s.state === "success" && URL.canParse(s.target_url))
+    .slice(-ROLLBACK_LIMIT)
+    .map((s) => new URL(s.target_url))
+    .map((link) => ({ run: link.pathname.split("/").pop(), left: [...link.searchParams] }))
+    .filter(({ left }) => left.length);
+  const open = pending.length ? { ...pending[0], db, dbs } : null;
+  return { released: lastSuccess >= 0, releases, completed, open };
 }
 
 const databases = (entries) => [
@@ -81,7 +92,7 @@ async function recheck(kit) {
   console.log(readFileSync(verdict, "utf8").trim());
 }
 
-async function record({ github, context }, state, description, hosts) {
+async function record({ github, context }, state, description, details) {
   const run = `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`;
   await github.rest.repos.createCommitStatus({
     ...context.repo,
@@ -90,8 +101,8 @@ async function record({ github, context }, state, description, hosts) {
     context: `${CONTEXT} ${new Date().toISOString().slice(0, 7)}`,
     state,
     description,
-    // A status description holds at most 140 characters, so the hostnames ride in the link.
-    target_url: hosts ? `${run}?${new URLSearchParams(hosts)}` : run,
+    // A status description holds at most 140 characters, so the hostnames and the versions left ride in the link.
+    target_url: `${run}?${new URLSearchParams(details)}`,
   });
 }
 
@@ -110,8 +121,11 @@ async function remember(kit) {
   await record(kit, "pending", journal.replace("db=new", `db=${id}`), hosts);
 }
 
+// The publish step writes release-verified.json only after its last read showed its own uploads serving together.
+// Without that file nothing is closed.
 async function close(kit) {
-  await record(kit, "success", `released ${kit.context.sha}`);
+  const left = JSON.parse(readFileSync(runnerFile("release-verified.json"), "utf8"));
+  await record(kit, "success", `released ${kit.context.sha}`, left);
 }
 
 module.exports = { ANCHOR, CONTEXT, close, open, read, recheck, remember, summarize };

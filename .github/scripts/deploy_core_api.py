@@ -25,17 +25,20 @@ from test_site_sweep import CF, http
 ROOT = Path(__file__).resolve().parents[2]
 API = ROOT / "workers/api"
 WRANGLER = API / "node_modules/.bin/wrangler"
+# The most Cloudflare gives for a page of deployments.
+# https://developers.cloudflare.com/api/resources/workers/subresources/scripts/subresources/deployments/methods/list/
+PAGE_ROWS = 100
 
 
 class Refused(RuntimeError):
     """Cloudflare answered with a 4xx status, the only proof that it did not carry out a request."""
 
 
-def cloudflare(method, path, body=None, *, statuses=(200,), secret="CLOUDFLARE_API_TOKEN"):
+def request(method, path, body=None, *, statuses, secret, query=""):
     account = os.environ["CLOUDFLARE_ACCOUNT_ID"]
     base = CF if path.startswith("zones") else f"{CF}/accounts/{account}"
     try:
-        status, envelope = http(method, f"{base}/{path}", os.environ[secret], body)
+        status, envelope = http(method, f"{base}/{path}{query}", os.environ[secret], body)
     except (OSError, HTTPException, ValueError) as error:
         # Only the kind of failure is named. Its text can carry hosts or response bytes.
         failed = ("timed out" if isinstance(error, TimeoutError) else "got a response cut short"
@@ -49,22 +52,70 @@ def cloudflare(method, path, body=None, *, statuses=(200,), secret="CLOUDFLARE_A
         refused = isinstance(status, int) and 400 <= status < 500
         raise (Refused if refused else RuntimeError)(
             f"Cloudflare {method} {path} returned HTTP {status} with the secret {secret}")
-    if status == 200 and not holds_every_row(envelope.get("result_info"), envelope.get("result")):
-        raise RuntimeError(f"Cloudflare {method} {path} returned part of a list, so it cannot be checked")
-    return status, envelope.get("result")
+    return status, envelope
 
 
-def holds_every_row(info, result):
-    if not isinstance(info, dict) or not isinstance(result, list):
+def cloudflare(method, path, body=None, *, statuses=(200,), secret="CLOUDFLARE_API_TOKEN"):
+    status, envelope = request(method, path, body, statuses=statuses, secret=secret)
+    result, info = envelope.get("result"), envelope.get("result_info")
+    if status == 200 and isinstance(result, list) and not is_page(info, len(result), len(result)):
+        raise RuntimeError(incomplete(f"{method} {path}"))
+    return status, result
+
+
+def read(secret, path, *, statuses=(200,), rows=None):
+    """A GET. rows names a list inside a result that is an object, as Worker deployments come. That list has pages, so
+    all of them are read and the answer is the whole list, or None if the result has no such list."""
+    if rows is None:
+        return cloudflare("GET", path, statuses=statuses, secret=secret)
+    pages, infos = [], []
+    while not pages or len(pages[-1]) == PAGE_ROWS:
+        status, envelope = request("GET", path, statuses=statuses, secret=secret,
+                                   query=f"?per_page={PAGE_ROWS}&page={len(pages) + 1}")
+        result = envelope.get("result")
+        page = result.get(rows) if status == 200 and isinstance(result, dict) else None
+        if not pages and not isinstance(page, list):
+            return status, None
+        if not isinstance(page, list) or page in pages:
+            raise RuntimeError(incomplete(f"GET {path}"))
+        pages.append(page)
+        infos.append(envelope.get("result_info"))
+    found = [row for page in pages for row in page]
+    # A full last page has an empty one after it, which holds no rows but must agree on how many there are.
+    held = len(pages) - (len(pages) > 1 and not pages[-1])
+    if not all(is_page(info, len(page), len(found), number, held)
+               for number, (info, page) in enumerate(zip(infos, pages), 1)):
+        raise RuntimeError(incomplete(f"GET {path}"))
+    return status, found
+
+
+def is_page(info, rows, total, number=1, pages=1):
+    """Whether result_info agrees that this page of rows is that number of the pages that hold all total rows.
+    Cloudflare may leave result_info out. What it does say must be readable."""
+    if info is None:
         return True
-    pages, counts = (info.get("page"), info.get("total_pages")), (info.get("count"), info.get("total_count"))
-    return not (info.get("cursor") or (info.get("cursors") or {}).get("after")
-                or any(isinstance(number, int) and number > 1 for number in pages)
-                or any(isinstance(number, int) and number != len(result) for number in counts))
+    if not isinstance(info, dict):
+        return False
+    cursors = {} if info.get("cursors") is None else info["cursors"]
+    if not isinstance(cursors, dict) or any(c not in (None, "") for c in (info.get("cursor"), *cursors.values())):
+        return False
+    allowed = {"page": {number}, "total_pages": {pages}, "count": {rows, total}, "total_count": {total}}
+    if total == 0:
+        allowed |= {"page": {0, 1}, "total_pages": {0, 1}}
+    if any(info.get(name) is not None and (type(info[name]) is not int or info[name] not in values)
+           for name, values in allowed.items()):
+        return False
+    if (size := info.get("per_page")) is None:
+        return True
+    # A full page that comes without a total can have another after it.
+    if type(size) is not int or rows > size:
+        return False
+    return rows < size or number < pages or info.get("total_pages") is not None or info.get("total_count") is not None
 
 
-def read(secret, path, *, statuses=(200,)):
-    return cloudflare("GET", path, statuses=statuses, secret=secret)
+def incomplete(asked):
+    return (f"Cloudflare {asked} returned part of a list or contradicts itself about its length, so it cannot be "
+            "checked")
 
 
 def config_for(sha):
@@ -199,6 +250,9 @@ def journal_from_workflow():
         if not isinstance(journal["released"], bool) or not (opened is None or str(opened.get("run", "")).strip()):
             raise TypeError
         journal["releases"] = [[str(uuid.UUID(db)) for db in dbs] for dbs in journal.get("releases", [])]
+        journal["completed"] = [
+            {"run": str(done["run"]), "left": [(str(name), str(value)) for name, value in done["left"]]}
+            for done in journal.get("completed", [])]
         if journal["released"] != bool(journal["releases"]):
             raise ValueError
         if opened is not None:
@@ -210,17 +264,45 @@ def journal_from_workflow():
 
 
 def inspection_verdict(sha, kind, journal, live):
-    """Only a closed release over a deployed pair clears consumers. A resume is recovery, not readiness."""
+    """Only the versions and database that one completed release left together clear consumers. A resume is recovery,
+    not readiness."""
     revision = (f"Verified live revision: web {live.web or 'none'}, API {live.api or 'none'}, database "
                 f"{live.database or 'none'}.")
     if kind == "resume":
-        return (f"Inspection passed at {sha}: resume of run {journal['open']['run']}, a recovery. Its journal "
-                f"entry stays open until the resumed release closes it. {revision} Consumer ready: no.")
-    if kind == "upgrade" and journal["released"]:
+        what = "an unfinished first release" if is_first(journal) else "an unfinished upgrade"
+        return (f"Inspection passed at {sha}: resume of run {journal['open']['run']}, {what}. Its journal entry stays "
+                f"open until the resumed release closes it. {revision} Consumer ready: no.")
+    if kind == "first":
+        return f"Inspection passed at {sha}: first release. {revision} Consumer ready: no, no release has closed yet."
+    # Every upload is a new version, so a version belongs to one release. One that several name proves nothing.
+    held = [done for done in journal["completed"] if {live.web, live.api} & {value for _, value in done["left"]}]
+    if len(held) == 1 and sorted(held[0]["left"]) == [("api", live.api), ("db", live.database), ("web", live.web)]:
         return (f"Inspection passed at {sha}: upgrade release. The journal's last release closed and none is "
-                f"unfinished. {revision} Consumer ready: yes.")
-    reason = "no release has closed yet" if kind == "first" else "no release in the journal closed over this pair"
-    return f"Inspection passed at {sha}: {kind} release. {revision} Consumer ready: no, {reason}."
+                f"unfinished. {revision} Run {held[0]['run']} completed with these versions and this database. "
+                "Consumer ready: yes.")
+    reason = "; ".join(f"run {done['run']} completed with {', '.join(' '.join(kept) for kept in done['left'])}"
+                       for done in held) or "no completed release recorded either version"
+    return (f"Inspection passed at {sha}: upgrade release. {revision} Consumer ready: no, these versions and this "
+            f"database are not recorded as one completed release: {reason}.")
+
+
+def is_first(journal):
+    """Whether the open entry is a first release that never finished: nothing was deployed before it."""
+    opened = journal["open"] or {}
+    return not journal["released"] and opened.get("web") == opened.get("api") == "none"
+
+
+def inspect_twice(sha, journal):
+    """The reads of one inspection are not atomic, so they can mix production from before a change and after it. Every
+    deploy and rollback adds a deployment, so two rounds that agree down to each deployment had none in between."""
+    seen = []
+    for _ in range(2):
+        _, web, api, live, kind = inspect(sha, journal)
+        seen.append((live, kind, [release_state.deployment_list(read, target) for target in (web, api)]))
+    if seen[0] != seen[1]:
+        raise SystemExit("Production changed during the inspection, so its reads may mix two states and nothing is "
+                         "reported. Inspect again once nothing changes production.")
+    return live, kind
 
 
 def plan(sha, path):
@@ -235,7 +317,7 @@ def plan(sha, path):
     Path(path).write_text(json.dumps({"sha": sha, "live": asdict(live), "journal": before, "hosts": hosts}))
     note(f"Planned a {kind} release of {sha}. Before it: {before}.")
     if kind == "upgrade":
-        note(f"To restore, run `wrangler rollback {live.api} --name {api.service}` and "
+        note(f"To restore, run both `wrangler rollback {live.api} --name {api.service}` and "
              f"`wrangler rollback {live.web} --name {web.service}`. Keep the database: migrations only add to "
              "the schema, and Time Travel would drop later writes. For damaged data follow "
              "docs/operations/d1-restore.md from the time this release opens.")
@@ -243,9 +325,11 @@ def plan(sha, path):
         opened = journal["open"]
         note(f"Resuming run {opened['run']}. Its recovery point is {opened['at']}, before which the database "
              f"was {opened['db']}, web was {opened['web']} and API was {opened['api']}.")
-    elif kind == "first":
-        note("Nothing is deployed yet. To undo, remove the Custom Domains, delete the API Worker, "
-             "then the web Worker. Keep the database.")
+    if kind == "first" or (kind == "resume" and is_first(journal)):
+        # This is written before the release ends, and a run can fail after it closed its journal entry.
+        note("There is no earlier version to go back to, and this summary does not know how the release ended. A "
+             "failed run can still have completed it. Before you change anything by hand, inspect again and follow "
+             "\"Recovering\" in docs/operations/03_release.md.")
 
 
 def run_deploy(service, command, **kwargs):
@@ -290,6 +374,8 @@ def attach(target):
 
 
 def publish(sha, path):
+    verified = Path(os.environ["RUNNER_TEMP"], "release-verified.json")
+    verified.unlink(missing_ok=True)
     planned = json.loads(Path(path).read_text())
     config, web, api, live, _ = inspect(sha, journal_from_workflow())
     if planned["sha"] != sha or planned["live"] != asdict(live):
@@ -373,6 +459,8 @@ def publish(sha, path):
     if changed := [f"{key} is {value}, not {asdict(expected)[key]}"
                    for key, value in asdict(found).items() if value != asdict(expected)[key]]:
         raise SystemExit(f"Production no longer holds this release: {'; '.join(changed)}.")
+    # What the journal records when it closes this release, so an inspection can tell its versions from any others.
+    verified.write_text(json.dumps({"db": found.database, "web": found.web, "api": found.api}))
     note(f"Release verified on {web.host} and {api.host} at {sha} with database {database_id}.")
 
 
@@ -581,7 +669,7 @@ def main():
         verdict = Path(os.environ["RUNNER_TEMP"], "inspection-verdict")
         verdict.unlink(missing_ok=True)
         journal = journal_from_workflow()
-        *_, live, kind = inspect(sha, journal)
+        live, kind = inspect_twice(sha, journal)
         verdict.write_text(inspection_verdict(sha, kind, journal, live) + " Nothing was changed.\n")
         print("Provider reads finished. The verdict waits for a second read of main and the release journal.",
               flush=True)

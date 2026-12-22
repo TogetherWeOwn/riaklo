@@ -35,11 +35,11 @@ def deployment_list(read, target):
     """The Worker's deployments, newest first, or None when it has none readable. Each has its own ID and a split
     that adds up to exactly 100%, and each is strictly older than the one above it, so a deployment replaced the one
     listed directly below it."""
-    status, result = read(target.secret, f"workers/scripts/{target.service}/deployments", statuses=(200, 404))
+    status, deployments = read(target.secret, f"workers/scripts/{target.service}/deployments", statuses=(200, 404),
+                               rows="deployments")
     if status == 404:
         return None
-    deployments = result.get("deployments") if isinstance(result, dict) else None
-    if not deployments or not isinstance(deployments, list):
+    if not deployments:
         stop(f"{target.service} has no readable deployment.")
     if problem := unclear_history(deployments):
         stop(f"{target.service} has no readable deployment history: it lists {problem}, so which deployment "
