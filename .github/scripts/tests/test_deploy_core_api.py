@@ -16,6 +16,7 @@ import urllib.parse
 from unittest import mock
 
 import deploy_core_api as release
+from fake_cloudflare import INCOMPLETE, kept, serve
 
 SHA = "a" * 40
 ROOT = release.ROOT
@@ -34,17 +35,24 @@ FIRST_WRITES = ["web upload", "create database", "migrate to 14", "api publish",
                 "attach web"]
 UPGRADE_WRITES = ["migrate to 14", "api publish", "web upload"]
 JOURNAL = """
-const [file, action, saved, run] = process.argv.slice(1);
+const [file, action, saved, run, lost] = process.argv.slice(1);
 const statuses = JSON.parse(saved);
 const createCommitStatus = async (entry) => {
+  if (lost === "before") throw new Error("GitHub did not take the status");
   const at = `2026-01-01T00:${String(statuses.length).padStart(2, "0")}:00Z`;
   statuses.push({ ...entry, id: statuses.length + 1, created_at: at });
+  if (lost === "after") throw new Error("GitHub took the status but its answer was lost");
 };
 const context = { repo: { owner: "o", repo: "r" }, serverUrl: "https://example.test", runId: run, sha: "abc" };
 const journal = require(file);
 (async () => {
   if (action === "summarize") return console.log(JSON.stringify(journal.summarize(statuses)));
-  await journal[action]({ github: { rest: { repos: { createCommitStatus } } }, context });
+  try {
+    await journal[action]({ github: { rest: { repos: { createCommitStatus } } }, context });
+  } catch (error) {
+    if (!lost) throw error;
+    process.exitCode = 1;
+  }
   console.log(JSON.stringify(statuses));
 })();
 """
@@ -168,17 +176,22 @@ class Account:
             self.world["domains"] = {SITE: WEB, ACCOUNT: API}
             self.world["databases"] = {DB: {"name": "riaklo-core-accounts", "applied": 10}}
             (self.tree / "release-plan.json").write_text(json.dumps({"journal": f"db={DB} web=web-0 api=api-0"}))
+            (self.tree / "release-verified.json").write_text(json.dumps({"db": DB, "web": "web-old", "api": "api-old"}))
             self.record("open")
             self.record("close")
 
-    def journal_call(self, action):
-        return subprocess.check_output(
+    def journal_call(self, action, lost=""):
+        call = subprocess.run(
             ["node", "-e", JOURNAL, str(ROOT / ".github/scripts/release-journal.cjs"), action,
-             json.dumps(self.statuses), str(self.run)],
-            env=os.environ | {"RUNNER_TEMP": str(self.tree)}, text=True)
+             json.dumps(self.statuses), str(self.run), lost],
+            env=os.environ | {"RUNNER_TEMP": str(self.tree)}, capture_output=True, text=True)
+        if call.returncode and not lost:
+            raise AssertionError(f"the journal's {action} failed: {call.stderr}")
+        return call.stdout
 
-    def record(self, action):
-        self.statuses = json.loads(self.journal_call(action))
+    def record(self, action, lost=""):
+        """lost: GitHub's answer to the status is lost, before or after it kept the status, so the step fails."""
+        self.statuses = json.loads(self.journal_call(action, lost))
 
     def journal(self):
         return self.journal_call("summarize")
@@ -201,7 +214,7 @@ class Account:
     def phase(self, phase, **env):
         return self.command(["bash", "scripts/release-deploy.sh", phase], RELEASE_JOURNAL=self.journal(), **env)
 
-    def release(self, between=None, **env):
+    def release(self, between=None, lost=("", ""), **env):
         self.run += 1
         (self.tree / "release-database").unlink(missing_ok=True)
         self.world["api_published"] = False
@@ -213,18 +226,27 @@ class Account:
         if code:
             return code, output
         journal = self.journal()
-        self.record("open")
+        self.record("open", lost[1] if lost[0] == "open" else "")
+        if lost[0] == "open":
+            return 1, output
         if between:
             between(self.world)
         code, output = self.command(
             ["bash", "scripts/release-deploy.sh", "publish"], RELEASE_JOURNAL=journal, **env)
         self.record("remember")
         if not code:
-            self.record("close")
-        return code, output
+            self.record("close", lost[1])
+        return code or int(bool(lost[0])), output
 
     def open_entry(self):
         return json.loads(self.journal())["open"]
+
+    def roll_back(self, *services):
+        """What `wrangler rollback` leaves: a new deployment of the version each Worker served before."""
+        for service in services:
+            now = self.world["workers"][service]
+            older = self.world["history"][service].pop()
+            serve(self.world, service, older, **kept(now))
 
 
 class ReleaseFlowTest(unittest.TestCase):
@@ -1269,8 +1291,9 @@ class ReleaseFlowTest(unittest.TestCase):
                         else:
                             self.assertEqual(message, release.release_state.lost_after_release(lost[depth]))
                             self.assertNotIn("set CORE_API_D1_ID", output)
-                            self.assertEqual(json.loads(account.journal()),
-                                             {"released": True, "releases": [[database]], "open": None})
+                            journal = json.loads(account.journal())
+                            self.assertEqual((journal["released"], journal["releases"], journal["open"]),
+                                             (True, [[database]], None))
                     if fault:
                         code, output = account.release(CORE_API_RELEASE_RESUME=run, CORE_API_D1_ID=database)
                         self.assertEqual(code, 0, output)
@@ -1308,24 +1331,105 @@ class ReleaseFlowTest(unittest.TestCase):
                     self.assertIn("deployment", output)
                     self.assertEqual(account.world["writes"], [])
 
-    def test_only_the_first_deployment_counts_so_later_pages_do_not_matter(self):
-        account = self.account(live=True)
+    @staticmethod
+    def with_history(account, rows):
+        """Both Workers with this many deployments, newest first. Only the newest runs what the release expects."""
         for service in (WEB, API):
+            now = account.world["workers"][service]["version"]
             account.world["workers"][service]["deployments"] = [
-                {"id": f"{service}-{index}", "created_on": f"2026-01-02T03:04:0{9 - index}.123Z",
-                 "versions": [{"version_id": f"{service[12:]}-old" if index == 0 else f"older-{index}",
-                               "percentage": 100}]} for index in range(3)]
-        account.world["result_info"] = {"/deployments": {"page": 1, "per_page": 3, "count": 9, "total_pages": 3}}
-        code, output = account.release()
-        self.assertEqual(code, 0, output)
-        planned = json.loads((account.tree / "release-plan.json").read_text())["live"]
-        self.assertEqual((planned["web"], planned["api"]), ("web-old", "api-old"))
-        self.assertEqual(account.world["writes"], UPGRADE_WRITES)
+                {"id": f"{service}-{index}", "created_on": f"2026-01-02T{23 - index // 3600:02}:"
+                 f"{59 - index // 60 % 60:02}:{59 - index % 60:02}.123Z",
+                 "versions": [{"version_id": f"older-{index}" if index else now, "percentage": 100}]}
+                for index in range(rows)]
+
+    def test_a_history_longer_than_a_page_is_read_to_its_end(self):
+        """A Worker gains a deployment with every release, and Cloudflare answers with a page of them. The release
+        reads every page, so a long history stops nothing, and an unclear one stops it on whatever page it is."""
+        for rows in (11, 99, 100, 101, 200, 250):
+            with self.subTest(rows=rows):
+                account = self.account(live=True)
+                self.with_history(account, rows)
+                code, output = account.release()
+                self.assertEqual(code, 0, output)
+                planned = json.loads((account.tree / "release-plan.json").read_text())["live"]
+                self.assertEqual((planned["web"], planned["api"]), ("web-old", "api-old"))
+                self.assertEqual(account.world["writes"], UPGRADE_WRITES)
+                self.assertEqual(len(self.deployments(account, API)), rows + 1)
+        for service in (WEB, API):
+            def twice(world):
+                self.with_history(account, 250)
+                world["workers"][service]["deployments"][240] = world["workers"][service]["deployments"][3]
+            with self.subTest(service=service, unclear="on the third page"):
+                account = self.account(live=True)
+                twice(account.world)
+                code, output = account.release()
+                self.assertNotEqual(code, 0)
+                self.assertIn(f"{service} has no readable deployment history: it lists deployment {service}-3 twice",
+                              output)
+                self.assertEqual((account.world["writes"], account.world["calls"]), ([], []))
+
+    def test_pages_that_disagree_stop_before_any_write(self):
+        """Every page the release reads has to agree on the whole list, the empty one after a full last page too."""
+        for rows, page, info in ((100, 2, {"total_count": 300}), (100, 2, {"total_pages": 3}),
+                                 (100, 2, {"cursor": "next"}), (100, 2, {"count": 7}), (250, 1, {"total_count": 100}),
+                                 (250, 1, {"total_pages": 1}), (250, 2, {"page": 1}), (250, 3, {"total_count": 251}),
+                                 (250, 3, {"cursors": {"after": "next"}})):
+            with self.subTest(rows=rows, page=page, info=info):
+                account = self.account(live=True)
+                self.with_history(account, rows)
+                account.world["result_info"] = {f"per_page=100&page={page}": info}
+                code, output = account.release()
+                self.assertNotEqual(code, 0, output)
+                self.assertIn("returned part of a list", output)
+                self.assertEqual((account.world["writes"], account.world["calls"]), ([], []))
+
+    def test_an_incomplete_history_stops_before_the_next_write(self):
+        """Each kind of deployment list that is not the whole history, or that nobody can tell is, at every read a
+        release makes. The list is right in every other way, so only what result_info says can stop the release."""
+        upgrade = [("planning", [], {}), ("publication", [], {}), ("after the migrations", ["migrate to 14"], {}),
+                   *((f"after the {role} upload", UPGRADE_WRITES[:writes], {"BROKEN": f"upload|{{kind}}|{service}"})
+                     for service, role, writes in ((API, "API", 2), (WEB, "web", 3))),
+                   *((f"after the {role} put-back", UPGRADE_WRITES[:writes] + [f"put back {role.lower()}"],
+                      {"BROKEN": f"put back|{{kind}}|{service}",
+                       "DRIFT": f"{role.lower()} handoff|redeployed|{service}"})
+                     for service, role, writes in ((API, "API", 2), (WEB, "web", 3)))]
+        first = [("after the first web upload", ["web upload"], {"BROKEN": f"upload|{{kind}}|{WEB}"}),
+                 ("after the first API upload", FIRST_WRITES[:4], {"BROKEN": f"upload|{{kind}}|{API}"})]
+        for live, stage, writes, faults in [(True, *case) for case in upgrade] + [(False, *case) for case in first]:
+            for kind, info in INCOMPLETE.items():
+                with self.subTest(stage=stage, history=kind):
+                    account = self.account(live=live)
+                    env = {name: fault.format(kind=kind) for name, fault in faults.items()}
+                    between = None
+                    if stage == "planning":
+                        account.world["result_info"] = {"/deployments": info}
+                    elif stage == "publication":
+                        def between(world, info=info):
+                            world["result_info"] = {"/deployments": info}
+                    elif stage == "after the migrations":
+                        env["DRIFT"] = f"migrate|incomplete|{kind}"
+                    code, output = account.release(between=between, **env)
+                    self.assertNotEqual(code, 0, output)
+                    self.assertIn("returned part of a list", output)
+                    self.assertEqual(account.world["writes"], writes)
+                    self.assertNotIn("Release verified", output)
+                    self.assertEqual(re.findall(r"`wrangler versions deploy ([^<`][^`]*)`", output), [])
+                    self.assertNotIn("Traceback", output)
+                    entry = account.open_entry()
+                    self.assertEqual(entry is None, stage == "planning")
+                    if stage.startswith("after the") and "migrations" not in stage:
+                        self.assertIn("Do not redeploy or resume from this message.", output)
+                    if entry and kind == "more pages":
+                        account.world.pop("result_info", None)
+                        code, output = account.release(CORE_API_RELEASE_RESUME=entry["run"])
+                        self.assertEqual(code, 0, output)
+                        self.assertIsNone(account.open_entry())
 
     def test_a_list_that_says_more_rows_follow_stops_before_any_write(self):
         more = ({"cursor": "next"}, {"cursors": {"after": "next"}}, {"page": 1, "total_pages": 2},
                 {"page": 1, "per_page": 20, "count": "rows", "total_count": 21}, {"total_pages": 2},
-                {"page": 2, "total_pages": 2}, {"page": 2}, {"count": 7})
+                {"page": 2, "total_pages": 2}, {"page": 2}, {"count": 7}, {"cursors": {"before": "last"}},
+                {"count": True, "page": 1}, {"total_pages": "1"}, {"cursors": "next"}, "next", [])
         for live, key in ((False, "workers/routes"), (True, "workers/routes"), (False, "workers/domains"),
                           (True, "workers/domains"), (False, "dns_records")):
             for info in more:
@@ -1335,9 +1439,14 @@ class ReleaseFlowTest(unittest.TestCase):
             with self.subTest(live=live, info="complete"):
                 account = self.account(live=live)
                 account.world["result_info"] = dict.fromkeys(
-                    ("workers/routes", "workers/domains", "dns_records"),
+                    ("workers/routes", "workers/domains", "dns_records", "/deployments"),
                     {"page": 1, "per_page": 20, "count": "rows", "total_count": "rows", "total_pages": 1,
                      "cursor": ""})
+                code, output = account.release()
+                self.assertEqual(code, 0, output)
+            with self.subTest(live=live, info="none"):
+                account = self.account(live=live)
+                account.world["result_info"] = {"/deployments": False}
                 code, output = account.release()
                 self.assertEqual(code, 0, output)
 
@@ -1494,7 +1603,7 @@ class ReleaseFlowTest(unittest.TestCase):
 
 class InspectionJournalTest(unittest.TestCase):
     """The read-only inspection agrees with the production journal. Unknown history is never empty history, a
-    resume is recovery, and only a closed release over a deployed pair clears consumers."""
+    resume is recovery, and only a pair that one completed release recorded clears consumers."""
 
     def account(self, **kwargs):
         directory = tempfile.TemporaryDirectory()
@@ -1581,7 +1690,10 @@ class InspectionJournalTest(unittest.TestCase):
     def test_a_missing_or_unreadable_journal_is_never_empty_history(self):
         for journal in ("", "null", "not json", "{}", '{"released": false}', '{"released": "no", "open": null}',
                         '{"released": false, "open": {"db": "new"}}', '{"released": false, "open": "101"}',
-                        '{"released": true, "open": null}', '{"released": false, "releases": [["x"]], "open": null}'):
+                        '{"released": true, "open": null}', '{"released": false, "releases": [["x"]], "open": null}',
+                        *(json.dumps({"released": True, "releases": [[DB]], "open": None, "completed": completed})
+                          for completed in ([DB], [{"run": "6"}], [{"left": []}], [{"run": "6", "left": [["web"]]}],
+                                            [{"run": "6", "left": {"web": "web-old"}}], "web-old"))):
             with self.subTest(journal=journal):
                 account = self.account()
                 self.stops(account, "readable release journal", journal)
@@ -1669,6 +1781,207 @@ class InspectionJournalTest(unittest.TestCase):
                                 ({"released": True, "open": None}, "did not supply a readable release journal")):
             self.stops(account, reason, journal=json.dumps(journal), CORE_API_RELEASE_RESUME="7")
         self.passes(account, "upgrade release", ready=True)
+
+    UNFINISHED = "resume of run {}, an unfinished first release"
+
+    def test_only_an_inspection_of_the_open_entry_confirms_an_unfinished_first_release(self):
+        """docs/operations/03_release.md, Undo an unfinished first release: a run can fail after it closed its entry,
+        and a job summary is written before its release ends. So neither gives steps to take production down. Only
+        a fresh inspection says whether the first release is unfinished, and a closed one is only fixed forward."""
+        cases = {"completed": ({}, "upgrade release"),
+                 "failed at its last check": ({"FAULT": "web-smoke"}, self.UNFINISHED),
+                 "failed at its first write": ({"FAULT": "create"}, self.UNFINISHED),
+                 "closing never reached GitHub": ({"lost": ("close", "before")}, self.UNFINISHED),
+                 "closing lost its answer": ({"lost": ("close", "after")}, "upgrade release"),
+                 "opening never reached GitHub": ({"lost": ("open", "before")}, "first release"),
+                 "opening lost its answer": ({"lost": ("open", "after")}, self.UNFINISHED)}
+        for case, (faults, verdict) in cases.items():
+            with self.subTest(first_release=case):
+                account = self.account()
+                summary = account.tree / "release-summary.md"
+
+                def told(output, summary=summary):
+                    text = output + summary.read_text()
+                    self.assertNotRegex(text, r"(?i)\b(remove|delete|undo|detach|withdraw)\b")
+                    self.assertIn("There is no earlier version to go back to", text)
+                    self.assertIn("inspect again", text)
+                    self.assertIn('"Recovering" in docs/operations/03_release.md', text)
+
+                code, output = account.release(GITHUB_STEP_SUMMARY=str(summary), **faults)
+                self.assertEqual(bool(code), case != "completed", output)
+                told(output)
+                run = str(account.run)
+                opened = account.open_entry()
+                self.assertEqual(opened is not None, verdict == self.UNFINISHED)
+                if opened:
+                    self.assertEqual(opened["run"], run)
+                    self.stops(account, "did not finish")
+                output = self.passes(account, verdict.format(run), ready=verdict == "upgrade release",
+                                     CORE_API_RELEASE_RESUME=run)
+                self.assertEqual("unfinished first release" in output, opened is not None)
+                # The journal cannot be read: nothing confirms an unfinished release, so nothing may be undone.
+                self.stops(account, "readable release journal", journal="", CORE_API_RELEASE_RESUME=run)
+                if verdict == "first release":
+                    continue
+                # The way on for both: an unfinished one resumes, a closed one is fixed forward with an upgrade.
+                summary.unlink()
+                code, output = account.release(CORE_API_RELEASE_RESUME=run, GITHUB_STEP_SUMMARY=str(summary))
+                self.assertEqual(code, 0, output)
+                if opened:
+                    told(output)
+                self.assertNotIn("unfinished first release",
+                                 self.passes(account, "upgrade release", ready=True, CORE_API_RELEASE_RESUME=run))
+
+    def test_an_unfinished_upgrade_is_never_called_a_first_release(self):
+        account = self.account(live=True)
+        account.release(FAULT="web-smoke")
+        run = account.open_entry()["run"]
+        self.passes(account, f"resume of run {run}, an unfinished upgrade", ready=False, CORE_API_RELEASE_RESUME=run)
+        # An entry that names no earlier versions after a completed release contradicts itself.
+        for entry in account.statuses[-1:]:
+            entry["description"] = f"db={DB} web=none api=none"
+        self.assertNotIn("first release", self.passes(account, f"resume of run {run}", ready=False,
+                                                      CORE_API_RELEASE_RESUME=run))
+
+    def test_only_a_pair_that_one_completed_release_left_clears_consumers(self):
+        account = self.account()
+        self.assertEqual(account.release()[0], 0)
+        first = {service: account.world["workers"][service]["version"] for service in (WEB, API)}
+        self.passes(account, "upgrade release", ready=True)
+        account.world["history"] = {}  # the first release uploaded the web Worker twice
+        self.assertEqual(account.release()[0], 0)
+        second = {service: account.world["workers"][service]["version"] for service in (WEB, API)}
+        self.assertFalse(set(first.values()) & set(second.values()))
+        output = self.passes(account, "upgrade release", ready=True)
+        self.assertIn(f"Run {account.run} completed with these versions and this database.", output)
+        saved = json.dumps(account.world)
+        for back in ((API,), (WEB,), (WEB, API), (API, WEB)):
+            with self.subTest(rolled_back=back):
+                account.world = json.loads(saved)
+                account.roll_back(*back)
+                live = second | {service: first[service] for service in back}
+                output = self.passes(account, "upgrade release", ready=len(back) == 2)
+                self.assertIn(f"Verified live revision: web {live[WEB]}, API {live[API]}", output)
+                if len(back) == 1:
+                    # Both releases it is made of are named, so the operator can see which pair to restore.
+                    for run, pair in ((account.run - 1, first), (account.run, second)):
+                        self.assertRegex(output, f"run {run} completed with db [^ ]+, web {pair[WEB]}, api {pair[API]}")
+                    # Releasing again stays possible and leaves a pair that clears consumers.
+                    statuses, run = list(account.statuses), account.run
+                    code, output = account.release()
+                    self.assertEqual(code, 0, output)
+                    self.passes(account, "upgrade release", ready=True)
+                    account.statuses, account.run = statuses, run
+
+    def test_versions_of_an_interrupted_release_never_clear_consumers(self):
+        for fault, half in (("web-publish", API), ("web-smoke", None)):
+            with self.subTest(fault=fault):
+                account = self.account(live=True)
+                self.assertNotEqual(account.release(FAULT=fault)[0], 0)
+                tried = account.world["workers"][API]["version"]
+                run = account.open_entry()["run"]
+                self.passes(account, f"resume of run {run}", ready=False, CORE_API_RELEASE_RESUME=run)
+                if half:
+                    account.roll_back(half)
+                    self.passes(account, f"resume of run {run}", ready=False, CORE_API_RELEASE_RESUME=run)
+                code, output = account.release(CORE_API_RELEASE_RESUME=run)
+                self.assertEqual(code, 0, output)
+                self.passes(account, "upgrade release", ready=True)
+                # The attempt that failed uploaded an API that no completed release recorded.
+                serve(account.world, API, tried, **kept(account.world["workers"][API]))
+                self.assertIn("run ", self.passes(account, "upgrade release", ready=False))
+                for service in (WEB, API):
+                    serve(account.world, service, f"{service}-by-hand", **kept(account.world["workers"][service]))
+                self.assertIn("no completed release recorded either version",
+                              self.passes(account, "upgrade release", ready=False))
+
+    def test_missing_or_ambiguous_records_of_a_completed_release_clear_nothing(self):
+        """A completed release whose status names no versions, as every one before this rule, or that names them in a
+        way that does not settle which belong together, still lets the next release go on."""
+        link = "https://example.test/o/r/actions/runs/100"
+        pair = f"db={DB}&web=web-old&api=api-old"
+        for name, links in {
+                "no versions": [link], "no link": [None], "an unreadable link": ["not a link"],
+                "only the web version": [f"{link}?db={DB}&web=web-old"],
+                "no database": [f"{link}?web=web-old&api=api-old"],
+                "another database": [f"{link}?db={OTHER}&web=web-old&api=api-old"],
+                "versions swapped": [f"{link}?db={DB}&web=api-old&api=web-old"],
+                "two web versions": [f"{link}?{pair}&web=web-0"],
+                "one web version twice": [f"{link}?{pair}&web=web-old"],
+                "a field it never writes": [f"{link}?{pair}&note=restored"],
+                "a later release with the same web version": [f"{link}?{pair}",
+                                                              f"{link}?db={DB}&web=web-old&api=api-0"],
+                "an earlier release with the same API version": [f"{link}?db={DB}&web=web-0&api=api-old",
+                                                                 f"{link}?{pair}"],
+                "a later release that names one of them": [f"{link}?{pair}", f"{link}?api=api-old"],
+                "the same pair twice": [f"{link}?{pair}"] * 2}.items():
+            with self.subTest(record=name):
+                account = self.account(live=True)
+                pending, success = account.statuses
+                account.statuses = [dict(row, id=2 * n + at) for n, url in enumerate(links)
+                                    for at, row in enumerate((pending, dict(success, target_url=url)), 1)]
+                self.passes(account, "upgrade release", ready=False)
+                code, output = account.release()
+                self.assertEqual(code, 0, output)
+                self.passes(account, "upgrade release", ready=True)
+        # A later release that recorded nothing takes nothing from the record of the pair that runs.
+        account = self.account(live=True)
+        pending, success = account.statuses
+        account.statuses = [pending, dict(success, id=2, target_url=f"{link}?{pair}"), dict(pending, id=3),
+                            dict(success, id=4, target_url=link)]
+        self.passes(account, "upgrade release", ready=True)
+
+    def test_a_release_closes_only_with_the_versions_it_verified(self):
+        account = self.account(live=True)
+        code, output = account.release()
+        self.assertEqual(code, 0, output)
+        (done,) = json.loads(account.journal())["completed"][1:]
+        live = {key: account.world["workers"][service]["version"] for key, service in (("web", WEB), ("api", API))}
+        self.assertEqual((done["run"], dict(done["left"])), (str(account.run), {"db": DB, **live}))
+        self.assertEqual(account.statuses[-1]["description"], "released abc")
+        self.assertLessEqual(len(account.statuses[-1]["description"]), 140)
+        (account.tree / "release-verified.json").unlink()
+        account.record("open")
+        with self.assertRaisesRegex(AssertionError, "(?s)close failed.*release-verified.json"):
+            account.record("close")
+        self.assertIsNotNone(account.open_entry())
+
+    def test_a_change_during_the_inspection_never_clears_a_mixed_pair(self):
+        """A rollback of either Worker at any read of the inspection. Only one after that Worker's last read goes
+        unseen, as any change after the inspection does, so the runbook keeps production still until the switch."""
+        account = self.account(live=True)
+        self.assertEqual(account.release()[0], 0)
+        saved, reads = json.dumps(account.world), len(account.world["reads"])
+        self.passes(account, "upgrade release", ready=True)
+        reads = len(account.world["reads"]) - reads
+        for service, last in ((WEB, reads - 1), (API, reads)):
+            seen = set()
+            for at in range(1, last + 1):
+                with self.subTest(service=service, read=at, reads=reads):
+                    account.world = json.loads(saved)
+                    code, output = self.inspect(account, DRIFT=f"read {at}|rollback|{service}")
+                    self.assertTrue(account.world.get("drifted"))
+                    self.assertNotIn("Consumer ready: yes", output)
+                    if code:
+                        self.assertIn("Production changed during the inspection", output)
+                    else:
+                        self.assertIn("Consumer ready: no", output)
+                    seen.add(bool(code))
+            self.assertEqual(seen, {True, False})
+        for service in (WEB, API):
+            with self.subTest(service=service, change="there and back"):
+                account.world = json.loads(saved)
+                self.stops(account, "Production changed during the inspection",
+                           DRIFT=f"read {reads - 2}|there and back|{service}")
+        with self.subTest(change="a hostname"):
+            account.world = json.loads(saved)
+            self.stops(account, "production has since lost", DRIFT=f"read {reads // 2 + 2}|detach|{SITE}")
+
+    def test_an_incomplete_history_clears_nothing(self):
+        for kind in INCOMPLETE:
+            for at in (1, 5):
+                with self.subTest(history=kind, read=at):
+                    self.stops(self.account(live=True), "returned part of a list", DRIFT=f"read {at}|incomplete|{kind}")
 
     def test_an_open_entry_over_a_working_pair_clears_nothing(self):
         account = self.account(live=True)

@@ -10,6 +10,19 @@ import tomllib
 import urllib.parse
 
 WEB, API = "riaklo-core-web", "riaklo-core-api"
+# What result_info can say of a deployment list that does not hold the whole history, or that nobody can tell does.
+INCOMPLETE = {
+    "a later page": {"page": 2, "total_pages": 3},
+    "more pages": {"page": 1, "per_page": 3, "count": "rows", "total_pages": 3},
+    "another count": {"count": 99},
+    "another total": {"page": 1, "count": "rows", "total_count": 99},
+    "a cursor": {"cursor": "next"},
+    "a cursor to more": {"cursors": {"after": "next"}},
+    "a cursor back": {"cursors": {"before": "last"}},
+    "a full page without a total": {"page": 1, "per_page": "rows", "count": "rows"},
+    "a count that is no number": {"count": "2"},
+    "an unreadable note": "next",
+}
 
 
 def load():
@@ -52,7 +65,7 @@ def serve(world, service, version, split=None, **fields):
     """A new deployment of version takes all traffic, or the shares in split, and the one it replaces moves down
     the list."""
     # A Worker that was deleted starts a new list.
-    world.setdefault("deployed", {})[service] = deployments(world, service)[:9] if service in world["workers"] else []
+    world.setdefault("deployed", {})[service] = deployments(world, service) if service in world["workers"] else []
     world["sequence"] = world.get("sequence", 0) + 1
     world.setdefault("sequence_of", {})[service] = world["sequence"]
     world["workers"][service] = {**fields, "version": version, **({"split": split} if split else {})}
@@ -98,11 +111,27 @@ def tampered(world, service, rows):
     return rows
 
 
+def paged(rows, query, said=None):
+    """Cloudflare's answer to a deployment list request: the rows of the page it asks for, ten unless it asks for more,
+    and what result_info says of them. said replaces that, and False leaves it out. The word "rows" in it is this
+    page's number of rows.
+    https://developers.cloudflare.com/api/resources/workers/subresources/scripts/subresources/deployments/methods/list/"""
+    page, size = int(query.get("page", 1)), int(query.get("per_page", 10))
+    shown = rows[(page - 1) * size:page * size]
+    info = {"page": page, "per_page": size, "count": len(shown), "total_count": len(rows),
+            "total_pages": -(-len(rows) // size)}
+    if isinstance(said, dict):
+        info = {key: len(shown) if value == "rows" else value for key, value in said.items()}
+    elif said is not None:
+        info = said or None
+    return 200, {"result": {"deployments": shown}, "result_info": info}
+
+
 def broken(world, service, when):
     """BROKEN is when|kind|service: the first answer at when, the list read after the upload or after the put-back or
     the put-back itself, fails. It returns the HTTP status kind names, times out, is cut short, is no envelope, is a
-    partial list or has no deployment ID, or its first deployment is null or a share short of 100%. At post the
-    put-back lands before its answer breaks, and at post unapplied it never lands."""
+    partial list, one INCOMPLETE names or has no deployment ID, or its first deployment is null or a share short of
+    100%. At post the put-back lands before its answer breaks, and at post unapplied it never lands."""
     point, kind, name = os.environ.get("BROKEN", "||").split("|")
     if (point, name) != (when, service) or world.get("broken"):
         return None
@@ -118,6 +147,8 @@ def broken(world, service, when):
         return 200, {"result": None}
     if kind == "partial":
         return 200, {"result": [], "result_info": {"count": 0, "total_count": 1}}
+    if kind in INCOMPLETE:
+        return paged(deployments(world, service), {}, INCOMPLETE[kind])
     rows = [dict(row) for row in deployments(world, service)]
     if kind == "null":
         rows[0] = None
@@ -179,8 +210,13 @@ def change(spec, kind, name):
         world["lookups_fail"] = True
     elif kind == "unreadable":
         world["unreadable"].append(name)
-    elif kind == "rollback":
-        serve(world, name, world["history"][name][-1], **kept(world["workers"][name]))
+    elif kind in ("rollback", "there and back"):
+        now = world["workers"][name]
+        serve(world, name, world["history"][name][-1], **kept(now))
+        if kind == "there and back":
+            serve(world, name, now["version"], **kept(now))
+    elif kind == "incomplete":
+        world["result_info"] = {"/deployments": INCOMPLETE[name]}
     elif kind == "rebind":
         world["workers"][API]["db"] = name
     # Traffic the changed Worker serves at once, such as a member's write to the accounts database.
@@ -219,7 +255,13 @@ def zone_of(pattern):
     return ".".join(host.split(".")[-2:])
 
 
+READS = []
+
+
 def http(method, url, token, body=None, ctype=None):
+    if "--preflight" in sys.argv:
+        READS.append(url)
+        drift(f"read {len(READS)}")
     world = load()
     parts = urllib.parse.urlsplit(url)
     path = parts.path.split("/client/v4/")[1]
@@ -232,8 +274,8 @@ def http(method, url, token, body=None, ctype=None):
     info = next((info for key, info in world.get("result_info", {}).items() if key in url), None)
 
     def found(result):
-        if not info:
-            return 200, {"result": result}
+        if not isinstance(info, dict):
+            return 200, {"result": result, "result_info": info}
         rows = len(result) if isinstance(result, list) else None
         return 200, {"result": result, "result_info": {key: rows if value == "rows" else value
                                                        for key, value in info.items()}}
@@ -282,7 +324,7 @@ def http(method, url, token, body=None, ctype=None):
             world = load()
             if answer := broken(world, service, "upload"):
                 return answer
-        return found({"deployments": tampered(world, service, deployments(world, service))})
+        return paged(tampered(world, service, deployments(world, service)), query, info)
     if path == "workers/domains":
         if world.get("lookups_fail"):
             return 503, {}
