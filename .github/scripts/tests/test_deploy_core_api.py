@@ -58,13 +58,27 @@ const journal = require(file);
 """
 
 JOURNAL_STEP = """
-const [file, action, saved, main, fail] = process.argv.slice(1);
+const [file, action, saved, main, fail, actions] = process.argv.slice(1);
+const { runs, jobs, unreadable } = JSON.parse(actions);
+const listed = (rows) => {
+  if (unreadable) throw new Error(unreadable);
+  return rows;
+};
 const github = {
-  rest: { git: { getRef: async () => ({ data: { object: { sha: main } } }) }, repos: {} },
-  paginate: async () => {
-    if (fail) throw new Error(fail);
-    return JSON.parse(saved).sort((a, b) => b.id - a.id);
+  rest: {
+    git: { getRef: async () => ({ data: { object: { sha: main } } }) },
+    repos: {
+      listCommitStatusesForRef: () => {
+        if (fail) throw new Error(fail);
+        return JSON.parse(saved).sort((a, b) => b.id - a.id);
+      },
+    },
+    actions: {
+      listWorkflowRuns: ({ workflow_id }) => listed(workflow_id === "deploy-production.yml" ? runs : []),
+      listJobsForWorkflowRunAttempt: ({ run_id, attempt_number }) => listed(jobs[`${run_id} ${attempt_number}`]),
+    },
   },
+  paginate: async (method, params) => method(params),
 };
 const core = { exportVariable: (name, value) => console.log(JSON.stringify({ [name]: value })) };
 require(file)[action]({ github, context: { repo: { owner: "o", repo: "r" }, sha: "abc" }, core })
@@ -168,7 +182,7 @@ class Account:
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(f'#!/bin/sh\nexec "{sys.executable}" -B "{FAKE}" "$0" "$@"\n')
             path.chmod(0o755)
-        self.statuses, self.run = [], 100
+        self.statuses, self.run, self.tried = [], 100, []
         self.world = {"workers": {}, "domains": {}, "dns": {}, "routes": [], "databases": {}, "zones": True,
                       "unreadable": [], "history": {}, "reads": [], "calls": [], "writes": []}
         if live:
@@ -177,14 +191,45 @@ class Account:
             self.world["databases"] = {DB: {"name": "riaklo-core-accounts", "applied": 10}}
             (self.tree / "release-plan.json").write_text(json.dumps({"journal": f"db={DB} web=web-0 api=api-0"}))
             (self.tree / "release-verified.json").write_text(json.dumps({"db": DB, "web": "web-old", "api": "api-old"}))
+            self.starts("success")
             self.record("open")
             self.record("close")
 
+    def starts(self, publish="skipped"):
+        """A new attempt of self.run in GitHub Actions, a rerun if that run has one. publish: how its step that publishes
+        ends."""
+        attempt = 1 + sum(tried["run"] == self.run for tried in self.tried)
+        at = f"2026-01-02T{len(self.tried) // 60:02}:{len(self.tried) % 60:02}"
+        steps = [{"name": "Plan the release and build", "conclusion": "success", "started_at": f"{at}:10Z"},
+                 {"name": "Publish the release", "conclusion": publish, "started_at": f"{at}:20Z"}]
+        self.tried.append({"run": self.run, "attempt": attempt, "status": "completed", "updated_at": f"{at}:50Z",
+                           "jobs": [{"runner_id": 7, "completed_at": f"{at}:40Z", "steps": steps}]})
+        return self.tried[-1]
+
+    @staticmethod
+    def publishing(tried):
+        """The step of an attempt that publishes, or one that never began when no job of it ran."""
+        return next((job["steps"][1] for job in tried["jobs"] if job["steps"]), {"conclusion": "skipped"})
+
+    def published_last(self):
+        """The attempt that an operator finds in GitHub Actions as the last whose publish step began."""
+        return max((tried for tried in self.tried if self.publishing(tried)["conclusion"] != "skipped"),
+                   key=lambda tried: self.publishing(tried)["started_at"])
+
+    def actions(self):
+        """GitHub's answers about the workflow's runs. A rerun changes its run's row and leaves it in its old place."""
+        runs = {tried["run"]: {"id": tried["run"], "run_attempt": tried["attempt"], "status": tried["status"],
+                               "updated_at": tried["updated_at"]} for tried in self.tried}
+        jobs = {f"{tried['run']} {tried['attempt']}": tried["jobs"] for tried in self.tried}
+        return {"runs": list(runs.values())[::-1], "jobs": jobs}
+
     def journal_call(self, action, lost=""):
+        attempt = str(self.tried[-1]["attempt"]) if self.tried else "1"
         call = subprocess.run(
             ["node", "-e", JOURNAL, str(ROOT / ".github/scripts/release-journal.cjs"), action,
              json.dumps(self.statuses), str(self.run), lost],
-            env=os.environ | {"RUNNER_TEMP": str(self.tree)}, capture_output=True, text=True)
+            env=os.environ | {"RUNNER_TEMP": str(self.tree), "GITHUB_RUN_ATTEMPT": attempt},
+            capture_output=True, text=True)
         if call.returncode and not lost:
             raise AssertionError(f"the journal's {action} failed: {call.stderr}")
         return call.stdout
@@ -216,6 +261,7 @@ class Account:
 
     def release(self, between=None, lost=("", ""), **env):
         self.run += 1
+        tried = self.starts()
         (self.tree / "release-database").unlink(missing_ok=True)
         self.world["api_published"] = False
         self.world.pop("lookups_fail", None)
@@ -233,6 +279,7 @@ class Account:
             between(self.world)
         code, output = self.command(
             ["bash", "scripts/release-deploy.sh", "publish"], RELEASE_JOURNAL=journal, **env)
+        self.publishing(tried)["conclusion"] = "failure" if code else "success"
         self.record("remember")
         if not code:
             self.record("close", lost[1])
@@ -1613,15 +1660,15 @@ class InspectionJournalTest(unittest.TestCase):
 
     @staticmethod
     def journal_step(account, action, main="abc", fail="", limit=None, **env):
-        """A github-script step of core-prod-inspect.yml against a fake GitHub holding the account's statuses. limit
-        caps the size of any file the step writes, in bytes. GITHUB_STEP_SUMMARY comes only from env."""
+        """A github-script step of core-prod-inspect.yml against a fake GitHub holding the account's statuses and runs.
+        limit caps the size of any file the step writes, in bytes. GITHUB_STEP_SUMMARY comes only from env."""
         def cap():
             signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
             resource.setrlimit(resource.RLIMIT_FSIZE, (limit, limit))
 
         base = {key: value for key, value in os.environ.items() if key != "GITHUB_STEP_SUMMARY"}
         result = subprocess.run(["node", "-e", JOURNAL_STEP, str(ROOT / ".github/scripts/release-journal.cjs"), action,
-                                 json.dumps(account.statuses), main, fail],
+                                 json.dumps(account.statuses), main, fail, json.dumps(account.actions())],
                                 env=base | {"RUNNER_TEMP": str(account.tree)} | env, capture_output=True,
                                 text=True, preexec_fn=cap if limit is not None else None)
         return result.returncode, result.stdout, result.stderr
@@ -1790,7 +1837,7 @@ class InspectionJournalTest(unittest.TestCase):
             self.stops(account, reason, journal=json.dumps(journal), CORE_API_RELEASE_RESUME="7")
         self.passes(account, "upgrade release", ready=True)
 
-    OPEN = ("resume of run {}. The journal shows no close for that run, which does not prove that its release never "
+    OPEN = ("resume of run {}. The journal shows no close for that release, which does not prove that it never "
             "completed, so remove nothing.")
 
     def test_no_end_of_a_first_release_takes_it_down(self):
@@ -1947,16 +1994,19 @@ class InspectionJournalTest(unittest.TestCase):
 
     def named(self, text):
         """The rollback commands in a text, as (service, version) in order. The text has to ask for the runbook's check
-        of the newest run before them."""
+        of the last attempt before them."""
         commands = [(service, version)
                     for version, service in re.findall(r"wrangler rollback (\S+) --name ([\w-]+)", text)]
         if commands:
-            self.assertRegex(text, r'no newer `Deploy production` run began its step "Publish the release"\. Then run')
+            self.assertRegex(
+                text, r'check that no [^.]*`Deploy production` run began [^.]*"Publish the release"\. Then run')
         return commands
 
     def follow(self, account, output):
         """The commands that are left after that check."""
-        return self.named(output) if f"To go back from run {account.run} " in output else []
+        last = account.published_last()
+        found = f"To go back from run {last['run']} attempt {last['attempt']} to "
+        return self.named(output) if found in output else []
 
     def attempt(self, account, fault=""):
         """One release, or a resume when an entry is open. Returns what it wrote to its log and job summary."""
@@ -2032,12 +2082,11 @@ class InspectionJournalTest(unittest.TestCase):
                 for lacks in range(len(whole)):
                     account.statuses = whole[:lacks] + whole[lacks + 1:]
                     output = self.seen(account)[1]
-                    self.assertIn(self.named(output) if proven else self.follow(account, output), ([], expected),
-                                  f"without {whole[lacks]}")
+                    self.assertIn(self.named(output), ([], expected), f"without {whole[lacks]}")
                 account.statuses = whole
                 code, output = self.seen(account)
                 self.assertEqual((code, self.named(output)), (0, expected), output)
-                self.assertIn(f"Newest run in the journal: {account.run}.", output)
+                self.assertIn(f"Last attempt to begin publishing: run {account.run} attempt 1.", output)
                 if not proven:
                     self.fixes_forward(account, output)
                     continue
@@ -2074,7 +2123,7 @@ class InspectionJournalTest(unittest.TestCase):
         self.attempt(account, "migrate")
         code, output = self.seen(account)
         self.assertEqual((code, self.named(output)), (0, []), output)
-        self.assertIn("both Workers already run what run 100 left", output)
+        self.assertIn("both Workers already run what run 100 attempt 1 left", output)
 
     def test_a_first_release_names_nothing_to_roll_back_to(self):
         for steps in (["api-smoke"], ["web-smoke"], [""], ["api-smoke", "web-smoke", ""]):
@@ -2200,10 +2249,7 @@ class InspectionJournalTest(unittest.TestCase):
                 for lacks in range(len(lacking)):
                     account.statuses = lacking[:lacks] + lacking[lacks + 1:]
                     output = self.seen(account)[1]
-                    self.assertEqual(self.follow(account, output), [], f"without {lacking[lacks]}")
-                    # Only an attempt that uploaded nothing can stay unseen, and then the verdict names an older run.
-                    if steps != ["migrate"]:
-                        self.assertEqual(self.named(output), [], f"without {lacking[lacks]}")
+                    self.assertEqual(self.named(output), [], f"without {lacking[lacks]}")
                 # The list has the close again. Only that release came right before, unless a resume ran over a web
                 # version whose own release nobody can place.
                 account.statuses = [dict(row, id=n) for n, row in enumerate([*lacking[:3], close, *lacking[3:]])]
@@ -2218,6 +2264,243 @@ class InspectionJournalTest(unittest.TestCase):
                     code, output = self.seen(account)
                     self.assertEqual((code, self.named(output)), (0, []), output)
                     self.assertIn("Consumer ready: no", output)
+
+    def rerun(self, account, run, fault=""):
+        """Another attempt of a run that ran before. It keeps the run's ID."""
+        last, account.run = account.run, run - 1
+        try:
+            return self.attempt(account, fault)
+        finally:
+            account.run = last
+
+    def refuses(self, account, reason):
+        """The inspection names no version and clears no consumers, for this reason, and says how to go on."""
+        code, output = self.seen(account)
+        self.assertEqual((code, self.named(output)), (0, []), output)
+        self.assertIn(f"Run no rollback: {reason}", output)
+        self.assertIn("fix forward: merge the fix and ", output)
+        self.assertIn("Consumer ready: no", output)
+        return output
+
+    def back_by_hand(self, account, pair):
+        for service, version in pair:
+            serve(account.world, service, version, **kept(account.world["workers"][service]))
+
+    def test_a_rerun_the_list_lacks_stops_a_rollback_and_consumers(self):
+        """A rerun of the completed upgrade has the run ID of the attempt that the list shows."""
+        self.unlisted(101, 2)
+
+    def test_a_rerun_of_an_older_run_the_list_lacks_stops_a_rollback_and_consumers(self):
+        self.unlisted(100, 2)
+
+    def test_a_new_run_the_list_lacks_stops_a_rollback_and_consumers(self):
+        self.unlisted(102, 1)
+
+    def unlisted(self, run, attempt):
+        """An upgrade completes, this attempt then begins publishing, and the list lacks what it recorded."""
+        reason = f'run {run} attempt {attempt} was the last to begin "Publish the release", and the newest journal'
+        for fault in ("migrate", "api-smoke", ""):
+            with self.subTest(fault=fault):
+                account = self.account(live=True)
+                oldest = self.pair(account)
+                self.attempt(account)
+                self.assertEqual(self.named(self.passes(account, "upgrade release", ready=True)), oldest)
+                middle, listed = self.pair(account), list(account.statuses)
+                self.rerun(account, run, fault)
+                whole, account.statuses = account.statuses, listed
+                output = self.refuses(account, reason)
+                saved = json.dumps(account.world)
+                # Someone goes back all the same, one Worker after the other. Nothing clears consumers over either.
+                for step in (oldest[:1], oldest[1:]):
+                    self.back_by_hand(account, step)
+                    self.refuses(account, reason)
+                account.world = json.loads(saved)
+                # With its entries listed, that attempt is an open entry or a completed release like any other.
+                account.statuses = whole
+                code, shown = self.seen(account)
+                self.assertEqual((code, self.follow(account, shown)), (0, [] if fault == "migrate" else middle), shown)
+                self.assertEqual("Consumer ready: yes" in shown, not fault)
+                account.statuses, account.run = listed, 102
+                self.fixes_forward(account, output)
+
+    def test_an_attempt_that_never_began_publishing_stops_nothing(self):
+        """A merge that a release refuses, a run cancelled in the queue and a run the job condition skips change nothing,
+        whether they are new or reruns."""
+        def refused(tried):
+            pass
+
+        def queued(tried):
+            tried["jobs"][0].update(runner_id=0, steps=[])
+
+        def without_jobs(tried):
+            tried["jobs"].clear()
+
+        for run in (102, 101, 100):
+            for end in (refused, queued, without_jobs):
+                with self.subTest(run=run, end=end.__name__):
+                    account = self.account(live=True)
+                    before = self.pair(account)
+                    self.attempt(account)
+                    account.run = run
+                    end(account.starts())
+                    output = self.passes(account, "upgrade release", ready=True)
+                    self.assertEqual(self.follow(account, output), before)
+                    self.back_by_hand(account, before)
+                    self.passes(account, "upgrade release", ready=True)
+
+    def test_an_opened_attempt_that_never_began_publishing_is_not_the_last(self):
+        """The upgrade's first attempt fails after its API upload. The next one opens the journal, its answer is lost and
+        so it never publishes."""
+        for run in (102, 101):
+            with self.subTest(run=run):
+                account = self.account(live=True)
+                before = self.pair(account)
+                self.attempt(account, "api-smoke")
+                account.run = run - 1
+                account.release(lost=("open", "after"), CORE_API_RELEASE_RESUME="101")
+                output = self.passes(account, self.OPEN.format(101), ready=False, CORE_API_RELEASE_RESUME="101")
+                self.assertIn("Last attempt to begin publishing: run 101 attempt 1.", output)
+                self.assertEqual(self.follow(account, output), before)
+                # GitHub Actions shows no publish step of an attempt that the journal lists later, so one source is wrong.
+                account.tried[-1]["jobs"][0].update(runner_id=0, steps=[])
+                attempt = account.tried[-1]["attempt"]
+                self.refuses(account, f"the journal lists run {run} attempt {attempt} after run 101 attempt 1")
+
+    def test_a_change_by_hand_under_an_attempt_that_never_published_names_nothing(self):
+        """The attempt opened the journal and stopped, so it uploaded nothing. An API by hand is not its upload."""
+        for by_hand_first in (False, True):
+            with self.subTest(by_hand_first=by_hand_first):
+                account = self.account(live=True)
+
+                def by_hand(account=account):
+                    serve(account.world, API, "by-hand", **kept(account.world["workers"][API]))
+
+                if by_hand_first:
+                    by_hand()
+                account.release(lost=("open", "after"))
+                if not by_hand_first:
+                    self.assertIn("both Workers already run what run 100 attempt 1 left", self.seen(account)[1])
+                    by_hand()
+                self.refuses(account, "no attempt began publishing after run 100 attempt 1, so something else changed")
+
+    def test_fully_recorded_reruns_go_back_and_clear_consumers(self):
+        """Every attempt is a rerun of the upgrade's run. The verdict names each by its own number."""
+        account = self.account(live=True)
+        oldest = self.pair(account)
+        self.attempt(account, "api-smoke")
+        for attempt, fault in ((2, "api-smoke"), (3, "")):
+            self.rerun(account, 101, fault)
+            code, output = self.seen(account)
+            self.assertEqual((code, self.follow(account, output)), (0, oldest), output)
+            self.assertIn(f"To go back from run 101 attempt {attempt} to run 100 attempt 1, ", output)
+        middle = self.pair(account)
+        self.rerun(account, 101)
+        output = self.passes(account, "upgrade release", ready=True)
+        self.assertIn("To go back from run 101 attempt 4 to run 101 attempt 3, ", output)
+        self.assertEqual(self.follow(account, output), middle)
+        self.back_by_hand(account, middle)
+        output = self.passes(account, "upgrade release", ready=True)
+        self.assertIn("both Workers already run what run 101 attempt 3 left", output)
+        self.assertIn("Run 101 attempt 3 completed with these versions and this database.", output)
+        # A rerun of the older release's run completes last. Its place in GitHub's list is still below run 101.
+        self.rerun(account, 100)
+        output = self.passes(account, "upgrade release", ready=True)
+        self.assertIn("Last attempt to begin publishing: run 100 attempt 2.", output)
+
+    def test_records_that_name_no_attempt_stop_a_rollback_and_consumers(self):
+        """Entries from before the journal recorded attempts give only the run, which every rerun of it shares."""
+        def older(account, *which):
+            for at in which:
+                row = account.statuses[at]
+                row["target_url"] = re.sub(r"/attempts/\d+", "", row["target_url"])
+
+        account = self.account(live=True)
+        before = self.pair(account)
+        self.attempt(account)
+        older(account, 0, 1)
+        output = self.passes(account, "upgrade release", ready=True)
+        self.assertIn("To go back from run 101 attempt 1 to run 100 attempt unknown, ", output)
+        self.assertEqual(self.follow(account, output), before)
+        older(account, 2, 3)
+        unnamed = 'run 101 attempt 1 was the last to begin "Publish the release", and the newest journal entries do not'
+        self.fixes_forward(account, self.refuses(account, unnamed))
+        account = self.account(live=True)
+        self.attempt(account, "api-smoke")
+        older(account, 2)
+        self.fixes_forward(account, self.refuses(account, unnamed))
+
+    def test_what_github_actions_does_not_settle_stops_a_rollback_and_consumers(self):
+        def last(change):
+            return lambda account: change(account.tried[-1])
+
+        def step(**values):
+            return last(lambda tried: Account.publishing(tried).update(values))
+
+        def rerun_of_another_workflow_version(account):
+            """A rerun keeps its run's workflow file, and an older one published in a step of another name."""
+            account.run = 100
+            Account.publishing(account.starts())["name"] = "Deploy production"
+
+        def at_the_same_time(account):
+            account.run = 102
+            tried = account.starts("failure")
+            Account.publishing(tried)["started_at"] = Account.publishing(account.tried[-2])["started_at"]
+
+        unsettled, unread = "GitHub Actions does not show whether run ", "GitHub Actions could not be read (a run without "
+        for case, change, reason in (
+                ("no runs", lambda account: account.tried.clear(), "GitHub Actions shows no attempt that began"),
+                ("not ended", last(lambda tried: tried.update(status="in_progress")),
+                 "run 101 attempt 1 of `Deploy production` has not ended. Inspect again once it has"),
+                ("the steps are gone", last(lambda tried: tried["jobs"][0].update(steps=[])), f"{unsettled}101 attempt 1"),
+                ("the step has no end", step(conclusion=None), f"{unsettled}101 attempt 1"),
+                ("the step has no start", step(started_at=None), f"{unread}a readable time)"),
+                ("the run has no date", last(lambda tried: tried.update(updated_at=None)), f"{unread}a readable time)"),
+                ("the run has no attempts", last(lambda tried: tried.update(attempt=None)), f"{unread}an attempt number)"),
+                ("another version of the workflow", rerun_of_another_workflow_version, f"{unsettled}100 attempt 2"),
+                ("two at once", at_the_same_time, unsettled)):
+            with self.subTest(case=case):
+                account = self.account(live=True)
+                before = self.pair(account)
+                self.attempt(account)
+                tried = json.dumps(account.tried)
+                change(account)
+                self.refuses(account, reason)
+                self.back_by_hand(account, before)
+                self.refuses(account, reason)
+                account.tried = json.loads(tried)
+                self.passes(account, "upgrade release", ready=True)
+        # An attempt that GitHub Actions cannot place, but that ended before the last one began, settles nothing less.
+        account = self.account(live=True)
+        before = self.pair(account)
+        Account.publishing(account.tried[0])["name"] = "Deploy production"
+        self.attempt(account)
+        self.assertEqual(self.follow(account, self.passes(account, "upgrade release", ready=True)), before)
+
+    def test_unreadable_github_actions_stop_only_the_rollback_and_consumers(self):
+        """A release goes on without them. Once they are readable again, the inspection names what it did before."""
+        account = self.account(live=True)
+        self.attempt(account)
+        middle = self.pair(account)
+        with mock.patch.object(Account, "actions", lambda account: {"unreadable": "HTTP 403"}):
+            reason = "GitHub Actions could not be read (HTTP 403). Inspect again."
+            self.assertIn(": upgrade release.", self.refuses(account, reason))
+            self.attempt(account, "api-smoke")
+            self.refuses(account, reason)
+        self.assertEqual(self.follow(account, self.seen(account)[1]), middle)
+
+    def test_an_attempt_that_starts_during_the_inspection_reports_nothing(self):
+        def starts(run, status):
+            def hook(account):
+                account.run = run
+                account.starts("failure")["status"] = status
+            return hook
+
+        for run in (102, 101, 100):
+            for status in ("in_progress", "completed"):
+                with self.subTest(run=run, status=status):
+                    account = self.account(live=True)
+                    self.attempt(account)
+                    self.stops(account, "changed during the inspection", before_recheck=starts(run, status))
 
     def test_a_release_that_went_back_is_never_skipped(self):
         """An upgrade completes and both Workers go back from it. That upgrade still completed right before the next
@@ -2326,7 +2609,7 @@ class InspectionJournalTest(unittest.TestCase):
         second = {service: account.world["workers"][service]["version"] for service in (WEB, API)}
         self.assertFalse(set(first.values()) & set(second.values()))
         output = self.passes(account, "upgrade release", ready=True)
-        self.assertIn(f"Run {account.run} completed with these versions and this database.", output)
+        self.assertIn(f"Run {account.run} attempt 1 completed with these versions and this database.", output)
         saved = json.dumps(account.world)
         for back in ((API,), (WEB,), (WEB, API), (API, WEB)):
             with self.subTest(rolled_back=back):
@@ -2338,13 +2621,14 @@ class InspectionJournalTest(unittest.TestCase):
                 if len(back) == 1:
                     # Both releases it is made of are named, so the operator can see which pair to restore.
                     for run, pair in ((account.run - 1, first), (account.run, second)):
-                        self.assertRegex(output, f"run {run} completed with db [^ ]+, web {pair[WEB]}, api {pair[API]}")
+                        self.assertRegex(
+                            output, f"run {run} attempt 1 completed with db [^ ]+, web {pair[WEB]}, api {pair[API]}")
                     # Releasing again stays possible and leaves a pair that clears consumers.
-                    statuses, run = list(account.statuses), account.run
+                    statuses, run, tried = list(account.statuses), account.run, list(account.tried)
                     code, output = account.release()
                     self.assertEqual(code, 0, output)
                     self.passes(account, "upgrade release", ready=True)
-                    account.statuses, account.run = statuses, run
+                    account.statuses, account.run, account.tried = statuses, run, tried
 
     def test_versions_of_an_interrupted_release_never_clear_consumers(self):
         for fault, half in (("web-publish", API), ("web-smoke", None)):
@@ -2477,7 +2761,8 @@ class InspectionJournalTest(unittest.TestCase):
         self.unwind(account)
         code, out, _ = self.journal_step(account, "read")
         self.assertEqual(code, 0)
-        self.assertEqual(json.loads(json.loads(out.splitlines()[0])["RELEASE_JOURNAL"]), json.loads(account.journal()))
+        self.assertEqual(json.loads(json.loads(out.splitlines()[0])["RELEASE_JOURNAL"]),
+                         json.loads(account.journal()) | {"publish": {"run": entry["run"], "attempt": "1"}})
         self.stops(account, "the journal shows no close for it", CORE_API_D1_ID=entry["db"])
         for main, fail, why in (("def", "", "main has moved"), ("abc", "HTTP 403", "HTTP 403")):
             with self.subTest(why=why):
@@ -2497,6 +2782,7 @@ class InspectionJournalTest(unittest.TestCase):
 
         def in_flight(account):
             account.run += 1
+            account.starts(None)["status"] = "in_progress"
             (account.tree / "release-plan.json").write_text(json.dumps({
                 "journal": f"db={DB} web=web-old api=api-old", "hosts": {"web_host": SITE, "api_host": ACCOUNT}}))
             account.record("open")
