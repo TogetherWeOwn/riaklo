@@ -253,6 +253,8 @@ def journal_from_workflow():
         journal["completed"] = [
             {"run": str(done["run"]), "left": [(str(name), str(value)) for name, value in done["left"]]}
             for done in journal.get("completed", [])]
+        journal["records"] = [{str(name): str(value) for name, value in record.items()}
+                              for record in journal.get("records", [])]
         if journal["released"] != bool(journal["releases"]):
             raise ValueError
         if opened is not None:
@@ -263,7 +265,21 @@ def journal_from_workflow():
     return journal
 
 
-def inspection_verdict(sha, kind, journal, live):
+def rollback_advice(journal, live, histories):
+    """The one place that names versions to roll back to. What an entry, a plan or a deployment list shows only ran,
+    and a failed release can have been part of it."""
+    done, reason = release_state.rollback_target(journal, live, histories)
+    if not done:
+        return f"Run no rollback: {reason}."
+    left, (web, api) = dict(done["left"]), histories
+    newest = journal["open"] or journal["completed"][-1]
+    return (f"To go back from run {newest['run']} to run {done['run']}, which completed with both versions and this "
+            "database, run both "
+            f"`wrangler rollback {left['api']} --name {api.service}` and "
+            f"`wrangler rollback {left['web']} --name {web.service}`.")
+
+
+def inspection_verdict(sha, kind, journal, live, histories):
     """Only the versions and database that one completed release left together clear consumers. A resume is recovery,
     not readiness."""
     revision = (f"Verified live revision: web {live.web or 'none'}, API {live.api or 'none'}, database "
@@ -272,16 +288,18 @@ def inspection_verdict(sha, kind, journal, live):
         # A close that GitHub keeps but does not list reads like one that never happened, however often it is read.
         return (f"Inspection passed at {sha}: resume of run {journal['open']['run']}. The journal shows no close for "
                 "that run, which does not prove that its release never completed, so remove nothing. Its entry stays "
-                f"open until a resumed release closes it. {revision} Consumer ready: no.")
+                f"open until a resumed release closes it. {revision} {rollback_advice(journal, live, histories)} "
+                "Consumer ready: no.")
     if kind == "first":
         return (f"Inspection passed at {sha}: first release. {revision} Consumer ready: no, the journal shows no "
                 "completed release.")
-    # Every upload is a new version, so a version belongs to one release. One that several name proves nothing.
-    held = [done for done in journal["completed"] if {live.web, live.api} & {value for _, value in done["left"]}]
-    if len(held) == 1 and sorted(held[0]["left"]) == [("api", live.api), ("db", live.database), ("web", live.web)]:
+    revision += f" {rollback_advice(journal, live, histories)}"
+    done = release_state.completed_with(journal, live.web, live.api)
+    if done and dict(done["left"])["db"] == live.database:
         return (f"Inspection passed at {sha}: upgrade release. The journal's last release closed and none is "
-                f"open. {revision} Run {held[0]['run']} completed with these versions and this database. "
+                f"open. {revision} Run {done['run']} completed with these versions and this database. "
                 "Consumer ready: yes.")
+    held = [done for done in journal["completed"] if {live.web, live.api} & {value for _, value in done["left"]}]
     reason = "; ".join(f"run {done['run']} completed with {', '.join(' '.join(kept) for kept in done['left'])}"
                        for done in held) or "no completed release recorded either version"
     return (f"Inspection passed at {sha}: upgrade release. {revision} Consumer ready: no, these versions and this "
@@ -294,11 +312,11 @@ def inspect_twice(sha, journal):
     seen = []
     for _ in range(2):
         _, web, api, live, kind = inspect(sha, journal)
-        seen.append((live, kind, [release_state.deployment_list(read, target) for target in (web, api)]))
+        seen.append((live, kind, {target: release_state.deployment_list(read, target) for target in (web, api)}))
     if seen[0] != seen[1]:
         raise SystemExit("Production changed during the inspection, so its reads may mix two states and nothing is "
                          "reported. Inspect again once nothing changes production.")
-    return live, kind
+    return seen[0]
 
 
 def plan(sha, path):
@@ -310,21 +328,21 @@ def plan(sha, path):
                          "inspection a resume needs. Nothing was written. Inspect, then run Deploy production by hand.")
     before = f"db={live.database or 'new'} web={live.web or 'none'} api={live.api or 'none'}"
     hosts = {"web_host": web.host, "api_host": api.host}
-    Path(path).write_text(json.dumps({"sha": sha, "live": asdict(live), "journal": before, "hosts": hosts}))
+    # What a rollback of this release would go back to. An inspection proves it again before anyone uses it.
+    left = release_state.went_live_after(journal, live)
+    back = {"back": dict(left["left"])["web"]} if left else {}
+    Path(path).write_text(
+        json.dumps({"sha": sha, "live": asdict(live), "journal": before, "hosts": hosts, "back": back}))
     note(f"Planned a {kind} release of {sha}. Before it: {before}.")
-    if kind == "upgrade":
-        note(f"To restore, run both `wrangler rollback {live.api} --name {api.service}` and "
-             f"`wrangler rollback {live.web} --name {web.service}`. Keep the database: migrations only add to "
-             "the schema, and Time Travel would drop later writes. For damaged data follow "
-             "docs/operations/d1-restore.md with the last time the data is known to be good.")
-    elif kind == "resume":
-        opened = journal["open"]
-        note(f"Resuming run {opened['run']}. It opened at {opened['at']}, before which the database "
-             f"was {opened['db']}, web was {opened['web']} and API was {opened['api']}.")
-    if kind != "upgrade":
-        # This is written before the release ends, and a run can fail after it closed its journal entry.
-        note("This summary does not know how the release ended. A failed run can still have completed it, so remove "
-             "nothing. Inspect again and follow \"Recovering\" in docs/operations/03_release.md.")
+    if kind == "resume":
+        note(f"Resuming run {journal['open']['run']}. It opened at {journal['open']['at']}.")
+    # This is written before the release ends, and a run can fail after it closed its journal entry.
+    note("This summary does not know how the release ended. A failed run can still have completed it, so remove "
+         "nothing. The versions above only ran before it, and a failed release can have left them, so never roll back "
+         "to them from here. Inspect again and follow \"Recovering\" in docs/operations/03_release.md. Only that "
+         "inspection can name versions to roll back to. Keep the database: migrations only add to the schema, and Time "
+         "Travel would drop later writes. For damaged data follow docs/operations/d1-restore.md with the last time the "
+         "data is known to be good.")
 
 
 def run_deploy(service, command, **kwargs):
@@ -664,8 +682,8 @@ def main():
         verdict = Path(os.environ["RUNNER_TEMP"], "inspection-verdict")
         verdict.unlink(missing_ok=True)
         journal = journal_from_workflow()
-        live, kind = inspect_twice(sha, journal)
-        verdict.write_text(inspection_verdict(sha, kind, journal, live) + " Nothing was changed.\n")
+        live, kind, histories = inspect_twice(sha, journal)
+        verdict.write_text(inspection_verdict(sha, kind, journal, live, histories) + " Nothing was changed.\n")
         print("Provider reads finished. The verdict waits for a second read of main and the release journal.",
               flush=True)
         return

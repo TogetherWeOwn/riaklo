@@ -203,6 +203,63 @@ def lost_after_release(lost):
             "closed\" in docs/operations/03_release.md says.")
 
 
+def completed_with(journal, web, api):
+    """The completed release that left exactly this pair, or None. Every upload is a new version, so a version belongs
+    to one release. One that several name proves nothing."""
+    held = [done for done in journal["completed"] if {web, api} & {value for _, value in done["left"]}]
+    left = sorted(held[0]["left"]) if len(held) == 1 else []
+    if [name for name, _ in left] == ["api", "db", "web"] and (left[0][1], left[2][1]) == (api, web):
+        return held[0]
+    return None
+
+
+def came_before(journal):
+    """The completed release that every record of the newest release says ran before it, or None. A record that leads to
+    no completed release means that the list lacks one or that production changed outside a release. Records that name
+    versions of two completed releases contradict each other."""
+    versions = {version for record in journal["records"] for version in record.values()}
+    named = [done for done in journal["completed"] if versions & {value for _, value in done["left"]}]
+    left = dict(named[0]["left"]) if len(named) == 1 else {}
+    web, api = left.get("web"), left.get("api")
+    if completed_with(journal, web, api) and all(
+            record.get("back") == web or (record.get("web"), record.get("api")) == (web, api)
+            for record in journal["records"]):
+        return named[0]
+    return None
+
+
+def went_live_after(journal, live):
+    """The completed release a new attempt records as the one before it: what runs now, or what the open entry's
+    records lead to."""
+    return completed_with(journal, live.web, live.api) or journal["open"] and came_before(journal)
+
+
+def rollback_target(journal, live, histories):
+    """What to go back to from the release that is open or, with none open, closed last: (the completed release before
+    it, None) or (None, why none is proven). histories holds each Worker's deployments, web first. They show changes
+    that the journal's list can lack."""
+    done = came_before(journal)
+    if not done:
+        return None, "the journal does not show which completed release ran before this one"
+    left = dict(done["left"])
+    if left["db"] != live.database:
+        return None, f"run {done['run']} came before this release but completed with database {left['db']}"
+    # What each Worker ran at the newest record. An open attempt can upload once more to each without another record.
+    # A third completed release that served after the one to go back to would be skipped.
+    closed = None if journal["open"] else journal["completed"][-1]
+    recorded = dict(closed["left"]) if closed else journal["records"][-1]
+    skipped = {value for other in journal["completed"] if other not in (done, closed) for _, value in other["left"]}
+    for (target, deployments), name in zip(histories.items(), ("web", "api")):
+        version, since = left[name], recorded.get(name)
+        served = [row["versions"][0]["version_id"] if len(row["versions"]) == 1 else None for row in deployments or []]
+        if version not in served or since not in served or skipped & set(served[:served.index(version)]) or (
+                0 if closed else 1) < sum(other != version for other in served[:served.index(since)]):
+            return None, f"the deployments of {target.service} do not match the journal"
+    if (live.web, live.api) == (left["web"], left["api"]):
+        return None, f"both Workers already run what run {done['run']} left"
+    return done, None
+
+
 def decide(live, journal, resume, hosts):
     if opened := journal["open"]:
         original = (opened.get("web_host"), opened.get("api_host"))
@@ -211,10 +268,9 @@ def decide(live, journal, resume, hosts):
                  f"{hosts[1]}. Finish that release on its own hostnames first. Nothing was written.")
         if resume != opened["run"]:
             stop(f"Run {opened['run']} opened a release at {opened['at']} and the journal shows no close for it. "
-                 "That does not prove that it never completed, so remove nothing. Before it, the database was "
-                 f"{opened['db']}, web was {opened['web']} and API was {opened['api']}. Follow \"Recovering\" in "
-                 f"docs/operations/03_release.md, then set CORE_API_RELEASE_RESUME to {opened['run']}, inspect and "
-                 "run Deploy production by hand.")
+                 "That does not prove that it never completed, so remove nothing. To recover, set "
+                 f"CORE_API_RELEASE_RESUME to {opened['run']}, inspect and follow \"Recovering\" in "
+                 "docs/operations/03_release.md. Only the inspection can name versions to roll back to.")
         return "resume"
     deployed = (live.web is not None, live.api is not None, live.web_attached, live.api_attached)
     if not any(deployed):

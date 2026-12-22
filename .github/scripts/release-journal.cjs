@@ -24,23 +24,41 @@ function summarize(statuses) {
   const db = dbs[0] ?? "new";
   // For each success, the databases recorded by the entries since the success before it, retries included.
   const releases = [];
+  // What each success says it left, as its link gives it: a name and a value for each version and the database.
+  const completed = [];
   let since = 0;
+  let newest = [];
   entries.forEach((s, i) => {
     if (s.state !== "success") return;
     releases.push(databases(entries.slice(since, i)));
+    const link = URL.canParse(s.target_url) ? new URL(s.target_url) : null;
+    completed.push({
+      run: link?.pathname.split("/").pop() ?? "unknown",
+      left: [...(link?.searchParams ?? [])].filter(([name]) => name !== "back"),
+    });
+    newest = entries.slice(since, i + 1);
     since = i + 1;
   });
-  // What each success says it left, as its link gives it: a name and a value for each version and the database. No
-  // rollback reaches versions older than these, and the summary has to fit in one environment variable.
-  const completed = entries
-    .filter((s) => s.state === "success" && URL.canParse(s.target_url))
-    .slice(-ROLLBACK_LIMIT)
-    .map((s) => new URL(s.target_url))
-    .map((link) => ({ run: link.pathname.split("/").pop(), left: [...link.searchParams] }))
-    .filter(({ left }) => left.length);
   const open = pending.length ? { ...pending[0], db, dbs } : null;
-  return { released: lastSuccess >= 0, releases, completed, open };
+  if (open) newest = entries.slice(since);
+  return {
+    released: lastSuccess >= 0,
+    releases,
+    // No rollback reaches versions older than these, and the summary has to fit in one environment variable.
+    completed: completed.slice(-ROLLBACK_LIMIT),
+    open,
+    // The records of the release that is open or, with none open, closed last.
+    records: newest.map(before),
+  };
 }
+
+// What one record says ran before its release. An attempt records the web and API versions it found. A resume finds
+// what a failed attempt left, so every record also names the last completed release, by the web version it left.
+const before = (s) => {
+  const { web, api } = s.state === "pending" ? fields(s.description) : {};
+  const back = URL.canParse(s.target_url) ? new URL(s.target_url).searchParams.get("back") : null;
+  return { web, api, back: back ?? undefined };
+};
 
 const databases = (entries) => [
   ...new Set(entries.filter((s) => s.state === "pending").map((s) => fields(s.description).db)),
@@ -110,22 +128,22 @@ const runnerFile = (name) => `${process.env.RUNNER_TEMP}/${name}`;
 const plan = () => JSON.parse(readFileSync(runnerFile("release-plan.json"), "utf8"));
 
 async function open(kit) {
-  const { journal, hosts } = plan();
-  await record(kit, "pending", journal, hosts);
+  const { journal, hosts, back } = plan();
+  await record(kit, "pending", journal, { ...hosts, ...back });
 }
 
 async function remember(kit) {
   if (!existsSync(runnerFile("release-database"))) return;
   const id = readFileSync(runnerFile("release-database"), "utf8").trim();
-  const { journal, hosts } = plan();
-  await record(kit, "pending", journal.replace("db=new", `db=${id}`), hosts);
+  const { journal, hosts, back } = plan();
+  await record(kit, "pending", journal.replace("db=new", `db=${id}`), { ...hosts, ...back });
 }
 
 // The publish step writes release-verified.json only after its last read showed its own uploads serving together.
 // Without that file nothing is closed.
 async function close(kit) {
   const left = JSON.parse(readFileSync(runnerFile("release-verified.json"), "utf8"));
-  await record(kit, "success", `released ${kit.context.sha}`, left);
+  await record(kit, "success", `released ${kit.context.sha}`, { ...left, ...plan().back });
 }
 
 module.exports = { ANCHOR, CONTEXT, close, open, read, recheck, remember, summarize };
