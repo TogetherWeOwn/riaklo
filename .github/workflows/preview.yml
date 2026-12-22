@@ -70,8 +70,14 @@ jobs:
     env:
       PR_NUMBER: ${{ github.event.pull_request.number || github.event.workflow_run.pull_requests[0].number }}
     steps:
+      - name: Checkout main
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+
       # The group may have held this job behind a teardown, or given it the teardown's
-      # pending slot, so a PR closed or unlabeled by now loses its site here.
+      # pending slot, so a PR with no current preview request loses its site here.
       - id: resolve
         name: Resolve the CI bundle
         env:
@@ -81,12 +87,12 @@ jobs:
           RUN_ID: ${{ github.event.workflow_run.id }}
         run: |
           skip() { echo "$1"; echo "skip=true" >> "$GITHUB_OUTPUT"; exit 0; }
-          pr=$(gh pr view "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --json state,labels,headRefOid)
-          if ! jq -e '.state == "OPEN" and any(.labels[]; .name == "preview")' <<< "$pr" > /dev/null; then
-            printf 'gone=true\nclear_label=%s\n' "$(jq 'any(.labels[]; .name == "preview")' <<< "$pr")" >> "$GITHUB_OUTPUT"
-            skip "PR #$PR_NUMBER is closed or not labeled preview; not deploying."
+          pr=$(bash .github/scripts/preview-state.sh)
+          if jq -e .gone <<< "$pr" > /dev/null; then
+            jq -r '"gone=true", "clear_label=\(.clear_label)"' <<< "$pr" >> "$GITHUB_OUTPUT"
+            skip "PR #$PR_NUMBER is closed or has no current preview request; not deploying."
           fi
-          jq -e --arg sha "$HEAD_SHA" '.headRefOid == $sha' <<< "$pr" > /dev/null \
+          jq -e --arg sha "$HEAD_SHA" '.head == $sha' <<< "$pr" > /dev/null \
             || skip "PR #$PR_NUMBER is no longer at $HEAD_SHA; not deploying."
           if [ "$EVENT" = pull_request_target ]; then
             runs=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$HEAD_SHA&event=pull_request&status=success&per_page=100")
@@ -99,22 +105,14 @@ jobs:
             || skip "CI run $RUN_ID has no web-test-site bundle; the change did not build the web shell."
           printf 'skip=false\nrun_id=%s\n' "$RUN_ID" >> "$GITHUB_OUTPUT"
 
-      # Before the delete, so a deleted site never leaves its label for a reopened PR to
-      # deploy from, and a label added while the delete runs is kept as a new request.
-      - name: Clear the label of a closed PR
+      # Before the delete, so a label added while the delete runs is kept as a new request.
+      - name: Clear the old label
         if: steps.resolve.outputs.clear_label == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh pr edit "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --remove-label preview
 
-      - name: Checkout main
-        if: steps.resolve.outputs.skip != 'true' || steps.resolve.outputs.gone == 'true'
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
-        with:
-          ref: ${{ github.event.repository.default_branch }}
-          persist-credentials: false
-
-      - name: Delete the preview of a closed or unlabeled PR
+      - name: Delete a preview nobody wants now
         if: steps.resolve.outputs.gone == 'true'
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
