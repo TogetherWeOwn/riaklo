@@ -78,13 +78,14 @@ jobs:
 
       # The group may have held this job behind a teardown, or given it the teardown's
       # pending slot, so a PR with no current preview request loses its site here.
+      # A run lists the PRs open on its branch now, so a closed PR's run can list this one.
+      # Only the bundle's name says which PR it was built for.
       - id: resolve
         name: Resolve the CI bundle
         env:
           GH_TOKEN: ${{ github.token }}
-          EVENT: ${{ github.event_name }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha || github.event.workflow_run.head_sha }}
-          RUN_ID: ${{ github.event.workflow_run.id }}
+          EVENT_RUN_ID: ${{ github.event.workflow_run.id }}
         run: |
           skip() { echo "$1"; echo "skip=true" >> "$GITHUB_OUTPUT"; exit 0; }
           pr=$(bash .github/scripts/preview-state.sh)
@@ -94,16 +95,18 @@ jobs:
           fi
           jq -e --arg sha "$HEAD_SHA" '.head == $sha' <<< "$pr" > /dev/null \
             || skip "PR #$PR_NUMBER is no longer at $HEAD_SHA; not deploying."
-          if [ "$EVENT" = pull_request_target ]; then
-            runs=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$HEAD_SHA&event=pull_request&status=success&per_page=100")
-            RUN_ID=$(jq -r --arg repo "$GITHUB_REPOSITORY" --argjson pr "$PR_NUMBER" '
-              first(.workflow_runs[] | select(.head_repository.full_name == $repo and [.pull_requests[].number] == [$pr]).id) // empty' <<< "$runs")
-            [ -n "$RUN_ID" ] || skip "CI has no successful run at $HEAD_SHA for PR #$PR_NUMBER alone; the preview deploys when it does."
-          fi
-          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/artifacts?name=web-test-site" \
-            --jq 'any(.artifacts[]; .expired == false)' | grep -qx true \
-            || skip "CI run $RUN_ID has no web-test-site bundle; the change did not build the web shell."
-          printf 'skip=false\nrun_id=%s\n' "$RUN_ID" >> "$GITHUB_OUTPUT"
+          runs=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$HEAD_SHA&event=pull_request&status=success&per_page=100")
+          runs=$(jq -r --arg repo "$GITHUB_REPOSITORY" --argjson pr "$PR_NUMBER" '
+            .workflow_runs[] | select(.head_repository.full_name == $repo and [.pull_requests[].number] == [$pr]).id' <<< "$runs")
+          for run_id in $EVENT_RUN_ID $runs; do
+            built=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id/artifacts?name=web-test-site-$PR_NUMBER" \
+              --jq 'any(.artifacts[]; .expired == false)')
+            if [ "$built" = true ]; then
+              printf 'skip=false\nrun_id=%s\n' "$run_id" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          done
+          skip "No successful CI run at $HEAD_SHA has a web shell bundle for PR #$PR_NUMBER alone; not deploying."
 
       # Before the delete, so a label added while the delete runs is kept as a new request.
       - name: Clear the old label
@@ -138,7 +141,7 @@ jobs:
         if: steps.resolve.outputs.skip != 'true'
         uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
         with:
-          name: web-test-site
+          name: web-test-site-${{ env.PR_NUMBER }}
           github-token: ${{ github.token }}
           run-id: ${{ steps.resolve.outputs.run_id }}
           path: .svelte-kit/test-site
