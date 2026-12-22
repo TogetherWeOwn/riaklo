@@ -100,6 +100,17 @@ test("release.yml: a preview release stays a draft and is never announced", () =
   }
 });
 
+test("ci.yml: the required Check job needs every other job", () => {
+  const { check, ...others } = jobs(workflows.find((w) => w.file === "ci.yml").text);
+  const needs = /^ {4}needs:(.*\n(?: {6}.*\n)*)/m.exec(header(check))[1].match(/\w[\w-]*/g);
+  const missing = Object.keys(others).filter((name) => !needs.includes(name));
+  assert.deepEqual(
+    missing,
+    [],
+    `Add ${missing.join(", ")} to check.needs in ci.yml. Branch protection requires only Check, so a job outside needs can fail and the pull request still merges.`,
+  );
+});
+
 test("pr-limits.yml: nothing is written until PR_LIMITS_ENFORCE is true", () => {
   const { text } = workflows.find((w) => w.file === "pr-limits.yml");
   const callers = Object.values(jobs(text))
