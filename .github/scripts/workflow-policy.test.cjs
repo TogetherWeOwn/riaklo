@@ -3,13 +3,14 @@ const { readdirSync, readFileSync } = require("node:fs");
 const { join } = require("node:path");
 const { test } = require("node:test");
 
-const dir = join(__dirname, "..", "workflows");
-const workflows = readdirSync(dir)
-  .filter((f) => /\.ya?ml$/.test(f))
-  .map((f) => ({
-    file: f,
-    text: readFileSync(join(dir, f), "utf8").replace(/^\s*#.*\n/gm, ""),
+const read = (dir, files) =>
+  files.map((file) => ({
+    file,
+    text: readFileSync(join(__dirname, "..", dir, file), "utf8").replace(/^\s*#.*\n/gm, ""),
   }));
+const list = (dir) => readdirSync(join(__dirname, "..", dir));
+const workflows = read("workflows", list("workflows").filter((f) => /\.ya?ml$/.test(f)));
+const actions = read("actions", list("actions").map((name) => join(name, "action.yml")));
 
 function jobs(text) {
   const body = text.split(/^jobs:\n/m)[1] ?? "";
@@ -32,7 +33,7 @@ const runsProjectCode = (block) =>
     block,
   );
 
-for (const { file, text } of workflows) {
+for (const { file, text } of [...workflows, ...actions]) {
   test(`${file}: third-party actions are pinned to a full commit SHA`, () => {
     for (const m of text.matchAll(/^\s*-?\s*uses:\s*([^\s#]+)/gm)) {
       const ref = m[1];
@@ -40,7 +41,9 @@ for (const { file, text } of workflows) {
       assert.match(ref, /@[0-9a-f]{40}$/, `${ref} is not pinned to a commit SHA`);
     }
   });
+}
 
+for (const { file, text } of workflows) {
   test(`${file}: permissions are declared, at the top or on every job`, () => {
     if (/^permissions:/m.test(text)) return;
     for (const [name, block] of Object.entries(jobs(text))) {
@@ -97,6 +100,29 @@ test("release.yml: a preview release stays a draft and is never announced", () =
   assert.ok(publishing.length > 0, "release.yml has no step that publishes or announces a release");
   for (const { name, guards } of publishing) {
     assert.match(guards, /release_channel != 'preview'/, `${name} publishes or announces a preview release`);
+  }
+});
+
+test("ci.yml: the required Check job needs every other job", () => {
+  const { check, ...others } = jobs(workflows.find((w) => w.file === "ci.yml").text);
+  const needs = /^ {4}needs:(.*\n(?: {6}.*\n)*)/m.exec(header(check))[1].match(/\w[\w-]*/g);
+  const missing = Object.keys(others).filter((name) => !needs.includes(name));
+  assert.deepEqual(
+    missing,
+    [],
+    `Add ${missing.join(", ")} to check.needs in ci.yml. Branch protection requires only Check, so a job outside needs can fail and the pull request still merges.`,
+  );
+});
+
+test("a job that checks out two commits builds their Workers with build-worker-pair", () => {
+  for (const { file, text } of workflows) {
+    for (const [name, block] of Object.entries(jobs(text))) {
+      const trees = steps(block).filter((step) => /uses: actions\/checkout@/.test(step) && /^ {10}path: /m.test(step));
+      assert.ok(
+        trees.length < 2 || !block.includes("worker-build"),
+        `${file} ${name}: use ./.github/actions/build-worker-pair. It installs the Worker dependencies of both commits before it builds them.`,
+      );
+    }
   }
 });
 
