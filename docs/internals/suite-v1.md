@@ -20,4 +20,4 @@ To exercise provider controls, set `STRIPE_TEST_PORTAL_CONFIGURATION` to an isol
 
 Use two synthetic members with different plans and storage balances. Verify that a disabled app and an unentitled app both stay out of the launcher, that the API and rendered pages agree, and that one member cannot manage another's subscription. Check that the included allowance and projection update after a downgrade and that export links persist after cancellation. Verify the configured beacon and matching request IDs. Turn off the flag and check the new routes return 404, then remove the site's Workers, database, and Web Analytics registration.
 
-Privacy & Legal Officer review is required before this processes live member data.
+The release PR must link [release evidence](../privacy/suite-golive-pack.md#evidence-needed-before-live-enablement) for each affected flow before this processes live member data.

@@ -55,7 +55,7 @@ bash scripts/purge-proof/prove.sh \
   --evidence <evidence.json>
 ```
 
-The Cloudflare file supplies `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_API_TOKEN` for the staging account. The run takes about 3 minutes locally and up to 20 minutes with `--workers-dev`, because a newly deployed cron can take several minutes to start. It refuses a grant that expires within 45 minutes and exits 0 only if every check passes. Attach the evidence file to the queue row for the Privacy & Legal Officer. To rehearse without a grant, leave out `--grant`. To rehearse without Cloudflare, also leave out `--workers-dev`.
+The Cloudflare file supplies `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_API_TOKEN` for the staging account. The run takes about 3 minutes locally and up to 20 minutes with `--workers-dev`, because a newly deployed cron can take several minutes to start. It refuses a grant that expires within 45 minutes and exits 0 only if every check passes. Attach the evidence file to the release PR. To rehearse without a grant, leave out `--grant`. To rehearse without Cloudflare, also leave out `--workers-dev`.
 
 ## Expected evidence
 
