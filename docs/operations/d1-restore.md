@@ -19,8 +19,9 @@ database uses the Time Travel storage backend.
    data. Drive's read-only switch still permits reads and exports.
 2. While frozen, capture account closure evidence from the current Core primary
    into a restricted incident location outside the database being restored.
-   Capture the current bookmark before restoring. Hold the original capture
-   through any retries or rollback. The manifest contains opaque subjects and
+   Run the script from the deployed release, because it reads the closure
+   columns of that release. Capture the current bookmark before restoring.
+   Hold the original capture through any retries or rollback. The manifest contains opaque subjects and
    pending closure metadata. Store it encrypted with recovery evidence and
    share only counts in the incident record. If the current database is
    unavailable, obtain complete evidence from a trusted copy and reconcile
@@ -62,7 +63,11 @@ database uses the Time Travel storage backend.
    The replay deletes resurrected Core accounts through the same erasure
    trigger and cascades as the normal cleanup. It restores tombstones and
    reissues deliveries, including ones an app had already acknowledged. For
-   active download windows it reissues the original deadline. Preserve any
+   active download windows it reissues the original deadline. It keeps the
+   closure date of every closure that is still pending. For an account that
+   every app had already purged, Core has only the subject and sends no
+   `account_closed_at`. An app that needs that date must take it from its own
+   records from before the restore. Preserve any
    app delivery still pending in the capture. The receipt binds the replay to
    the evidence, Core database and selected consumers. Use a fresh receipt
    path if you repeat the replay while service is frozen, and verify that

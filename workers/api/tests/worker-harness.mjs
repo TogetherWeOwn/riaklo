@@ -87,7 +87,12 @@ entrypoint = "SessionPage"
   if (fixture) {
     fixture.expireClosure = () => {
       const sessionHash = createHash("sha256").update(randomBytes(32)).digest("base64url");
-      const sql = `UPDATE account_closure_windows SET delete_after = unixepoch() - 1 WHERE sub = '${fixture.sub}';
+      const { sub, undatedSub, windowedSub, clients: [, { id: otherClient }] } = fixture;
+      const sql = `UPDATE account_closure_windows SET delete_after = unixepoch() - 1,
+          account_closed_at = account_closed_at - delete_after + unixepoch() - 1 WHERE sub = '${sub}';
+        INSERT INTO accounts VALUES ('${undatedSub}', 'undated@example.test', 1), ('${windowedSub}', 'windowed@example.test', 1);
+        INSERT INTO account_closure_windows (id, sub, delete_after) VALUES ('${undatedSub}', '${undatedSub}', unixepoch() - 2);
+        INSERT INTO account_closure_window_deliveries (closure_id, client_id) VALUES ('${undatedSub}', '${otherClient}');
         INSERT INTO auth_sessions VALUES ('${sessionHash}', '${fixture.sub}', unixepoch(), unixepoch() + 3600);
         SELECT COUNT(*) AS issued FROM auth_sessions WHERE token_hash = '${sessionHash}';`;
       const result = JSON.parse(execFileSync(wrangler, [

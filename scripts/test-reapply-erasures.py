@@ -47,7 +47,7 @@ class ReapplyErasures(unittest.TestCase):
     def test_completed_erasure_and_pending_window_survive_restore(self):
         before_restore = Database()
         before_restore.query("DELETE FROM accounts WHERE sub = ?", SUB)
-        before_restore.query("INSERT INTO account_closure_windows VALUES (?, ?, 500)", ID, WINDOW)
+        before_restore.query("INSERT INTO account_closure_windows VALUES (?, ?, 500, 200)", ID, WINDOW)
         manifest = recovery.capture(before_restore)
         recovery.validate(manifest, before_restore.database)
 
@@ -61,12 +61,40 @@ class ReapplyErasures(unittest.TestCase):
             self.assertEqual(restored.query("SELECT * FROM auth_sessions"), [])
             self.assertEqual(restored.query("SELECT * FROM magic_links"), [])
             self.assertEqual(restored.query("SELECT client_id FROM account_closure_deliveries"), [{"client_id": "drive"}])
-            self.assertEqual(restored.query("SELECT delete_after FROM account_closure_windows"), [{"delete_after": 500}])
+            self.assertEqual(restored.query("SELECT delete_after, account_closed_at FROM account_closure_windows"),
+                             [{"delete_after": 500, "account_closed_at": 200}])
             restored.query("DELETE FROM account_closure_deliveries")
             restored.query("UPDATE account_closure_window_deliveries SET announced = 1")
             self.assertTrue(recovery.check(restored, manifest["closures"], 400))
             self.assertFalse(recovery.check(restored, manifest["closures"], 500))
             self.assertEqual(restored.query("SELECT sub FROM account_tombstones"), [{"sub": SUB}])
+
+    def test_pending_purge_keeps_its_id_and_known_closure_date(self):
+        def pending(db):
+            db.query("INSERT INTO account_closures VALUES (?, ?, 300, 100)", ID, SUB)
+            db.query("INSERT INTO account_closure_deliveries VALUES (?, 'drive')", ID)
+            return db
+
+        def replayed(manifest, db):
+            recovery.validate(manifest, "fixture")
+            for _ in range(2):
+                recovery.replay(db, manifest["closures"], {"drive"}, True, 400)
+            return db.query("SELECT id, closed_at, account_closed_at FROM account_closures")
+
+        erased_pending = pending(Database())
+        erased_pending.query("DELETE FROM accounts WHERE sub = ?", SUB)
+        dated = [{"id": ID, "closed_at": 300, "account_closed_at": 100}]
+        manifest = recovery.capture(erased_pending)
+        self.assertEqual(replayed(manifest, Database()), dated)
+        self.assertEqual(replayed(manifest, erased_pending), dated)
+
+        acknowledged = pending(Database())
+        acknowledged.query("DELETE FROM accounts WHERE sub = ?", SUB)
+        acknowledged.query("DELETE FROM account_closure_deliveries")
+        manifest = recovery.capture(acknowledged)
+        self.assertEqual(replayed(manifest, pending(Database())), dated)
+        self.assertEqual(replayed(manifest, Database()),
+                         [{"id": recovery.purge_id(SUB), "closed_at": 1, "account_closed_at": None}])
 
     def test_core_restore_check_rejects_resurrected_credentials_without_closures(self):
         db = Database()

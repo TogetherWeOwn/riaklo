@@ -47,16 +47,17 @@ def capture(db):
     while True:
         page = db.query("""
             WITH evidence AS (
-              SELECT t.sub, 'erased' AS phase, NULL AS id, NULL AS deadline FROM account_tombstones t
+              SELECT t.sub, 'erased' AS phase, NULL AS id, NULL AS deadline, NULL AS account_closed_at
+                FROM account_tombstones t
+                WHERE NOT EXISTS (SELECT 1 FROM account_closures c WHERE c.sub = t.sub)
               UNION ALL
-              SELECT c.sub, 'closed', c.id, c.closed_at FROM account_closures c
-                WHERE NOT EXISTS (SELECT 1 FROM account_tombstones t WHERE t.sub = c.sub)
+              SELECT c.sub, 'closed', c.id, c.closed_at, c.account_closed_at FROM account_closures c
               UNION ALL
-              SELECT w.sub, 'window', w.id, w.delete_after FROM account_closure_windows w
+              SELECT w.sub, 'window', w.id, w.delete_after, w.account_closed_at FROM account_closure_windows w
                 WHERE NOT EXISTS (SELECT 1 FROM account_closures c WHERE c.sub = w.sub)
                   AND NOT EXISTS (SELECT 1 FROM account_tombstones t WHERE t.sub = w.sub)
             )
-            SELECT sub, phase, id, deadline, (
+            SELECT sub, phase, id, deadline, account_closed_at, (
               SELECT json_group_array(client_id) FROM account_closure_deliveries d
                 JOIN account_closures c ON c.id = d.closure_id WHERE c.sub = evidence.sub
             ) AS purge_clients, (
@@ -79,15 +80,16 @@ def validate(manifest, source):
         raise ValueError("Recovery evidence does not match the source database")
     seen = set()
     for row in manifest["closures"]:
-        sub, phase = row["sub"], row["phase"]
+        sub, phase, date = row["sub"], row["phase"], row.get("account_closed_at")
         if not TOKEN.fullmatch(sub) or sub in seen:
             raise ValueError("Invalid or duplicate subject in recovery evidence")
         seen.add(sub)
         if phase == "erased":
-            if row["id"] is not None or row["deadline"] is not None:
+            if row["id"] is not None or row["deadline"] is not None or date is not None:
                 raise ValueError("Invalid erased subject metadata")
         elif (phase not in {"window", "closed"} or not TOKEN.fullmatch(row["id"])
-              or not isinstance(row["deadline"], int) or row["deadline"] < 1):
+              or not isinstance(row["deadline"], int) or row["deadline"] < 1
+              or date is not None and (not isinstance(date, int) or not 1 <= date <= row["deadline"])):
             raise ValueError("Invalid closure metadata")
         for clients in (row["purge_clients"], row["window_clients"]):
             if not isinstance(clients, list) or not all(CLIENT.fullmatch(client) for client in clients):
@@ -110,10 +112,12 @@ def replay(db, closures, clients, core_restored, now):
     for row in closures:
         sub = row["sub"]
         if not needs_purge(row, now):
-            db.query("""INSERT INTO account_closure_windows (id, sub, delete_after)
-                        VALUES (?, ?, ?) ON CONFLICT(sub) DO UPDATE SET
-                          delete_after = min(delete_after, excluded.delete_after)""",
-                     row["id"], sub, row["deadline"])
+            db.query("""INSERT INTO account_closure_windows (id, sub, delete_after, account_closed_at)
+                        VALUES (?, ?, ?, ?) ON CONFLICT(sub) DO UPDATE SET
+                          delete_after = min(delete_after, excluded.delete_after),
+                          account_closed_at = coalesce(min(account_closed_at, excluded.account_closed_at),
+                                                       account_closed_at, excluded.account_closed_at)""",
+                     row["id"], sub, row["deadline"], row.get("account_closed_at"))
             for client in clients | set(row["window_clients"]):
                 db.query("""INSERT INTO account_closure_window_deliveries (closure_id, client_id)
                             SELECT id, ? FROM account_closure_windows WHERE sub = ?
@@ -122,10 +126,16 @@ def replay(db, closures, clients, core_restored, now):
 
         deliveries = clients | set(row["purge_clients"]) | set(row["window_clients"])
         if deliveries:
-            db.query("""INSERT INTO account_closures (id, sub, closed_at)
-                        VALUES (?, ?, ?) ON CONFLICT(sub) DO UPDATE SET
-                          closed_at = min(closed_at, excluded.closed_at)""",
-                     row["id"] or purge_id(sub), sub, row["deadline"] or 1)
+            if row["phase"] == "erased":
+                db.query("""INSERT INTO account_closures (id, sub, closed_at)
+                            VALUES (?, ?, 1) ON CONFLICT(sub) DO NOTHING""", purge_id(sub), sub)
+            else:
+                db.query("""INSERT INTO account_closures (id, sub, closed_at, account_closed_at)
+                            VALUES (?, ?, ?, ?) ON CONFLICT(sub) DO UPDATE SET
+                              closed_at = min(closed_at, excluded.closed_at),
+                              account_closed_at = coalesce(min(account_closed_at, excluded.account_closed_at),
+                                                           account_closed_at, excluded.account_closed_at)""",
+                         row["id"], sub, row["deadline"], row.get("account_closed_at"))
             for client in deliveries:
                 db.query("""INSERT INTO account_closure_deliveries (closure_id, client_id)
                             SELECT id, ? FROM account_closures WHERE sub = ?

@@ -44,9 +44,15 @@ random 32-byte base64url key for each. Send the relevant key in the
   `POST /api/account-closures` once an approved closure is ready for purge
   and the applicable download period has ended. The core revokes all issuer
   sessions, blocks new sessions for that subject, and queues delivery in one
-  transaction. It returns HTTP 202 and the same `{id, sub, closed_at}` event
-  on retry while the event exists. Once Core erasure and all deliveries are
+  transaction. It returns HTTP 202 and the same
+  `{id, sub, closed_at, account_closed_at}` event on retry while the event
+  exists. Once Core erasure and all deliveries are
   complete, a repeat publish returns HTTP 204 and creates no delivery.
+- If the service already gave the member a download window, it must also send
+  `account_closed_at`, the Unix second when that window started. Without it,
+  Core records the time of the call, which is correct only for an immediate
+  closure. A date that is malformed or in the future returns HTTP 400
+  `invalid_account_closed_at`. The first stored date stands on a retry.
 - App Workers poll `GET /api/account-closures` with their consumer key.
   The response contains up to 100 pending `closures` for that app.
 - The app uses `(issuer, sub)` to scope its purge and the event `id` to
@@ -91,6 +97,24 @@ For `window`, store the deadline that makes the app export-only. For `purge`,
 verify the account's data was deleted. After either step is durable, send
 `id` and `phase` as form fields to `POST /api/v1/account-closures/ack`.
 The original consumer API continues to deliver only purge-ready events.
+
+Each delivery also has `account_closed_at`, the Unix second when the account
+closed. Use it for retention that runs from closure.
+
+| Closure | `account_closed_at` | `delete_after` |
+| --- | --- | --- |
+| Member request, both phases | time of the request | request plus 30 days |
+| Publisher, no date sent | time of the call | the same time |
+| Publisher, date sent | the date sent | time of the call |
+
+The date is the same in every phase, retry and consumer, and is never later
+than `delete_after`. Core leaves the field out when it does not know the date.
+That happens for closures stored before migration `0014`, closures written by
+an earlier release after a rollback, and erased accounts that a
+[restore](../operations/d1-restore.md) replays. An app that needs the date
+keeps its record and does not acknowledge the purge. If you have evidence of
+the date of a pending closure, set `account_closed_at` on its row. Do not
+derive it from `delete_after` or `closed_at`.
 
 API errors include a request reference in the `X-Request-ID` header and
 response body.
