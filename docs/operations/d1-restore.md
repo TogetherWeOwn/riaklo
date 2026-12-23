@@ -19,11 +19,11 @@ database uses the Time Travel storage backend.
    data. Drive's read-only switch still permits reads and exports.
 2. While frozen, capture account closure evidence from the current Core primary
    into a restricted incident location outside the database being restored.
-   Run the script from the deployed release, because it reads the closure
-   columns of that release. Capture the current bookmark before restoring.
-   Hold the original capture through any retries or rollback. The manifest contains opaque subjects and
-   pending closure metadata. Store it encrypted with recovery evidence and
-   share only counts in the incident record. If the current database is
+   Run the script from the newest release whose migrations the database has,
+   even if the Worker was rolled back. Capture the current bookmark before
+   restoring. Hold the original capture through any retries or rollback. The
+   manifest contains opaque subjects and pending closure metadata. Store it
+   encrypted with recovery evidence and share only counts in the incident record. If the current database is
    unavailable, obtain complete evidence from a trusted copy and reconcile
    deletions through the incident cutoff. Keep service closed if the record is
    incomplete.
@@ -32,6 +32,22 @@ database uses the Time Travel storage backend.
    python3 scripts/reapply-erasures.py capture --source-db "$core_database_id" \
      --manifest "$incident_dir/core-closures.json"
    ```
+
+   Before you restore Drive's library database, also capture its closure dates.
+   Drive keeps repeat-infringer records for three years after an account
+   closes. Once every app has confirmed a purge, Drive's database has the only
+   copy of that date.
+
+   ```sh
+   python3 scripts/reapply-erasures.py capture-dates --source-db "$drive_database_id" \
+     --core-manifest "$incident_dir/core-closures.json" --issuer "$core_issuer" \
+     --manifest "$incident_dir/drive-dates.json"
+   ```
+
+   The command fails and writes `null` for each account whose date is in
+   neither database. Do not restore Drive until you have replaced every `null`
+   with a date from other evidence, such as an earlier capture. If Drive's
+   database cannot be read, capture the dates from a trusted copy.
 
 3. Restore the affected database or provider backup while access remains closed.
    Install the locked dependencies from `workers/api`. Use a Wrangler recovery
@@ -45,8 +61,9 @@ database uses the Time Travel storage backend.
    npx --no-install wrangler d1 time-travel restore "$database_binding" --config "$recovery_config" --bookmark "$recovery_bookmark"
    ```
 
-4. Apply migrations for the recovery build. While scheduled jobs are still
-   paused, replay Core evidence. For an app restore, point `--target-db` at
+4. Apply migrations from the release that captured the evidence, even if you
+   recover to an older Worker. While scheduled jobs are still paused, replay
+   Core evidence. For an app restore, point `--target-db` at
    the current Core database and pass each restored app's configured closure
    consumer ID as a separate `--consumer` option. Use the original issuer
    origin and the app's original account ID mapping. For a Core database
@@ -63,11 +80,11 @@ database uses the Time Travel storage backend.
    The replay deletes resurrected Core accounts through the same erasure
    trigger and cascades as the normal cleanup. It restores tombstones and
    reissues deliveries, including ones an app had already acknowledged. For
-   active download windows it reissues the original deadline. It keeps the
-   closure date of every closure that is still pending. For an account that
-   every app had already purged, Core has only the subject and sends no
-   `account_closed_at`. An app that needs that date must take it from its own
-   records from before the restore. Preserve any
+   active download windows it reissues the original deadline. It keeps any
+   closure date found in the capture or in the target database. Core sends no
+   `account_closed_at` for an account only if neither has the date. If you
+   restored Drive, [add the missing dates](#add-a-missing-closure-date) from
+   the evidence in step 2 before you let Drive poll. Preserve any
    app delivery still pending in the capture. The receipt binds the replay to
    the evidence, Core database and selected consumers. Use a fresh receipt
    path if you repeat the replay while service is frozen, and verify that
@@ -124,6 +141,35 @@ database uses the Time Travel storage backend.
    the evidence cutoff and aggregate checks before reopening. If a check fails
    or evidence is missing, keep access closed. Apply the same steps before
    serving from a rollback bookmark or another copy.
+
+## Add a missing closure date
+
+Core keeps sending a purge without a date until the app acknowledges it. Never
+acknowledge the purge for the app, and never work out the date from the purge
+time. Add the date only from evidence, such as Drive's records from before a
+restore or the lifecycle service's record of the closure.
+
+1. Use `drive-dates.json` from the restore, or write a restricted file in the
+   same format. Dates are in Unix seconds.
+
+   ```json
+   {"dates": [{"account_id": "<64 hex characters>", "account_closed_at": 1798065227}]}
+   ```
+
+2. Add the dates to the pending closures in Core.
+
+   ```sh
+   python3 scripts/reapply-erasures.py reconcile-dates --target-db "$core_database_id" \
+     --issuer "$core_issuer" --manifest "$incident_dir/drive-dates.json"
+   ```
+
+The command changes nothing if a date is missing, in the future, later than a
+known purge time or different from a stored date. It keeps every closure ID and
+pending delivery, and you can run it again. If a replay did not know the purge
+time, the closure date replaces the placeholder. Drive then acknowledges the
+purge on a later scheduled run. If no evidence exists, the purge stays pending.
+If the restore brought back a record that Drive had already deleted at its
+three-year limit, delete it again as in step 6 of the recovery.
 
 ## Rehearse on staging
 

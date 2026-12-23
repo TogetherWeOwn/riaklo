@@ -222,6 +222,13 @@ export async function assertSessions(request, issuer, fixture, page) {
     assert.deepEqual(missedWindow, purge);
     assert.equal(undated.id, undatedSub);
     assert.ok(!("account_closed_at" in undated), "an unknown closure date is left out, not null or guessed");
+    fixture.holdPurges(100);
+    const polls = [await deliveries(otherClient), await deliveries(otherClient)];
+    assert.deepEqual(polls.map((page) => page.length), [100, 100]);
+    assert.ok(!polls[0].some(({ id }) => id === purge.id));
+    assert.deepEqual(polls[1].find(({ id }) => id === purge.id), purge, "held purges cannot block a later one");
+    assert.equal(new Set(polls.flat().map(({ id }) => id)).size, 102, "every held purge is still delivered");
+    fixture.dropHeldPurges();
     for (const { id } of [undated, purge]) {
       status(await post("/api/account-closures/ack", { id }, auth(keys.consumers[otherClient])), 204);
     }

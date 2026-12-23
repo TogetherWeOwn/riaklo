@@ -111,6 +111,12 @@ entrypoint = "SessionPage"
       "d1", "execute", "ACCOUNTS_DB", "--local", "--config", workerConfig,
       "--persist-to", directory, "--command", sql,
     ], { env, stdio: "pipe" });
+    fixture.holdPurges = (count) => fixture.execute(`
+      WITH RECURSIVE held(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM held WHERE n < ${count})
+      INSERT INTO account_closures (id, sub, closed_at) SELECT 'held-' || n, 'held-' || n, n FROM held;
+      INSERT INTO account_closure_deliveries (closure_id, client_id)
+      SELECT id, '${clients[1].id}' FROM account_closures WHERE id LIKE 'held-%'`);
+    fixture.dropHeldPurges = () => fixture.execute("DELETE FROM account_closures WHERE id LIKE 'held-%'");
   }
   const processGroup = spawn(wrangler, [
     "dev", "--local", "--config", workerConfig,

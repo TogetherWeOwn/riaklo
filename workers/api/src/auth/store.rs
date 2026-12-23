@@ -794,8 +794,8 @@ impl Store {
         self.0
             .batch(vec![
                 self.statement(
-                    "INSERT INTO account_closures (id, sub, closed_at, account_closed_at)
-                     SELECT id, sub, delete_after, account_closed_at FROM account_closure_windows
+                    "INSERT INTO account_closures (id, sub, closed_at)
+                     SELECT id, sub, delete_after FROM account_closure_windows
                      WHERE delete_after <= ? ORDER BY delete_after, id LIMIT 50",
                     &[epoch(time)],
                 )?,

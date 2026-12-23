@@ -14,6 +14,7 @@ use super::{
 
 const RECENT_SIGNIN: u64 = 10 * 60;
 const DOWNLOAD_WINDOW: u64 = 30 * 24 * 60 * 60;
+const PAGE: usize = 100;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -342,19 +343,34 @@ impl Auth<'_> {
         let deliveries = self
             .db
             .statement(
-                "SELECT w.id, w.sub, w.delete_after, w.account_closed_at, 'window' AS phase
+                "SELECT w.id, w.sub, w.delete_after, w.account_closed_at, 'window' AS phase, 0 AS last_sent_at
              FROM account_closure_window_deliveries d JOIN account_closure_windows w ON w.id = d.closure_id
              WHERE d.client_id = ?1 AND d.announced = 0 AND w.delete_after > ?2
              UNION ALL
-             SELECT c.id, c.sub, c.closed_at AS delete_after, c.account_closed_at, 'purge' AS phase
+             SELECT c.id, c.sub, c.closed_at AS delete_after, c.account_closed_at, 'purge' AS phase, d.last_sent_at
              FROM account_closure_deliveries d JOIN account_closures c ON c.id = d.closure_id
              WHERE d.client_id = ?1
-             ORDER BY phase DESC, delete_after, id LIMIT 100",
-                &[client.into(), epoch(time)],
+             ORDER BY phase DESC, last_sent_at, delete_after, id LIMIT ?3",
+                &[client.into(), epoch(time), epoch(PAGE as u64)],
             )?
             .all()
             .await?
             .results::<Delivery>()?;
+        if deliveries.len() == PAGE {
+            let sent: Vec<_> = deliveries.iter().map(|event| &event.id).collect();
+            self.db
+                .statement(
+                    "UPDATE account_closure_deliveries SET last_sent_at = ?1
+                     WHERE client_id = ?2 AND closure_id IN (SELECT value FROM json_each(?3))",
+                    &[
+                        epoch(time),
+                        client.into(),
+                        serde_json::to_string(&sent)?.into(),
+                    ],
+                )?
+                .run()
+                .await?;
+        }
         let closures: Vec<_> = deliveries
             .into_iter()
             .map(|event| {

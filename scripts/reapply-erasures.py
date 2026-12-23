@@ -17,8 +17,11 @@ from uuid import UUID
 # The last base64url character of a 32-byte value must have zero padding bits.
 TOKEN = re.compile(r"[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]\Z")
 CLIENT = re.compile(r"[A-Za-z0-9_-]{1,64}\Z")
+ACCOUNT = re.compile(r"[a-f0-9]{64}\Z")
 IDENTIFIER = re.compile(r"[a-z][a-z0-9_]{0,62}\Z")
 PAGE = 100
+UNKNOWN_PURGE_TIME = 1
+MERGED_DATE = "coalesce(min(account_closed_at, excluded.account_closed_at), account_closed_at, excluded.account_closed_at)"
 
 
 class D1:
@@ -75,6 +78,10 @@ def capture(db):
         after = page[-1]["sub"]
 
 
+def timestamp(value):
+    return type(value) is int and value > 0
+
+
 def validate(manifest, source):
     if manifest["version"] != 1 or manifest["source_database"] != source or manifest["captured_at"] <= 0:
         raise ValueError("Recovery evidence does not match the source database")
@@ -88,8 +95,8 @@ def validate(manifest, source):
             if row["id"] is not None or row["deadline"] is not None or date is not None:
                 raise ValueError("Invalid erased subject metadata")
         elif (phase not in {"window", "closed"} or not TOKEN.fullmatch(row["id"])
-              or not isinstance(row["deadline"], int) or row["deadline"] < 1
-              or date is not None and (not isinstance(date, int) or not 1 <= date <= row["deadline"])):
+              or not timestamp(row["deadline"])
+              or date is not None and not (timestamp(date) and date <= row["deadline"])):
             raise ValueError("Invalid closure metadata")
         for clients in (row["purge_clients"], row["window_clients"]):
             if not isinstance(clients, list) or not all(CLIENT.fullmatch(client) for client in clients):
@@ -99,6 +106,11 @@ def validate(manifest, source):
 def purge_id(sub):
     digest = hashlib.sha256(f"restore-account-closure:{sub}".encode()).digest()
     return base64.urlsafe_b64encode(digest).decode().rstrip("=")
+
+
+def account_id(issuer, sub):
+    issuer = issuer.encode()
+    return hashlib.sha256(b"billing-oidc-v1\0" + len(issuer).to_bytes(8, "big") + issuer + sub.encode()).hexdigest()
 
 
 def needs_purge(row, now):
@@ -112,11 +124,10 @@ def replay(db, closures, clients, core_restored, now):
     for row in closures:
         sub = row["sub"]
         if not needs_purge(row, now):
-            db.query("""INSERT INTO account_closure_windows (id, sub, delete_after, account_closed_at)
-                        VALUES (?, ?, ?, ?) ON CONFLICT(sub) DO UPDATE SET
-                          delete_after = min(delete_after, excluded.delete_after),
-                          account_closed_at = coalesce(min(account_closed_at, excluded.account_closed_at),
-                                                       account_closed_at, excluded.account_closed_at)""",
+            db.query(f"""INSERT INTO account_closure_windows (id, sub, delete_after, account_closed_at)
+                         VALUES (?, ?, ?, ?) ON CONFLICT(sub) DO UPDATE SET
+                           delete_after = min(delete_after, excluded.delete_after),
+                           account_closed_at = {MERGED_DATE}""",
                      row["id"], sub, row["deadline"], row.get("account_closed_at"))
             for client in clients | set(row["window_clients"]):
                 db.query("""INSERT INTO account_closure_window_deliveries (closure_id, client_id)
@@ -128,13 +139,14 @@ def replay(db, closures, clients, core_restored, now):
         if deliveries:
             if row["phase"] == "erased":
                 db.query("""INSERT INTO account_closures (id, sub, closed_at)
-                            VALUES (?, ?, 1) ON CONFLICT(sub) DO NOTHING""", purge_id(sub), sub)
+                            SELECT coalesce(w.id, ?), erased.sub, coalesce(w.delete_after, ?)
+                            FROM (SELECT ? AS sub) erased LEFT JOIN account_closure_windows w ON w.sub = erased.sub
+                            WHERE true ON CONFLICT(sub) DO NOTHING""", purge_id(sub), UNKNOWN_PURGE_TIME, sub)
             else:
-                db.query("""INSERT INTO account_closures (id, sub, closed_at, account_closed_at)
-                            VALUES (?, ?, ?, ?) ON CONFLICT(sub) DO UPDATE SET
-                              closed_at = min(closed_at, excluded.closed_at),
-                              account_closed_at = coalesce(min(account_closed_at, excluded.account_closed_at),
-                                                           account_closed_at, excluded.account_closed_at)""",
+                db.query(f"""INSERT INTO account_closures (id, sub, closed_at, account_closed_at)
+                             VALUES (?, ?, ?, ?) ON CONFLICT(sub) DO UPDATE SET
+                               closed_at = max(min(closed_at, excluded.closed_at), coalesce({MERGED_DATE}, 1)),
+                               account_closed_at = {MERGED_DATE}""",
                          row["id"], sub, row["deadline"], row.get("account_closed_at"))
             for client in deliveries:
                 db.query("""INSERT INTO account_closure_deliveries (closure_id, client_id)
@@ -175,6 +187,61 @@ def check(db, closures, now, core_restored=False):
     return not failures and not pending
 
 
+def capture_dates(app, closures, issuer, now):
+    closed = {account_id(issuer, row["sub"]): row.get("account_closed_at") for row in closures}
+    dates = []
+    after = ""
+    while True:
+        page = app.query("""
+            SELECT account_id, min(account_closed_at) AS account_closed_at, max(account_closed_at) AS latest
+            FROM drive_repeat_infringements WHERE account_id > ?
+            GROUP BY account_id ORDER BY account_id LIMIT ?
+        """, after, PAGE)
+        for row in page:
+            if row["account_closed_at"] != row.pop("latest"):
+                raise ValueError("An account has two closure dates")
+            if row["account_id"] in closed:
+                if row["account_closed_at"] is not None or closed[row["account_id"]] is None:
+                    dates.append(row)
+            elif row["account_closed_at"] is not None:
+                raise ValueError("The issuer or Core manifest does not match the app's closed accounts")
+        if len(page) < PAGE:
+            return {"source_database": app.database, "captured_at": now, "dates": dates}
+        after = page[-1]["account_id"]
+
+
+def reconcile_dates(db, evidence, issuer, now):
+    dates = {}
+    for row in evidence["dates"]:
+        account, date = row["account_id"], row["account_closed_at"]
+        if not ACCOUNT.fullmatch(account) or account in dates or not timestamp(date) or date > now:
+            raise ValueError("Invalid, missing or duplicate closure date")
+        dates[account] = date
+    found = []
+    remaining = 0
+    after = ""
+    while True:
+        page = db.query("""SELECT sub, closed_at, account_closed_at FROM account_closures
+                           WHERE sub > ? ORDER BY sub LIMIT ?""", after, PAGE)
+        for row in page:
+            date = dates.get(account_id(issuer, row["sub"]))
+            if date is None:
+                remaining += row["account_closed_at"] is None
+            elif row["account_closed_at"] is not None and row["account_closed_at"] != date:
+                raise ValueError("Evidence contradicts a stored closure date")
+            elif row["closed_at"] != UNKNOWN_PURGE_TIME and date > row["closed_at"]:
+                raise ValueError("Evidence is later than the stored purge time")
+            elif row["account_closed_at"] is None:
+                found.append((row["sub"], date))
+        if len(page) < PAGE:
+            break
+        after = page[-1]["sub"]
+    for sub, date in found:
+        db.query("""UPDATE account_closures SET account_closed_at = ?, closed_at = max(closed_at, ?)
+                    WHERE sub = ? AND account_closed_at IS NULL""", date, date, sub)
+    print(f"Dated {len(found)} pending closures, {remaining} still have no date.")
+
+
 def check_deleted_rows(db, receipts):
     if receipts["target_database"] != db.database:
         raise ValueError("Deletion receipts do not match the restored database")
@@ -204,10 +271,12 @@ def write_private(path, value):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=["capture", "replay", "verify", "verify-deleted"])
+    parser.add_argument("command", choices=["capture", "capture-dates", "replay", "reconcile-dates", "verify", "verify-deleted"])
     parser.add_argument("--source-db", type=lambda s: str(UUID(s)))
     parser.add_argument("--target-db", type=lambda s: str(UUID(s)))
     parser.add_argument("--manifest", required=True, type=Path)
+    parser.add_argument("--core-manifest", type=Path)
+    parser.add_argument("--issuer")
     parser.add_argument("--replay-receipt", type=Path)
     parser.add_argument("--consumer", action="append", default=[])
     parser.add_argument("--core-restored", action="store_true")
@@ -218,8 +287,25 @@ def main(argv=None):
         if not args.target_db:
             parser.error("--target-db is required for deletion receipts")
         return check_deleted_rows(D1(args.target_db), json.loads(args.manifest.read_text()))
+    if args.command in ("capture-dates", "reconcile-dates") and not re.fullmatch(r"https://[^/]+", args.issuer or ""):
+        parser.error("--issuer is required for closure dates and must be the original issuer origin")
+    if args.command == "reconcile-dates":
+        if not args.target_db:
+            parser.error("--target-db is required to reconcile closure dates")
+        reconcile_dates(D1(args.target_db), json.loads(args.manifest.read_text()), args.issuer, int(time.time()))
+        return True
     if not args.source_db:
-        parser.error("--source-db is required for Core closure evidence")
+        parser.error("--source-db is required for closure evidence")
+    if args.command == "capture-dates":
+        if not args.core_manifest:
+            parser.error("--core-manifest is required to find missing closure dates")
+        core = json.loads(args.core_manifest.read_text())
+        validate(core, core["source_database"])
+        snapshot = capture_dates(D1(args.source_db), core["closures"], args.issuer, int(time.time()))
+        write_private(args.manifest, snapshot)
+        missing = sum(row["account_closed_at"] is None for row in snapshot["dates"])
+        print(f"Captured {len(snapshot['dates']) - missing} closure dates, {missing} missing.")
+        return not missing
     if args.command == "capture":
         snapshot = capture(D1(args.source_db))
         validate(snapshot, args.source_db)

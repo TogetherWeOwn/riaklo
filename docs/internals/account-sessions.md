@@ -108,13 +108,14 @@ closed. Use it for retention that runs from closure.
 | Publisher, date sent | the date sent | time of the call |
 
 The date is the same in every phase, retry and consumer, and is never later
-than `delete_after`. Core leaves the field out when it does not know the date.
-That happens for closures stored before migration `0014`, closures written by
-an earlier release after a rollback, and erased accounts that a
-[restore](../operations/d1-restore.md) replays. An app that needs the date
-keeps its record and does not acknowledge the purge. If you have evidence of
-the date of a pending closure, set `account_closed_at` on its row. Do not
-derive it from `delete_after` or `closed_at`.
+than `delete_after`. A database trigger copies it from a window to its purge,
+so the date survives a rollback of the Worker. Core leaves the field out when
+it does not know the date. Do not derive a missing date from `delete_after` or
+`closed_at`. An app that needs the date keeps its record and does not
+acknowledge the purge. When more deliveries are pending than fit in one
+response, each poll starts with the purges sent least recently, so a held purge
+does not block a later one. To add a date from evidence, follow the
+[restore runbook](../operations/d1-restore.md#add-a-missing-closure-date).
 
 API errors include a request reference in the `X-Request-ID` header and
 response body.

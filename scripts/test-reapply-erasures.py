@@ -19,6 +19,7 @@ spec.loader.exec_module(recovery)
 SUB = "s" * 43
 WINDOW = "w" * 43
 ID = "i" * 42 + "A"
+ISSUER = "https://accounts.example.test"
 TARGET = "00000000-0000-4000-8000-000000000000"
 
 
@@ -41,6 +42,18 @@ class Database:
 
     def query(self, sql, *params):
         return [dict(row) for row in self.conn.execute(sql, params)]
+
+
+class DriveLibrary:
+    database = "drive"
+
+    def __init__(self, *records):
+        self.conn = sqlite3.connect(":memory:")
+        self.conn.row_factory = sqlite3.Row
+        self.conn.execute("CREATE TABLE drive_repeat_infringements (account_id TEXT, item_id TEXT, account_closed_at INTEGER)")
+        self.conn.executemany("INSERT INTO drive_repeat_infringements VALUES (?, ?, ?)", records)
+
+    query = Database.query
 
 
 class ReapplyErasures(unittest.TestCase):
@@ -72,7 +85,7 @@ class ReapplyErasures(unittest.TestCase):
     def test_pending_purge_keeps_its_id_and_known_closure_date(self):
         def pending(db):
             db.query("INSERT INTO account_closures VALUES (?, ?, 300, 100)", ID, SUB)
-            db.query("INSERT INTO account_closure_deliveries VALUES (?, 'drive')", ID)
+            db.query("INSERT INTO account_closure_deliveries (closure_id, client_id) VALUES (?, 'drive')", ID)
             return db
 
         def replayed(manifest, db):
@@ -95,6 +108,58 @@ class ReapplyErasures(unittest.TestCase):
         self.assertEqual(replayed(manifest, pending(Database())), dated)
         self.assertEqual(replayed(manifest, Database()),
                          [{"id": recovery.purge_id(SUB), "closed_at": 1, "account_closed_at": None}])
+        in_window = Database()
+        in_window.query("INSERT INTO account_closure_windows VALUES (?, ?, 300, 100)", ID, SUB)
+        self.assertEqual(replayed(manifest, in_window), dated)
+
+    def test_app_evidence_dates_an_erased_closure_and_keeps_its_deliveries(self):
+        erased = Database()
+        erased.query("DELETE FROM accounts WHERE sub = ?", SUB)
+        closures = recovery.capture(erased)["closures"]
+        account = recovery.account_id(ISSUER, SUB)
+        self.assertEqual(account, "5c3105c89676067a39d18b150a6136a24c6d6cfb1ba0be8e98c1b4efc2ba7497")
+        undated = recovery.capture_dates(DriveLibrary((account, "file", None)), closures, ISSUER, 400)
+        self.assertEqual(undated["dates"], [{"account_id": account, "account_closed_at": None}])
+        evidence = recovery.capture_dates(
+            DriveLibrary((account, "file", 100), (account, "share", 100), ("b" * 64, "open", None)), closures, ISSUER, 400)
+        self.assertEqual(evidence["dates"], [{"account_id": account, "account_closed_at": 100}])
+
+        with self.assertRaises(ValueError):
+            recovery.capture_dates(DriveLibrary((account, "file", 100)), closures, "https://wrong.example.test", 400)
+
+        recovery.replay(erased, closures, {"drive", "docs"}, False, 400)
+        rows = lambda: erased.query("""SELECT c.id, closed_at, account_closed_at, client_id FROM account_closures c
+                                       JOIN account_closure_deliveries ON closure_id = c.id ORDER BY client_id""")
+        before = rows()
+        with contextlib.redirect_stdout(io.StringIO()):
+            for bad in (None, True, 0, 401):
+                with self.assertRaises(ValueError):
+                    recovery.reconcile_dates(erased, {"dates": [{"account_id": account, "account_closed_at": bad}]}, ISSUER, 400)
+            self.assertEqual(rows(), before)
+            for _ in range(2):
+                recovery.reconcile_dates(erased, evidence, ISSUER, 400)
+                self.assertEqual(rows(), [row | {"closed_at": 100, "account_closed_at": 100} for row in before])
+                recovery.replay(erased, closures, {"drive", "docs"}, False, 400)
+            with self.assertRaises(ValueError):
+                recovery.reconcile_dates(erased, {"dates": [{"account_id": account, "account_closed_at": 99}]}, ISSUER, 400)
+            self.assertFalse(recovery.check(erased, closures, 400))
+
+    def test_evidence_cannot_postdate_a_known_purge_time(self):
+        db = Database()
+        db.query("INSERT INTO account_closures (id, sub, closed_at) VALUES (?, ?, 300)", ID, SUB)
+        evidence = {"dates": [{"account_id": recovery.account_id(ISSUER, SUB), "account_closed_at": 301}]}
+        with self.assertRaises(ValueError):
+            recovery.reconcile_dates(db, evidence, ISSUER, 400)
+        self.assertEqual(db.query("SELECT account_closed_at FROM account_closures"), [{"account_closed_at": None}])
+
+    def test_manifest_rejects_boolean_dates_and_deadlines(self):
+        row = {"sub": SUB[:-1] + "A", "phase": "closed", "id": ID, "deadline": 300, "account_closed_at": 100,
+               "purge_clients": [], "window_clients": []}
+        manifest = lambda **change: {"version": 1, "source_database": "fixture", "captured_at": 1, "closures": [row | change]}
+        recovery.validate(manifest(), "fixture")
+        for change in ({"account_closed_at": True}, {"account_closed_at": False}, {"deadline": True, "account_closed_at": None}):
+            with self.subTest(change), self.assertRaises(ValueError):
+                recovery.validate(manifest(**change), "fixture")
 
     def test_core_restore_check_rejects_resurrected_credentials_without_closures(self):
         db = Database()
