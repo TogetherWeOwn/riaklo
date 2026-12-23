@@ -21,7 +21,7 @@ Set the issuer's `AUTH_TERMS_URL` to the matching web build's HTTPS `/legal/term
 
 Before publishing, reconcile the session, export and account closure promises with the shipped features. Verify Kofra Mail's published privacy policy and matching shared-account terms before enabling its shared sign-in. Enable paid plans only after the owner approves the billing copy and live prices.
 
-The `/signup` preview uses synthetic configuration. The issuer records the Terms version and UTC acceptance time after explicit assent and email verification in the same transaction that creates the account. It preserves the first acceptance time for each version. The Privacy & Legal Officer must check the member-data path and Terms evidence retention before it goes live.
+The `/signup` preview uses synthetic configuration. The issuer records the Terms version and UTC acceptance time after explicit assent and email verification in the same transaction that creates the account. It preserves the first acceptance time for each version. Before it goes live, the release PR must link [release evidence](../privacy/suite-golive-pack.md#evidence-needed-before-live-enablement) that covers the member-data path and Terms evidence retention.
 
 ## Pricing
 
@@ -29,7 +29,7 @@ The `/signup` preview uses synthetic configuration. The issuer records the Terms
 
 On a test-site lane, use `test_free_pricing` to verify that the free page omits paid offers even with the synthetic catalog configured. Use `test_pricing` to verify the paid preview with the same fixture.
 
-The production deploy checks the production Wrangler profiles of the core API and the web shell. `PRICING_PAGE_ENABLED` needs no approval. To enable `PAID_BILLING_ENABLED` or another `*_ENABLED` flag, record the Privacy & Legal Officer's approval in the release record. Then set the GitHub production variable `RELEASE_RECORD` to the release record link, and set `<FLAG>_RELEASE_APPROVAL` to the full release commit SHA, one space and the same link. A different commit, link or flag requires its own approval. Docs and Sheets currently require revision compaction to stay off in their own release profiles. Live billing requires a separate Privacy & Legal Officer check before member use.
+The production deploy checks the production Wrangler profiles of the core API and the web shell. `PRICING_PAGE_ENABLED` needs no approval. To enable `PAID_BILLING_ENABLED` or another `*_ENABLED` flag, link [release evidence](../privacy/suite-golive-pack.md#evidence-needed-before-live-enablement) for each affected flow in the release PR, which serves as the release record. Then set the GitHub production variable `RELEASE_RECORD` to the release PR link, and set `<FLAG>_RELEASE_APPROVAL` to the full release commit SHA, one space and the same link. A different commit, link or flag requires its own approval value. Docs and Sheets currently require revision compaction to stay off in their own release profiles. Live billing requires its own release evidence before member use.
 
 ## Isolated test sites
 
