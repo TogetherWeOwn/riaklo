@@ -210,3 +210,9 @@ for (const { file, text } of workflows) {
     }
   });
 }
+
+test("no workflow pushes to main, where changes land through reviewed pull requests", () => {
+  for (const { file, text } of workflows) {
+    assert.doesNotMatch(text, /git push[^\n]*\bmain\b/, `${file} pushes to main`);
+  }
+});
