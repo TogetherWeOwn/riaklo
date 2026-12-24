@@ -84,6 +84,19 @@ impl Auth<'_> {
             Some(Ok(date)) if (1..=time).contains(&date) => date,
             Some(_) => return self.api_error("invalid_account_closed_at", 400),
         };
+        if params.contains_key("account_closed_at")
+            && self
+                .db
+                .scalar::<u64>(
+                    "SELECT created_at FROM accounts WHERE sub = ? AND created_at > ?",
+                    &[sub.as_str().into(), epoch(account_closed_at)],
+                    "created_at",
+                )
+                .await?
+                .is_some()
+        {
+            return self.api_error("invalid_account_closed_at", 400);
+        }
         let mut statements = vec![
             self.db.statement(
                 "INSERT INTO account_closures (id, sub, closed_at, account_closed_at)

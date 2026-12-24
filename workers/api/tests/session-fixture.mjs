@@ -245,7 +245,7 @@ export async function assertSessions(request, issuer, fixture, page) {
   await error(await publish(keys.consumers[client]), 401, "invalid_token");
   await error(await request.get(issuer + closurePath, { headers: auth(keys.publisher) }), 401, "invalid_token");
   const now = Math.floor(Date.now() / 1000);
-  for (const account_closed_at of ["", "0", "soon", now + 3600, now * 1000]) {
+  for (const account_closed_at of ["", "0", "soon", now + 3600, now * 1000, "1", time - 1]) {
     await error(await publish(undefined, { account_closed_at }), 400, "invalid_account_closed_at");
   }
   const strangerTokens = await (await exchange(await authorize(stranger))).json();
@@ -255,7 +255,7 @@ export async function assertSessions(request, issuer, fixture, page) {
   assert.equal(event.sub, otherSub);
   assert.equal(event.account_closed_at, event.closed_at);
   assert.deepEqual(await (await publish()).json(), event);
-  assert.deepEqual(await (await publish(undefined, { account_closed_at: now - downloadWindow })).json(), event);
+  assert.deepEqual(await (await publish(undefined, { account_closed_at: time })).json(), event);
   const [immediate] = await deliveries();
   assert.deepEqual([immediate.account_closed_at, immediate.delete_after], [event.closed_at, event.closed_at]);
   await error(await get("/api/sessions", stranger), 401, "session_required");

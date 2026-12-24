@@ -69,7 +69,17 @@ database uses the Time Travel storage backend.
    npx --no-install wrangler d1 time-travel restore "$database_binding" --config "$recovery_config" --bookmark "$recovery_bookmark"
    ```
 
-4. Apply migrations from the release that captured the evidence, even if you
+4. Set the databases that will serve the apps after recovery. Every later step
+   uses these IDs. Only `--source-db` still names the captured database.
+
+   | Recovery | `recovery_core_database_id` |
+   | --- | --- |
+   | Core restored into a separate copy | the ID of the copy |
+   | Core restored in place, or only an app restored | the same ID as `$core_database_id` |
+
+   Set `recovery_drive_database_id` the same way from `$drive_database_id`.
+
+   Apply migrations from the release that captured the evidence, even if you
    recover to an older Worker. While scheduled jobs are still paused, replay
    Core evidence. For an app restore, point `--target-db` at
    the current Core database and pass each restored app's configured closure
@@ -100,7 +110,9 @@ database uses the Time Travel storage backend.
    receipt. If a window expires during recovery, let the Core scheduler finish
    its purge or replay again before verifying.
 5. Keep member, public and staff reads isolated. Re-enable only the internal
-   Core closure endpoints and schedulers needed by the restored apps. Drain
+   Core closure endpoints and schedulers needed by the restored apps. First
+   check that the deployed `ACCOUNTS_DB` is `$recovery_core_database_id` and
+   `DRIVE_LIBRARY` is `$recovery_drive_database_id`. Drain
    app purges against their restored databases and original storage scope.
    Drive must confirm each affected entry and object are gone before it
    acknowledges. Docs and Sheets must finish their per-owner prefix sweeps,
@@ -220,6 +232,49 @@ acknowledge the purge for the app, and never work out the date from the purge
 time. Add the date only from evidence, such as Drive's records from before a
 restore or the lifecycle service's record of the closure.
 
+### Choose the databases
+
+After a replay, dates belong in the replay target. Adding them to the captured
+original reports success but does not help Drive. Run exactly one of these
+blocks from the repository root, and run it again in every new shell.
+
+**No replay has run.** Use this for normal operation and before a restore.
+
+```sh
+closure_core_id="$core_database_id"
+closure_drive_id="$drive_database_id"
+window_list="$incident_dir/undated-windows.json"
+```
+
+**A replay has run,** into a separate copy or into the same database. The receipt
+names the target. If several replays ran, use the receipt you verify.
+
+```sh
+closure_core_id="$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["target_database"])' \
+  "$incident_dir/replay-receipt.json")"
+closure_drive_id="$recovery_drive_database_id"
+window_list="$incident_dir/undated-windows-after-replay.json"
+if [ "$closure_core_id" != "$recovery_core_database_id" ]; then
+  echo "Stop. The receipt does not name the recovery database." >&2
+  closure_core_id=
+fi
+```
+
+Then define this helper for the SQL checks. Its first argument is the database.
+
+```sh
+d1_sql() {
+  python3 - "$@" <<'PY'
+import json, runpy, sys, uuid
+D1 = runpy.run_path("scripts/reapply-erasures.py")["D1"]
+for row in D1(str(uuid.UUID(sys.argv[1]))).query(*sys.argv[2:]):
+    print(json.dumps(row))
+PY
+}
+```
+
+### Add the dates to pending purges
+
 1. Use `drive-dates.json` from the restore, or write a restricted file in the
    same format. Dates are in Unix seconds.
 
@@ -231,7 +286,7 @@ restore or the lifecycle service's record of the closure.
    [confirmed](#confirm-the-core-issuer) and saved before the capture.
 
    ```sh
-   python3 scripts/reapply-erasures.py reconcile-dates --target-db "$core_database_id" \
+   python3 scripts/reapply-erasures.py reconcile-dates --target-db "$closure_core_id" \
      --issuer "$core_issuer" --manifest "$incident_dir/drive-dates.json"
    ```
 
@@ -248,8 +303,8 @@ run with evidence for a pending closure, it means the issuer, database or
 evidence is wrong. The command still exits 0. List the purges that remain
 undated and account for each one before you continue.
 
-```sql
-SELECT id, sub FROM account_closures WHERE account_closed_at IS NULL;
+```sh
+d1_sql "$closure_core_id" "SELECT id, sub FROM account_closures WHERE account_closed_at IS NULL"
 ```
 
 ### Find open windows with no date
@@ -257,10 +312,10 @@ SELECT id, sub FROM account_closures WHERE account_closed_at IS NULL;
 `reconcile-dates` only changes purges. It ignores evidence for a download window
 that is still open, and its counts leave the window out. A window that opened
 before migration `0014` can have no date. List these windows before a restore,
-and again after a replay with a new file path.
+and again after a replay with the databases for that case.
 
 ```sh
-python3 - "$core_database_id" "$core_issuer" "$incident_dir/undated-windows.json" <<'PY'
+python3 - "$closure_core_id" "$core_issuer" "$window_list" <<'PY'
 import pathlib, runpy, sys, types
 database, issuer, output = sys.argv[1:]
 script = types.SimpleNamespace(**runpy.run_path("scripts/reapply-erasures.py"))
@@ -281,19 +336,25 @@ and who will do the second pass. Keep the incident open until then.
 
 ### Date a window after it ends
 
+This can be weeks after the restore. [Choose the databases](#choose-the-databases)
+again, and check that the deployed `ACCOUNTS_DB` is still `$closure_core_id`. Set
+`closure_id`, `account_id` and `closed_at` from the window list and the evidence.
+
 1. Wait until `delete_after` has passed and the Core scheduler has run. It runs
    every five minutes and turns up to 50 windows into purges each time. Check
    that the window's ID has moved to `account_closures`.
 
-   ```sql
-   SELECT 'window' AS phase, id, account_closed_at, NULL AS client_id
-     FROM account_closure_windows WHERE id = '<closure ID>'
-   UNION ALL
-   SELECT 'purge', c.id, c.account_closed_at, d.client_id FROM account_closures c
-     LEFT JOIN account_closure_deliveries d ON d.closure_id = c.id WHERE c.id = '<closure ID>';
+   ```sh
+   d1_sql "$closure_core_id" "
+     SELECT 'window' AS phase, id, account_closed_at, NULL AS client_id
+       FROM account_closure_windows WHERE id = ?1
+     UNION ALL
+     SELECT 'purge', c.id, c.account_closed_at, d.client_id FROM account_closures c
+       LEFT JOIN account_closure_deliveries d ON d.closure_id = c.id WHERE c.id = ?1" "$closure_id"
    ```
 
-2. Run `reconcile-dates` again with the saved issuer and evidence. Repeat the
+2. Run the same `reconcile-dates` command again with the saved issuer and
+   evidence. Repeat the
    query and check that the purge has the date from the evidence. If Drive polls
    first, it keeps the purge pending as long as it holds an undated record.
 3. After Drive's next scheduled run, repeat the query. Drive has acknowledged
@@ -302,9 +363,9 @@ and who will do the second pass. Keep the incident open until then.
 4. In Drive's database, check that no record for the account lacks the date. The
    count must be 0.
 
-   ```sql
-   SELECT count(*) FROM drive_repeat_infringements
-     WHERE account_id = '<account ID>' AND account_closed_at IS NOT <date from the evidence>;
+   ```sh
+   d1_sql "$closure_drive_id" "SELECT count(*) AS wrong FROM drive_repeat_infringements
+     WHERE account_id = ?1 AND account_closed_at IS NOT CAST(?2 AS INTEGER)" "$account_id" "$closed_at"
    ```
 
 5. After a restore, also run `verify` again with the original manifest and
@@ -313,6 +374,34 @@ and who will do the second pass. Keep the incident open until then.
 Declare the purge complete only after all of these checks pass. A `verify` that
 passed while the window was open does not count. If there is no evidence for the
 date, leave the purge pending and the incident open.
+
+## Correct a wrong closure date
+
+Use this when evidence shows that a stored date is wrong, such as an incorrect
+date from the lifecycle service. A date that is too early makes Drive delete
+repeat-infringer records too early, so stop Drive's scheduled runs first. Sending
+the closure again and `reconcile-dates` both leave a stored date as it is.
+
+1. [Choose the databases](#choose-the-databases). Set `account_id`, `wrong_date`
+   and `right_date` from the evidence. If the purge is still pending in Core, set
+   `closure_id` and correct Core first. The database refuses a date after the
+   purge time.
+
+   ```sh
+   d1_sql "$closure_core_id" "UPDATE account_closures SET account_closed_at = CAST(?3 AS INTEGER)
+     WHERE id = ?1 AND account_closed_at = CAST(?2 AS INTEGER) RETURNING id" "$closure_id" "$wrong_date" "$right_date"
+   ```
+
+2. Correct Drive's records. This also applies after Core has finished the purge.
+
+   ```sh
+   d1_sql "$closure_drive_id" "UPDATE drive_repeat_infringements SET account_closed_at = CAST(?3 AS INTEGER)
+     WHERE account_id = ?1 AND account_closed_at = CAST(?2 AS INTEGER) RETURNING account_id" \
+     "$account_id" "$wrong_date" "$right_date"
+   ```
+
+Each command prints one line for each row it changed. If Drive has already
+deleted a record, recover it from a trusted copy before you resume its runs.
 
 ## Rehearse on staging
 
