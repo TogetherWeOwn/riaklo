@@ -10,10 +10,10 @@ import subprocess
 import tempfile
 import time
 import tomllib
-import urllib.request
 import uuid
 
 from deploy_core_api import API, WRANGLER, cloudflare
+from http_client import open_url
 
 
 def run(*args, **kwargs):
@@ -26,14 +26,11 @@ def write_json(path, body):
 
 
 def wait_for_issuer(issuer, *, mail_enabled):
-    request = urllib.request.Request(
-        issuer + "/.well-known/openid-configuration",
-        headers={"User-Agent": "Mail-Issuer-Staging-Proof/1.0"},
-    )
+    url = issuer + "/.well-known/openid-configuration"
     deadline = time.monotonic() + 120
     while time.monotonic() < deadline:
         try:
-            with urllib.request.urlopen(request, timeout=5) as response:
+            with open_url(url, user_agent="Mail-Issuer-Staging-Proof/1.0", timeout=5) as response:
                 discovery = json.load(response)
                 enabled = discovery.get("backchannel_logout_session_supported") is True
                 if discovery.get("issuer") == issuer and enabled == mail_enabled:

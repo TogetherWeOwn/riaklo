@@ -1,24 +1,25 @@
 #!/usr/bin/env python3
-import argparse, datetime as dt, json, os, re, sys, urllib.error, urllib.parse, urllib.request
+import argparse, datetime as dt, json, os, re, sys, urllib.error, urllib.parse
+from http_client import open_url
 
 CF = "https://api.cloudflare.com/client/v4"
 RUM_SITES = "rum/site_info"
 
 def http(method, url, token, body=None, ctype="application/json"):
     data = None if body is None else (body if isinstance(body, bytes) else json.dumps(body).encode())
-    req = urllib.request.Request(url, data=data, method=method, headers={"User-Agent": "Riaklo-Test-Site-Sweep/1.0"})
-    req.add_header("Authorization", f"Bearer {token}")
+    headers = {"Authorization": f"Bearer {token}"}
     if data is not None:
-        req.add_header("Content-Type", ctype)
+        headers["Content-Type"] = ctype
     try:
-        with urllib.request.urlopen(req, timeout=60) as r:
+        with open_url(url, user_agent="Riaklo-Test-Site-Sweep/1.0", method=method, data=data, headers=headers, timeout=60) as r:
             raw = r.read()
             try:
                 return r.status, (json.loads(raw) if raw else {})
             except ValueError:
                 return r.status, {"raw": raw[:300].decode(errors="replace")}
     except urllib.error.HTTPError as e:
-        raw = e.read()
+        with e:
+            raw = e.read()
         try:
             return e.code, json.loads(raw)
         except Exception:

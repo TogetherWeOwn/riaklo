@@ -12,7 +12,6 @@ import subprocess
 import tempfile
 import time
 import tomllib
-import urllib.error
 import uuid
 
 from deploy_core_api import API, ROOT, WRANGLER, cloudflare, smoke, smoke_request

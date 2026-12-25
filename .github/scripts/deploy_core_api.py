@@ -11,9 +11,9 @@ import time
 import tomllib
 import urllib.error
 import urllib.parse
-import urllib.request
 import uuid
 
+from http_client import open_url
 from release_preflight import check_production_flags, release_vars
 from test_site_sweep import CF, http
 
@@ -139,8 +139,7 @@ def deploy(config, database_id, *, dry_run=False):
 
 
 def smoke_request(url):
-    request = urllib.request.Request(url, headers={"User-Agent": "Core-API-Release/1.0"})
-    return urllib.request.urlopen(request, timeout=10)
+    return open_url(url, user_agent="Core-API-Release/1.0", timeout=10)
 
 
 def smoke(url, sha, attempts=12):
