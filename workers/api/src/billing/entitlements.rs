@@ -27,9 +27,9 @@ pub(super) struct View<'a> {
     pub export_apps: BTreeSet<App>,
     /// Present only while a failed renewal is open (`BILLING_DUNNING_ENABLED`).
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub access: Option<Access>,
+    access: Option<Access>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub dunning: Option<Notice>,
+    dunning: Option<Notice>,
 }
 
 impl<'a> View<'a> {
@@ -37,6 +37,7 @@ impl<'a> View<'a> {
         account: &'a AccountId,
         catalog: &Catalog,
         rows: &[EntitlementRow],
+        request_id: &str,
     ) -> Result<Self> {
         let active_plans: BTreeSet<_> = rows
             .iter()
@@ -55,6 +56,8 @@ impl<'a> View<'a> {
                 (export_mask & bit != 0 || entitlements.apps.contains(&app)).then_some(app)
             })
             .collect();
+        let dunning = super::dunning::active_notice(rows, !active_plans.is_empty(), request_id);
+        let access = dunning.as_ref().map(|notice| notice.access);
         Ok(Self {
             account_id: account.as_str(),
             active_plans,
@@ -62,9 +65,36 @@ impl<'a> View<'a> {
             apps: entitlements.apps,
             included_storage_bytes: entitlements.included_storage_bytes,
             export_apps,
-            access: super::dunning::access(rows),
-            dunning: None,
+            access,
+            dunning,
         })
+    }
+
+    pub(super) fn access(&self) -> Option<Access> {
+        self.access
+    }
+
+    #[cfg(test)]
+    pub(super) fn dunning(&self) -> Option<&Notice> {
+        self.dunning.as_ref()
+    }
+
+    #[cfg(test)]
+    pub(super) fn for_apps(
+        account_id: &'a str,
+        apps: BTreeSet<App>,
+        export_apps: BTreeSet<App>,
+    ) -> Self {
+        Self {
+            account_id,
+            active_plans: BTreeSet::new(),
+            bundle_active: false,
+            apps,
+            included_storage_bytes: 0,
+            export_apps,
+            access: None,
+            dunning: None,
+        }
     }
 }
 
@@ -260,8 +290,13 @@ mod tests {
         let replacement = configured_replacement(price, &catalog);
         assert_eq!(replacement, Some(Plan::Drive));
         let grant = Grant::new(&bundle, replacement, subscription.status(), &catalog);
-        let view =
-            View::from_rows(&account, &catalog, &[row(2, grant.plan, grant.export_apps)]).unwrap();
+        let view = View::from_rows(
+            &account,
+            &catalog,
+            &[row(2, grant.plan, grant.export_apps)],
+            "req-test",
+        )
+        .unwrap();
         assert_eq!(view.active_plans, [Plan::Drive].into());
         assert!(!view.bundle_active);
         assert_eq!(view.apps, [App::Drive].into());
@@ -287,7 +322,13 @@ mod tests {
         assert!(canceled.active_price().is_none());
         let grant = Grant::new(&row(0, None, 0), None, canceled.status(), &catalog);
         assert!(grant.terminal);
-        let view = View::from_rows(&account, &catalog, &[row(1, None, grant.export_apps)]).unwrap();
+        let view = View::from_rows(
+            &account,
+            &catalog,
+            &[row(1, None, grant.export_apps)],
+            "req-test",
+        )
+        .unwrap();
         assert!(view.active_plans.is_empty());
         assert!(view.apps.is_empty());
         assert_eq!(view.included_storage_bytes, 0);

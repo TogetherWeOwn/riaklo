@@ -1,5 +1,5 @@
 use serde_json::json;
-use suite_core::billing::{Cycle, CycleState};
+use suite_core::billing::{App, Cycle, CycleState};
 
 use super::*;
 use crate::billing::Plan;
@@ -7,28 +7,51 @@ use crate::billing::Plan;
 const T: u64 = 1_800_000_000;
 const DAY: u64 = 86_400;
 
-fn row(id: &str, failed_at: Option<u64>) -> EntitlementRow {
-    let mut row: EntitlementRow = serde_json::from_value(json!({
-        "id": id, "plan": "drive", "monthly_cents": 600, "expires_at": 1,
-        "stripe_session": "cs_test_fixture", "stripe_subscription": "sub_fixture",
-        "entitlement_revision": 1, "active_plan": "drive", "export_apps": 1
-    }))
+fn catalog() -> Catalog {
+    let mut catalog = Catalog::from_json(include_str!(
+        "../../../../../crates/core/tests/fixtures/billing-test-mode.json"
+    ))
     .unwrap();
-    row.dunning = failed_at.map(|first_failed_at| Dunning {
-        cycle: Cycle {
-            state: CycleState::Open,
-            invoice: "in_fixture".into(),
-            invoice_created_at: first_failed_at,
-            floor_at: 0,
-            first_failed_at,
-            last_failed_at: first_failed_at,
-            last_event_at: first_failed_at,
-            attempts: 1,
-            recovered_at: None,
-        },
-        phase: DunningPolicy::default().phase(first_failed_at, T + 10 * DAY),
-    });
-    row
+    catalog.launched_apps.insert(App::Docs);
+    catalog
+}
+
+fn open_cycle(first_failed_at: u64) -> Cycle {
+    Cycle {
+        state: CycleState::Open,
+        invoice: "in_fixture".into(),
+        invoice_created_at: first_failed_at,
+        floor_at: 0,
+        first_failed_at,
+        last_failed_at: first_failed_at,
+        last_event_at: first_failed_at,
+        attempts: 1,
+        recovered_at: None,
+    }
+}
+
+fn plan_row(id: &str, plan: Plan, active: bool) -> EntitlementRow {
+    serde_json::from_value(json!({
+        "id": id, "plan": plan, "monthly_cents": 600, "expires_at": 1,
+        "stripe_session": "cs_test_fixture", "stripe_subscription": "sub_fixture",
+        "entitlement_revision": 1, "active_plan": active.then_some(plan), "export_apps": 1
+    }))
+    .unwrap()
+}
+
+fn evaluated(
+    mut rows: Vec<EntitlementRow>,
+    cycles: Vec<(&str, Cycle)>,
+    now: u64,
+) -> Vec<EntitlementRow> {
+    attach(
+        &mut rows,
+        cycles
+            .into_iter()
+            .map(|(checkout, cycle)| (checkout.to_owned(), cycle)),
+        now,
+    );
+    rows
 }
 
 #[test]
@@ -45,7 +68,7 @@ fn dunning_is_on_only_with_the_flag_and_a_plausible_switch_on_time() {
 
 #[test]
 fn a_past_due_plan_keeps_grace_only_for_a_renewal_and_until_its_cycle_lapses() {
-    let open = row("a", Some(T)).dunning.unwrap().cycle;
+    let open = open_cycle(T);
     for renewal in [true, false] {
         assert_eq!(
             past_due_grace(Some(&open), renewal, T + 10 * DAY),
@@ -69,19 +92,52 @@ fn a_past_due_plan_keeps_grace_only_for_a_renewal_and_until_its_cycle_lapses() {
 
 #[test]
 fn a_clean_account_has_no_dunning_access_or_notice() {
-    let rows = [row("a", None)];
-    assert_eq!(access(&rows), None);
-    assert_eq!(notice_for(&rows, T, "req"), None);
+    let catalog = catalog();
+    let account = AccountId::new("acct");
+    let rows = evaluated(vec![plan_row("a", Plan::Drive, true)], vec![], T);
+    let view = View::from_rows(&account, &catalog, &rows, "req").unwrap();
+    assert_eq!(view.access(), None);
+    assert_eq!(view.dunning(), None);
     assert_eq!(rows[0].active_plan, Some(Plan::Drive));
 }
 
 #[test]
+fn attach_ignores_recovered_cycles_and_clears_lapsed_active_plans() {
+    let mut recovered = open_cycle(T - 30 * DAY);
+    recovered.state = CycleState::Recovered;
+    recovered.recovered_at = Some(T - 29 * DAY);
+    let rows = evaluated(
+        vec![
+            plan_row("a", Plan::Drive, true),
+            plan_row("b", Plan::Docs, true),
+        ],
+        vec![("a", recovered), ("b", open_cycle(T - 21 * DAY))],
+        T,
+    );
+    assert!(rows[0].dunning.is_none());
+    assert_eq!(rows[0].active_plan, Some(Plan::Drive));
+    assert_eq!(rows[1].dunning.as_ref().unwrap().phase(), Phase::Lapsed);
+    assert_eq!(rows[1].active_plan, None);
+}
+
+#[test]
 fn the_strictest_open_cycle_decides_access_and_the_notice() {
-    let rows = [row("a", Some(T + 9 * DAY)), row("b", Some(T))];
-    assert_eq!(access(&rows), Some(Access::ReadOnly));
+    let catalog = catalog();
+    let account = AccountId::new("acct");
     let now = T + 10 * DAY;
-    let notice = notice_for(&rows, now, "req-7").unwrap();
+    let rows = evaluated(
+        vec![
+            plan_row("a", Plan::Drive, true),
+            plan_row("b", Plan::Docs, true),
+        ],
+        vec![("a", open_cycle(T + 9 * DAY)), ("b", open_cycle(T))],
+        now,
+    );
+    let view = View::from_rows(&account, &catalog, &rows, "req-7").unwrap();
+    assert_eq!(view.access(), Some(Access::ReadOnly));
+    let notice = view.dunning().unwrap();
     assert_eq!(notice.code, "payment_failed_read_only");
+    assert_eq!(notice.access, Access::ReadOnly);
     assert_eq!(notice.request_id, "req-7");
     assert!(notice.exports_kept);
     assert_eq!(notice.first_failed_at, T);
@@ -89,39 +145,148 @@ fn the_strictest_open_cycle_decides_access_and_the_notice() {
 
 #[test]
 fn the_notice_serializes_without_account_or_stripe_identifiers() {
-    let rows = [row("checkout-secret", Some(T))];
-    let text = serde_json::to_string(&notice_for(&rows, T + DAY, "req-1")).unwrap();
+    let catalog = catalog();
+    let account = AccountId::new("acct");
+    let rows = evaluated(
+        vec![plan_row("checkout-secret", Plan::Drive, true)],
+        vec![("checkout-secret", open_cycle(T))],
+        T + DAY,
+    );
+    let view = View::from_rows(&account, &catalog, &rows, "req-1").unwrap();
+    let text = serde_json::to_string(&view).unwrap();
     assert!(!text.contains("checkout-secret") && !text.contains("in_fixture"));
+    assert!(text.contains(r#""access":"full""#));
     assert!(text.contains(r#""request_id":"req-1""#));
     assert!(text.contains(r#""exports_kept":true"#));
 }
 
-fn lapsed() -> EntitlementRow {
-    let mut row = row("a", Some(T - 20 * DAY));
-    row.active_plan = None;
-    row.dunning.as_mut().unwrap().phase = Phase::Lapsed;
-    row
+#[test]
+fn notice_and_access_always_agree_across_all_two_plan_combinations_and_boundaries() {
+    let catalog = catalog();
+    let account = AccountId::new("acct");
+    let now = T + 30 * DAY;
+    let offsets = [
+        None,
+        Some(0),
+        Some(7 * DAY - 1),
+        Some(7 * DAY),
+        Some(21 * DAY - 1),
+        Some(21 * DAY),
+        Some(25 * DAY),
+    ];
+
+    for first_age in offsets {
+        for second_age in offsets {
+            let mut rows = vec![
+                plan_row("a", Plan::Drive, true),
+                plan_row("b", Plan::Docs, true),
+            ];
+            let mut cycles = Vec::new();
+            if let Some(age) = first_age {
+                cycles.push(("a", open_cycle(now - age)));
+            }
+            if let Some(age) = second_age {
+                cycles.push(("b", open_cycle(now - age)));
+            }
+            rows = evaluated(rows, cycles, now);
+            let view = View::from_rows(&account, &catalog, &rows, "req-matrix").unwrap();
+            assert_eq!(
+                view.access(),
+                view.dunning().map(|notice| notice.access),
+                "first={first_age:?}, second={second_age:?}"
+            );
+            let serialized = serde_json::to_value(&view).unwrap();
+            assert_eq!(
+                serialized.get("access").is_some(),
+                serialized.get("dunning").is_some(),
+                "wire keys must appear together: {serialized}"
+            );
+            if let Some(dunning_json) = serialized.get("dunning") {
+                assert_eq!(serialized.get("access"), dunning_json.get("access"));
+            }
+            if !view.active_plans.is_empty() {
+                assert_ne!(
+                    view.access(),
+                    Some(Access::Suspended),
+                    "a second paid plan must suppress suspended access and notice"
+                );
+            }
+        }
+    }
 }
 
 #[test]
-fn a_lapsed_plan_restricts_the_account_only_when_no_other_plan_is_paid() {
-    assert_eq!(access(&[lapsed()]), Some(Access::Suspended));
-    assert_eq!(access(&[lapsed(), row("b", None)]), None);
+fn a_lapsed_plan_restricts_only_when_no_launched_plan_remains_paid() {
+    let catalog = catalog();
+    let account = AccountId::new("acct");
+    let now = T + 30 * DAY;
+
+    let alone_rows = evaluated(
+        vec![plan_row("a", Plan::Drive, true)],
+        vec![("a", open_cycle(now - 21 * DAY))],
+        now,
+    );
+    let alone = View::from_rows(&account, &catalog, &alone_rows, "req").unwrap();
+    assert_eq!(alone.access(), Some(Access::Suspended));
+    assert_eq!(alone.dunning().unwrap().code, "payment_failed_lapsed");
+
+    let paid_other_rows = evaluated(
+        vec![
+            plan_row("a", Plan::Drive, true),
+            plan_row("b", Plan::Docs, true),
+        ],
+        vec![("a", open_cycle(now - 21 * DAY))],
+        now,
+    );
+    let paid_other = View::from_rows(&account, &catalog, &paid_other_rows, "req").unwrap();
+    assert_eq!(paid_other.access(), None);
+    assert_eq!(paid_other.dunning(), None);
+
+    let retrying_other_rows = evaluated(
+        vec![
+            plan_row("a", Plan::Drive, true),
+            plan_row("b", Plan::Docs, true),
+        ],
+        vec![
+            ("a", open_cycle(now - 21 * DAY)),
+            ("b", open_cycle(now - DAY)),
+        ],
+        now,
+    );
+    let retrying_other = View::from_rows(&account, &catalog, &retrying_other_rows, "req").unwrap();
+    assert_eq!(retrying_other.access(), Some(Access::Full));
     assert_eq!(
-        access(&[lapsed(), row("c", Some(T + 9 * DAY))]),
-        Some(Access::Full)
+        retrying_other.dunning().unwrap().code,
+        "payment_failed_retrying"
     );
-}
 
-#[test]
-fn a_lapsed_plan_with_another_plan_paid_gives_no_notice_either() {
-    assert_eq!(notice_for(&[lapsed(), row("b", None)], T, "req"), None);
-    let notice = notice_for(
-        &[lapsed(), row("c", Some(T + 9 * DAY))],
-        T + 10 * DAY,
-        "req",
+    let unlaunched_other_rows = evaluated(
+        vec![
+            plan_row("a", Plan::Drive, true),
+            plan_row("mail", Plan::Mail, true),
+        ],
+        vec![("a", open_cycle(now - 21 * DAY))],
+        now,
     );
-    assert_eq!(notice.unwrap().code, "payment_failed_retrying");
-    let alone = notice_for(&[lapsed()], T + 2 * DAY, "req").unwrap();
-    assert_eq!(alone.code, "payment_failed_lapsed");
+    let unlaunched_other =
+        View::from_rows(&account, &catalog, &unlaunched_other_rows, "req").unwrap();
+    assert!(unlaunched_other.active_plans.is_empty());
+    assert_eq!(unlaunched_other.access(), Some(Access::Suspended));
+    assert_eq!(
+        unlaunched_other.dunning().unwrap().code,
+        "payment_failed_lapsed"
+    );
+
+    let boundary_rows = evaluated(
+        vec![
+            plan_row("a", Plan::Drive, true),
+            plan_row("b", Plan::Docs, true),
+        ],
+        vec![("a", open_cycle(T))],
+        T + 21 * DAY - 1,
+    );
+    let boundary = View::from_rows(&account, &catalog, &boundary_rows, "req").unwrap();
+    assert_eq!(boundary.access(), Some(Access::ReadOnly));
+    assert_eq!(boundary.dunning().unwrap().code, "payment_failed_read_only");
+    assert_eq!(boundary.dunning().unwrap().access, Access::ReadOnly);
 }
