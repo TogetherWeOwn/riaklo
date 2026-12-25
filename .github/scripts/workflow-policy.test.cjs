@@ -216,3 +216,222 @@ test("no workflow pushes to main, where changes land through reviewed pull reque
     assert.doesNotMatch(text, /git push[^\n]*\bmain\b/, `${file} pushes to main`);
   }
 });
+
+const PERM_LEVEL = { none: 0, read: 1, write: 2 };
+const RELEASE_REST_PERMS = {
+  "repos.compareCommitsWithBasehead": ["contents", "read"],
+  "repos.getCombinedStatusForRef": ["statuses", "read"],
+  "repos.getCommit": ["contents", "read"],
+};
+const isGithubToken = (v) => /^\$\{\{\s*(?:github\.token|secrets\.GITHUB_TOKEN)\s*\}\}$/.test(v.trim());
+const yamlField = (block, indent, key) =>
+  new RegExp(`^ {${indent}}${key}:[ \\t]*([^#\\r\\n]+)`, "m").exec(block)?.[1]?.trim().replace(/^['"]|['"]$/g, "") ?? null;
+const stepSection = (step, key) =>
+  new RegExp(`^ {8}${key}:[ \\t]*\\r?\\n((?: {10}.*(?:\\r?\\n|$)|[ \\t]*\\r?\\n)*)`, "m").exec(step)?.[1] ?? "";
+const stepRun = (step) =>
+  /^(?: {8})?run:[ \t]*[|>][-+]?[ \t]*\r?\n((?: {10}.*(?:\r?\n|$)|[ \t]*(?:\r?\n|$))*)/m.exec(step)?.[1] ??
+  /^(?: {8})?run:[ \t]*(.+)$/m.exec(step)?.[1] ??
+  "";
+
+function parsePermissions(block, indent) {
+  const line = new RegExp(`^ {${indent}}permissions:[ \\t]*([^#\\r\\n]*)(?:#[^\\r\\n]*)?`, "m").exec(block);
+  if (!line) return null;
+  const inline = line[1].trim();
+  if (inline === "read-all" || inline === "write-all") return { "*": inline.slice(0, -4) };
+  let entries;
+  if (inline) {
+    assert.ok(inline.startsWith("{") && inline.endsWith("}"), `Unsupported permissions syntax: ${inline}`);
+    entries = inline.slice(1, -1).split(",").filter((e) => e.trim());
+  } else {
+    const rest = block.slice(line.index + line[0].length);
+    entries = (new RegExp(`^(?:\\r?\\n {${indent + 2}}[^\\r\\n]*)*`).exec(rest)?.[0] ?? "").split(/\r?\n/).filter(Boolean);
+  }
+  const perms = {};
+  for (const entry of entries) {
+    const m = /^\s*['"]?([\w-]+)['"]?\s*:\s*['"]?(read|write|none)['"]?\s*(?:#.*)?$/.exec(entry);
+    assert.ok(m, `Unsupported permission entry: ${entry.trim()}`);
+    if (m[2] !== "none") perms[m[1]] = m[2];
+  }
+  return perms;
+}
+
+const effectivePermissions = (workflowText, jobBlock) =>
+  parsePermissions(header(jobBlock), 4) ?? parsePermissions(workflowText.split(/^jobs:\r?\n/m)[0], 0) ?? {};
+
+function stepScripts(code) {
+  const paths = new Set([
+    ...[...code.matchAll(/require\(\s*["'](?:\.\/)?(\.github\/scripts\/[\w.-]+\.cjs)["']\s*\)/g)].map((m) => m[1]),
+    ...[...code.matchAll(/\bnode\s+(?:\.\/)?(\.github\/scripts\/[\w.-]+\.cjs)\b/g)].map((m) => m[1]),
+  ]);
+  return [...paths].map((p) => [p, readFileSync(join(__dirname, "..", "..", p), "utf8").replace(/^\s*\/\/.*$/gm, "")]);
+}
+
+function releaseJobRequirements(jobBlock) {
+  const required = new Map();
+  const errors = [];
+  const need = (scope, level, call) => {
+    const entry = required.get(scope) ?? { level: "none", calls: new Set() };
+    if (PERM_LEVEL[level] > PERM_LEVEL[entry.level]) entry.level = level;
+    entry.calls.add(call);
+    required.set(scope, entry);
+  };
+  const jobEnv = /^ {4}env:[ \t]*\r?\n((?: {6}.*(?:\r?\n|$))*)/m.exec(header(jobBlock))?.[1] ?? "";
+  let checkoutPersistsGithubToken = false;
+
+  for (const step of steps(jobBlock)) {
+    const withBlock = stepSection(step, "with");
+    const envBlock = stepSection(step, "env");
+    const uses = /^(?: {8})?uses:[ \t]*([^\s#]+)/m.exec(step)?.[1] ?? "";
+
+    if (uses.startsWith("actions/checkout@")) {
+      const token = yamlField(withBlock, 10, "token");
+      const usesDefault = token === null || isGithubToken(token);
+      checkoutPersistsGithubToken = usesDefault && yamlField(withBlock, 10, "persist-credentials") !== "false";
+      if (usesDefault) need("contents", "read", "actions/checkout");
+      continue;
+    }
+    if (uses.startsWith("softprops/action-gh-release@")) {
+      const token = yamlField(withBlock, 10, "token");
+      if (token === null || isGithubToken(token)) need("contents", "write", "softprops/action-gh-release");
+      continue;
+    }
+    if (uses.startsWith("actions/github-script@")) {
+      const token = yamlField(withBlock, 10, "github-token");
+      if (token !== null && !isGithubToken(token)) continue;
+      const inline = withBlock.replace(/^\s*\/\/.*$/gm, "");
+      for (const [source, code] of [["inline script", inline], ...stepScripts(inline)]) {
+        for (const [, ns, fn] of code.matchAll(/\bgithub\.rest\.([a-z_]+)\.([a-zA-Z0-9_]+)\s*\(/g)) {
+          const perm = RELEASE_REST_PERMS[`${ns}.${fn}`];
+          if (!perm) errors.push(`unmapped github.rest.${ns}.${fn} in ${source}`);
+          else need(perm[0], perm[1], `github.rest.${ns}.${fn} (${source})`);
+        }
+        if (/\bgithub\.graphql\s*\(/.test(code)) {
+          if (/\bmutation\b/.test(code)) errors.push(`unmapped github.graphql mutation in ${source}`);
+          else need("contents", "read", `github.graphql (${source})`);
+        }
+      }
+      continue;
+    }
+
+    const runCode = stepRun(step);
+    if (!runCode) continue;
+    const ghToken =
+      yamlField(envBlock, 10, "GH_TOKEN") ??
+      yamlField(envBlock, 10, "GITHUB_TOKEN") ??
+      yamlField(jobEnv, 6, "GH_TOKEN") ??
+      yamlField(jobEnv, 6, "GITHUB_TOKEN");
+    const ghUsesDefault = ghToken !== null && isGithubToken(ghToken);
+
+    for (const [source, code] of [["inline script", runCode], ...stepScripts(runCode)]) {
+      if (ghUsesDefault) {
+        if (/\bgh\s+release\s+edit\b/.test(code)) need("contents", "write", `gh release edit (${source})`);
+        if (/\bgh\s+pr\s+create\b/.test(code) || (/["']gh["']/.test(code) && /["']pr["']\s*,\s*["']create["']/.test(code))) {
+          need("pull-requests", "write", `gh pr create (${source})`);
+        }
+        if (/\bgh\s+pr\s+list\b/.test(code) || (/["']gh["']/.test(code) && /["']pr["']\s*,\s*["']list["']/.test(code))) {
+          need("pull-requests", "read", `gh pr list (${source})`);
+        }
+      }
+      if (checkoutPersistsGithubToken && /\bgit\s+push\b|\bgit\(\s*["']push["']/.test(code)) {
+        need("contents", "write", `git push (${source})`);
+      }
+    }
+  }
+  return { required, errors };
+}
+
+function checkReleasePermissions(workflowText) {
+  const errors = [];
+  for (const [jobName, jobBlock] of Object.entries(jobs(workflowText))) {
+    const granted = effectivePermissions(workflowText, jobBlock);
+    const { required, errors: jobErrors } = releaseJobRequirements(jobBlock);
+    errors.push(...jobErrors.map((err) => `${jobName}: ${err}`));
+    for (const [scope, { level, calls }] of required) {
+      const have = "*" in granted ? granted["*"] : (granted[scope] ?? "none");
+      if (PERM_LEVEL[have] < PERM_LEVEL[level]) {
+        errors.push(`${jobName}: missing ${scope}: ${level} (granted ${have}; needed by ${[...calls].join(", ")})`);
+      }
+    }
+    for (const [scope, level] of Object.entries(granted)) {
+      if (scope === "*") {
+        errors.push(`${jobName}: broad permissions ${level}-all is not allowed`);
+        continue;
+      }
+      const needLevel = required.get(scope)?.level ?? "none";
+      if (PERM_LEVEL[level] > PERM_LEVEL[needLevel]) errors.push(`${jobName}: excess ${scope}: ${level} (needs ${needLevel})`);
+    }
+  }
+  return errors;
+}
+
+test("release.yml: each job grants only the GITHUB_TOKEN permissions its calls need", () => {
+  const { text } = workflows.find((w) => w.file === "release.yml");
+  assert.deepEqual(checkReleasePermissions(text), []);
+});
+
+test("release.yml: lowering or removing any needed permission fails, and custom tokens are not charged to GITHUB_TOKEN", () => {
+  const { text } = workflows.find((w) => w.file === "release.yml");
+  const allJobs = jobs(text);
+  let checkedGrants = 0;
+
+  for (const [jobName, jobBlock] of Object.entries(allJobs)) {
+    for (const [scope, { level }] of releaseJobRequirements(jobBlock).required) {
+      checkedGrants += 1;
+      for (const lowered of level === "write" ? ["read", "none"] : ["none"]) {
+        const replaced = jobBlock.replace(new RegExp(`^( {6}${scope}:[ \\t]*)${level}$`, "m"), `$1${lowered}`);
+        assert.notEqual(replaced, jobBlock, `${jobName} did not declare ${scope}: ${level}`);
+        assert.ok(
+          checkReleasePermissions(text.replace(jobBlock, replaced)).some((e) => e.includes(`${jobName}: missing ${scope}: ${level}`)),
+          `${jobName} lowering ${scope} to ${lowered} did not fail`,
+        );
+      }
+      const removed = jobBlock
+        .replace(new RegExp(`^ {6}${scope}:[ \\t]*${level}\\r?\\n`, "m"), "")
+        .replace(/^ {4}permissions:\r?\n(?! {6})/m, "");
+      assert.notEqual(removed, jobBlock, `${jobName} could not remove ${scope}: ${level}`);
+      assert.ok(
+        checkReleasePermissions(text.replace(jobBlock, removed)).some((e) => e.includes(`${jobName}: missing ${scope}: ${level}`)),
+        `${jobName} removing ${scope}: ${level} did not fail`,
+      );
+    }
+  }
+  assert.ok(checkedGrants >= 6, `expected at least 6 checked grants across release.yml, got ${checkedGrants}`);
+
+  const flowStyle = text.replace(
+    /^ {4}permissions:\n {6}contents: read\n {6}statuses: read/m,
+    '    permissions: { contents: "read", statuses: "read" }',
+  );
+  assert.notEqual(flowStyle, text);
+  assert.deepEqual(checkReleasePermissions(flowStyle), []);
+
+  const jobReplacesWorkflow = text
+    .replace(/^permissions: \{\}/m, "permissions:\n  contents: read")
+    .replace(/^ {4}permissions:\n {6}contents: read\n {6}statuses: read/m, "    permissions:\n      statuses: read");
+  assert.notEqual(jobReplacesWorkflow, text);
+  assert.ok(checkReleasePermissions(jobReplacesWorkflow).some((e) => e.includes("resolve_commit: missing contents: read")));
+  assert.ok(checkReleasePermissions(jobReplacesWorkflow).some((e) => e.includes("announce_discord: excess contents: read")));
+
+  const customTokenFinalize = allJobs.finalize
+    .replace(/^ {8}with:\n {10}ref: main/m, "        with:\n          token: ${{ steps.app.outputs.token }}\n          ref: main")
+    .replace("GH_TOKEN: ${{ github.token }}", "GH_TOKEN: ${{ steps.app.outputs.token }}")
+    .replace(/^ {4}permissions:\n {6}contents: write\n {6}pull-requests: write/m, "    permissions: {}");
+  assert.notEqual(customTokenFinalize, allJobs.finalize);
+  assert.deepEqual(checkReleasePermissions(text.replace(allJobs.finalize, customTokenFinalize)), []);
+
+  const customTokenScript = allJobs.resolve_commit
+    .replace(/^ {8}with:\n {10}retries: 3/m, "        with:\n          github-token: ${{ steps.app.outputs.token }}\n          retries: 3")
+    .replace(/^ {6}statuses: read\n/m, "");
+  assert.notEqual(customTokenScript, allJobs.resolve_commit);
+  assert.deepEqual(checkReleasePermissions(text.replace(allJobs.resolve_commit, customTokenScript)), []);
+
+  const unmappedCall = allJobs.resolve_commit.replace(
+    "await resolveReleaseCommit(",
+    "await github.rest.issues.createComment({});\n            await resolveReleaseCommit(",
+  );
+  assert.notEqual(unmappedCall, allJobs.resolve_commit);
+  assert.ok(
+    checkReleasePermissions(text.replace(allJobs.resolve_commit, unmappedCall)).some((e) =>
+      e.includes("resolve_commit: unmapped github.rest.issues.createComment"),
+    ),
+  );
+});
