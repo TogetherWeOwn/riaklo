@@ -5,24 +5,25 @@ description: Formally verify Riaklo billing dunning cycle transitions around flo
 
 # Verify billing dunning
 
-Check two user-facing promises whenever a change touches failed-renewal dunning or multi-plan entitlement views.
+Check three user-facing promises whenever a change touches failed-renewal dunning or multi-plan entitlement views.
 
 1. A stale paid invoice never reopens a recovered cycle or crosses `floor_at` into a newer failed-renewal cycle under delayed, duplicate, or reordered webhook deliveries. User harm is an immediate read-only downgrade or account suspension for an invoice the member already paid.
-2. `View` access and `View` dunning notice always agree on every multi-plan account, and a second launched paid plan suppresses suspended access and lapsed notices. User harm is contradictory billing copy or blocked uploads while another plan is paid.
+2. Replayed floor payments and unrelated older payments never advance `first_failed_at` past recorded unpaid debt, and an older payment arriving during a status-only cycle never discards a newer invoice failure predating that payment. User harm is restored access on a lapsed subscription or a cycle that stays open after the newer invoice is paid.
+3. `View` access and `View` dunning notice always agree on every multi-plan account, and a second launched paid plan suppresses suspended access and lapsed notices. User harm is contradictory billing copy or blocked uploads while another plan is paid.
 
 ## Covered code and sync commit
 
-This verification matches commit `4772a29329dfa15ddede46ae85fcb8d425d167d2` across these files and symbols.
+This verification matches commit `cc5bab9a155a8b82bc3097e3606c5dd629cb0a9e` across these files and symbols.
 
 - `crates/core/src/billing/dunning.rs` (`Slot`, `Cycle::failed`, `Cycle::status_only`, `Cycle::paid`, `Cycle::closed`, `Cycle::close_before`, `DunningPolicy::notice_for_open`, `DunningPolicy::notice`)
 - `workers/api/src/billing/dunning/mod.rs` (`Dunning::open`, `Dunning::notice`, `active_notice`, `attach`, `Billing::apply_dunning`, `Billing::cycle`, `Billing::record_cycle`)
 - `workers/api/src/billing/entitlements.rs` (`View::from_rows`, `View::access`)
 - `workers/api/src/billing/dunning/upsert_cycle.sql` and `workers/api/src/billing/dunning/record_event.sql`
 
-Check whether covered code changed after commit `4772a29329dfa15ddede46ae85fcb8d425d167d2` before trusting an earlier pass.
+Check whether covered code changed after commit `cc5bab9a155a8b82bc3097e3606c5dd629cb0a9e` before trusting an earlier pass.
 
 ```sh
-git log 4772a29329dfa15ddede46ae85fcb8d425d167d2..HEAD -- \
+git log cc5bab9a155a8b82bc3097e3606c5dd629cb0a9e..HEAD -- \
 	crates/core/src/billing/dunning.rs \
 	workers/api/src/billing/dunning/ \
 	workers/api/src/billing/entitlements.rs
@@ -37,6 +38,8 @@ git log 4772a29329dfa15ddede46ae85fcb8d425d167d2..HEAD -- \
 t3-route run dunning-verify --task dunning-verify -- bash -c \
 	'cargo test --workspace --locked -- billing::dunning && node --test workers/api/tests/dunning-store.test.mjs'
 ```
+
+3. For Worker integration changes, rebuild `workers/api` with `worker-build --release . --locked`, run `python3 -B .github/scripts/wasm_budget.py check`, and run the offline local `workerd` journey test `WRANGLER_SEND_METRICS=false node --test --test-name-pattern "failed-renewal" tests/auth.test.mjs` inside `workers/api`.
 
 ## Interpret failures
 
@@ -53,7 +56,9 @@ t3-route run dunning-verify --task dunning-verify -- bash -c \
 
 ## Bounds and exclusions
 
-- `DunningCycle.tla` checks two renewal invoices (`in1` created at 1, failing at 1 and 2, paid at 2; `in2` created at 4, failing at 4, `status_only` at 5, paid at 4) across all delivery orders and receipt-deduped replays (262 states).
-- `exhaustive_model_check_delayed_duplicate_and_reordered_events_around_floor_at` checks the real Rust `Cycle` transitions for `not_before` values `0` and `3`, immediate duplicate idempotency, and post-retention replay safety.
-- `workers/api/tests/dunning-store.test.mjs` checks all 720 delivery permutations, immediate replays, and version races against real `migrations/0012` and `0013`, `upsert_cycle.sql`, and `record_event.sql` in SQLite.
-- These checks do not cover live Stripe API calls, Cloudflare D1 replication, Worker wall-clock skew beyond `CLOCK_SKEW`, or a cross-cycle inversion where `invoice.paid` for cycle 2 arrives while cycle 1 is still open and before both cycle 1 payment and cycle 2 failure (bounded by the single-row `billing_dunning` schema and the policy that `Cycle::closed` does not advance a recovered clock).
+- `DunningCycle.tla` checks three renewal invoices (`inZ`, `inA`, `inB`) across three bounded modes covering settled-floor replays after pruning, three unpaid failures with a delayed older payment, and a status-only cycle with an older payment preceding a newer failure (339 distinct states, 2,061 steps, 8 invariants).
+- `exhaustive_model_check_three_invoices_around_floor_at` checks the real Rust `Cycle` transitions across all three modes, `not_before` values `0` and `3`, immediate duplicate idempotency, and post-retention replay safety.
+- `workers/api/tests/dunning-store.test.mjs` checks all 720 delivery permutations of the settled-floor three-invoice events, post-pruning replays, delayed older payments, status-only ordering, and version races against `migrations/0012` and `0013`, `upsert_cycle.sql`, and `record_event.sql` in SQLite.
+- `workers/api/tests/dunning-journey.mjs` checks the compiled wasm Worker in local `workerd` against local D1 for active and withdrawn-plan (`active_plan = NULL`) suspension retention and status-only recovery.
+- Single-row schema limits are proven by `single_row_schema_makes_paid_in_a_and_unpaid_in_a_histories_indistinguishable` and `status_only_schema_makes_stale_and_newer_failure_histories_indistinguishable`. The single `billing_dunning` row cannot distinguish two-invoice `(A, B)` from three-invoice `(Z, unpaid A, B)` before a delayed older payment arrives, nor can a `status_only` row without an invoice ID distinguish an older invoice payment from a newer invoice failure predating that payment. `Cycle::paid` therefore never guesses invoice identity from timestamps. Supporting per-invoice grace adjustment or status-only stale filtering requires a future additive table keyed by `(checkout_id, invoice_id)` storing each invoice's failure and payment timestamps, plus recording Stripe's `latest_invoice` ID on `status_only`.
+- These checks do not cover live Stripe API calls, Cloudflare D1 replication, or Worker wall-clock skew beyond `CLOCK_SKEW`.

@@ -1,10 +1,10 @@
-export const title = "Billing dunning cycle across delayed, duplicate, and reordered renewal events";
+export const title = "Three-invoice billing dunning cycle around floor_at and status-only ordering";
 
 export const state = (v) => {
   if (!v.hasRow) return "No cycle";
-  if (v.state === "recovered") return v.invoice === "in2" ? "Cycle 2 recovered" : "Cycle 1 recovered";
+  if (v.state === "recovered") return `Recovered (${v.invoice})`;
   if (v.invoice === "unknown") return v.floorAt > 0 ? "Status-only (floored)" : "Status-only (unfloored)";
-  return v.invoice === "in1" ? "Cycle 1 open" : "Cycle 2 open";
+  return `Open (${v.invoice})`;
 };
 
 export const group = (v) => {
@@ -22,18 +22,28 @@ export const colors = {
 
 export const step = (action) => {
   switch (action) {
-    case "FailIn1Early":
-    case "FailIn1AtPaidSec":
-      return "cycle 1 failure arrives";
-    case "PayIn1":
-      return "cycle 1 payment arrives";
-    case "StatusOnlyC2":
-      return "cycle 2 past_due opens status-only";
-    case "FailIn2":
-      return "cycle 2 failure arrives";
-    case "PayIn2":
-      return "cycle 2 payment arrives";
-    case "ReplayWebhook":
+    case "SettledFailZEarly":
+    case "SettledFailZSameSec":
+    case "UnpaidFailZ":
+      return "inZ failure arrives";
+    case "SettledReplayZAfterPrune":
+    case "UnpaidPayZ":
+      return "inZ payment arrives";
+    case "SettledStatusOnly":
+    case "OrderStatusOnly":
+      return "past_due opens status-only";
+    case "SettledFailA":
+    case "UnpaidFailA":
+      return "inA failure arrives";
+    case "OrderPayAOlder":
+      return "older inA payment arrives";
+    case "SettledFailB":
+    case "UnpaidFailB":
+    case "OrderFailBNewer":
+      return "inB failure arrives";
+    case "SettledPayB":
+    case "OrderPayBNewer":
+      return "inB payment arrives";
     case "Done":
       return null;
     default:

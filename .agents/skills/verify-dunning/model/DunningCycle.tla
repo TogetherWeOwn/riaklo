@@ -1,16 +1,18 @@
 ---- MODULE DunningCycle ----
 EXTENDS Integers, FiniteSets
 
-\* Formal model of Cycle::failed, Cycle::status_only, and Cycle::paid in
-\* crates/core/src/billing/dunning.rs with receipt deduplication from
-\* workers/api/src/billing/dunning/mod.rs and record_event.sql.
+\* Formal 3-invoice (inZ, inA, inB) model of Cycle::failed, Cycle::status_only, and
+\* Cycle::paid in crates/core/src/billing/dunning.rs with receipt deduplication and
+\* post-retention receipt pruning from workers/api/src/billing/dunning/mod.rs.
 \*
-\* Bounded two-cycle renewal timeline:
-\* - Cycle 1 invoice in1: created at 1, fails at 1 and 2, paid at 2.
-\* - Cycle 2 invoice in2: created at 4, fails at 4, past_due reconciled at 5, paid at 4.
-\* Webhooks may arrive delayed, reordered, or duplicated.
+\* Three bounded modes explore:
+\* - settled_z: Z paid at 2 (floor), delayed/same-second Z failures at 1 and 2,
+\*   post-pruning Z payment replay at 2, status_only at 5, unpaid A at 4, B at 6/7.
+\* - unpaid_three: Z fails at 1, A fails at 4 (unpaid), B fails at 6, delayed Z paid at 5.
+\* - status_only_order: status_only at 8, older A paid at 7, newer B failed at 6, B paid at 7.
 
 VARIABLES
+    mode,
     hasRow,
     state,
     invoice,
@@ -22,19 +24,30 @@ VARIABLES
     attempts,
     recoveredAt,
     receipts,
-    p1Seen,
-    p2Seen,
-    f2Seen,
-    c2PastDue
+    zSettled,
+    openDeadline,
+    aRecorded,
+    bFailed,
+    bPaid,
+    statusOpened
 
 vars == <<
-    hasRow, state, invoice, invoiceCreatedAt, floorAt,
+    mode, hasRow, state, invoice, invoiceCreatedAt, floorAt,
     firstFailedAt, lastFailedAt, lastEventAt, attempts, recoveredAt,
-    receipts, p1Seen, p2Seen, f2Seen, c2PastDue
+    receipts, zSettled, openDeadline, aRecorded, bFailed, bPaid, statusOpened
 >>
 
 Min(a, b) == IF a <= b THEN a ELSE b
 Max(a, b) == IF a >= b THEN a ELSE b
+
+TrackOpen ==
+    /\ openDeadline' =
+        IF ~(hasRow' /\ state' = "open") THEN 0
+        ELSE IF ~(hasRow /\ state = "open") THEN firstFailedAt'
+        ELSE Min(openDeadline, firstFailedAt')
+    /\ aRecorded' =
+        IF ~(hasRow' /\ state' = "open") THEN FALSE
+        ELSE aRecorded \/ (invoice' = "inA" /\ firstFailedAt' <= 4)
 
 ApplyFailed(evId, inv, invCreated, created, att) ==
     IF evId \in receipts THEN
@@ -157,20 +170,8 @@ ApplyPaid(evId, inv, created) ==
                    UNCHANGED <<hasRow, state, invoice, invoiceCreatedAt, floorAt,
                                firstFailedAt, lastFailedAt, lastEventAt, attempts, recoveredAt>>
            ELSE IF invoice = "unknown" THEN
-               IF created < firstFailedAt /\ created > floorAt THEN
-                   /\ hasRow' = TRUE
-                   /\ state' = state
-                   /\ invoice' = invoice
-                   /\ invoiceCreatedAt' = invoiceCreatedAt
-                   /\ floorAt' = created
-                   /\ firstFailedAt' = firstFailedAt
-                   /\ lastFailedAt' = lastFailedAt
-                   /\ lastEventAt' = lastEventAt
-                   /\ attempts' = attempts
-                   /\ recoveredAt' = recoveredAt
-               ELSE
-                   UNCHANGED <<hasRow, state, invoice, invoiceCreatedAt, floorAt,
-                               firstFailedAt, lastFailedAt, lastEventAt, attempts, recoveredAt>>
+               UNCHANGED <<hasRow, state, invoice, invoiceCreatedAt, floorAt,
+                           firstFailedAt, lastFailedAt, lastEventAt, attempts, recoveredAt>>
            ELSE IF invoice = inv
                    /\ created >= firstFailedAt
                    /\ created >= invoiceCreatedAt
@@ -185,92 +186,163 @@ ApplyPaid(evId, inv, created) ==
                /\ lastEventAt' = Max(created, lastEventAt)
                /\ attempts' = attempts
                /\ recoveredAt' = created
-           ELSE IF invoice # inv
-                   /\ created < invoiceCreatedAt
-                   /\ invoiceCreatedAt <= lastFailedAt
-                   /\ (created > floorAt \/ firstFailedAt < invoiceCreatedAt) THEN
-               /\ hasRow' = TRUE
-               /\ state' = state
-               /\ invoice' = invoice
-               /\ invoiceCreatedAt' = invoiceCreatedAt
-               /\ floorAt' = Max(floorAt, created)
-               /\ firstFailedAt' = Max(firstFailedAt, invoiceCreatedAt)
-               /\ lastFailedAt' = lastFailedAt
-               /\ lastEventAt' = lastEventAt
-               /\ attempts' = attempts
-               /\ recoveredAt' = recoveredAt
            ELSE
                UNCHANGED <<hasRow, state, invoice, invoiceCreatedAt, floorAt,
                            firstFailedAt, lastFailedAt, lastEventAt, attempts, recoveredAt>>
 
 Init ==
-    /\ hasRow = FALSE
-    /\ state = "none"
-    /\ invoice = "none"
-    /\ invoiceCreatedAt = 0
-    /\ floorAt = 0
-    /\ firstFailedAt = 0
-    /\ lastFailedAt = 0
-    /\ lastEventAt = 0
-    /\ attempts = 0
-    /\ recoveredAt = 0
-    /\ receipts = {}
-    /\ p1Seen = FALSE
-    /\ p2Seen = FALSE
-    /\ f2Seen = FALSE
-    /\ c2PastDue = FALSE
+    \/ /\ mode = "settled_z"
+       /\ hasRow = TRUE
+       /\ state = "recovered"
+       /\ invoice = "inZ"
+       /\ invoiceCreatedAt = 2
+       /\ floorAt = 0
+       /\ firstFailedAt = 2
+       /\ lastFailedAt = 2
+       /\ lastEventAt = 2
+       /\ attempts = 0
+       /\ recoveredAt = 2
+       /\ receipts = {"pZ"}
+       /\ zSettled = TRUE
+       /\ openDeadline = 0
+       /\ aRecorded = FALSE
+       /\ bFailed = FALSE
+       /\ bPaid = FALSE
+       /\ statusOpened = FALSE
+    \/ /\ mode \in {"unpaid_three", "status_only_order"}
+       /\ hasRow = FALSE
+       /\ state = "none"
+       /\ invoice = "none"
+       /\ invoiceCreatedAt = 0
+       /\ floorAt = 0
+       /\ firstFailedAt = 0
+       /\ lastFailedAt = 0
+       /\ lastEventAt = 0
+       /\ attempts = 0
+       /\ recoveredAt = 0
+       /\ receipts = {}
+       /\ zSettled = FALSE
+       /\ openDeadline = 0
+       /\ aRecorded = FALSE
+       /\ bFailed = FALSE
+       /\ bPaid = FALSE
+       /\ statusOpened = FALSE
 
-FailIn1Early ==
-    /\ ApplyFailed("evt_f1_1", "in1", 1, 1, 1)
-    /\ UNCHANGED <<p1Seen, p2Seen, f2Seen, c2PastDue>>
+\* Mode 1: Z settled at 2; delayed/same-second Z failures, post-pruning Z replay, status_only, A, B
+SettledFailZEarly ==
+    /\ mode = "settled_z"
+    /\ ApplyFailed("fZ_1", "inZ", 1, 1, 1)
+    /\ TrackOpen
+    /\ UNCHANGED <<mode, zSettled, bFailed, bPaid, statusOpened>>
 
-FailIn1AtPaidSec ==
-    /\ ApplyFailed("evt_f1_2", "in1", 1, 2, 2)
-    /\ UNCHANGED <<p1Seen, p2Seen, f2Seen, c2PastDue>>
+SettledFailZSameSec ==
+    /\ mode = "settled_z"
+    /\ ApplyFailed("fZ_2", "inZ", 1, 2, 2)
+    /\ TrackOpen
+    /\ UNCHANGED <<mode, zSettled, bFailed, bPaid, statusOpened>>
 
-PayIn1 ==
-    /\ ApplyPaid("evt_p1", "in1", 2)
-    /\ p1Seen' = TRUE
-    /\ UNCHANGED <<p2Seen, f2Seen, c2PastDue>>
-
-StatusOnlyC2 ==
-    /\ ~c2PastDue
+SettledStatusOnly ==
+    /\ mode = "settled_z"
+    /\ ~statusOpened
     /\ ApplyStatusOnly(5, 0)
-    /\ c2PastDue' = TRUE
-    /\ UNCHANGED <<receipts, p1Seen, p2Seen, f2Seen>>
+    /\ TrackOpen
+    /\ statusOpened' = TRUE
+    /\ UNCHANGED <<mode, receipts, zSettled, bFailed, bPaid>>
 
-FailIn2 ==
-    /\ ApplyFailed("evt_f2", "in2", 4, 4, 1)
-    /\ f2Seen' = TRUE
-    /\ UNCHANGED <<p1Seen, p2Seen, c2PastDue>>
+SettledFailA ==
+    /\ mode = "settled_z"
+    /\ ApplyFailed("fA", "inA", 4, 4, 1)
+    /\ TrackOpen
+    /\ UNCHANGED <<mode, zSettled, bFailed, bPaid, statusOpened>>
 
-PayIn2 ==
-    /\ ApplyPaid("evt_p2", "in2", 4)
-    /\ p2Seen' = TRUE
-    /\ UNCHANGED <<p1Seen, f2Seen, c2PastDue>>
+SettledFailB ==
+    /\ mode = "settled_z"
+    /\ ApplyFailed("fB", "inB", 6, 7, 1)
+    /\ TrackOpen
+    /\ bFailed' = TRUE
+    /\ UNCHANGED <<mode, zSettled, bPaid, statusOpened>>
 
-ReplayWebhook ==
-    /\ receipts # {}
-    /\ \E ev \in receipts :
-        /\ CASE ev = "evt_f1_1" -> ApplyFailed("evt_f1_1", "in1", 1, 1, 1)
-             [] ev = "evt_f1_2" -> ApplyFailed("evt_f1_2", "in1", 1, 2, 2)
-             [] ev = "evt_p1"   -> ApplyPaid("evt_p1", "in1", 2)
-             [] ev = "evt_f2"   -> ApplyFailed("evt_f2", "in2", 4, 4, 1)
-             [] ev = "evt_p2"   -> ApplyPaid("evt_p2", "in2", 4)
-        /\ UNCHANGED <<p1Seen, p2Seen, f2Seen, c2PastDue>>
+SettledReplayZAfterPrune ==
+    /\ mode = "settled_z"
+    /\ ApplyPaid("pZ_pruned_replay", "inZ", 2)
+    /\ TrackOpen
+    /\ UNCHANGED <<mode, zSettled, bFailed, bPaid, statusOpened>>
+
+SettledPayB ==
+    /\ mode = "settled_z"
+    /\ ApplyPaid("pB", "inB", 7)
+    /\ TrackOpen
+    /\ bPaid' = TRUE
+    /\ UNCHANGED <<mode, zSettled, bFailed, statusOpened>>
+
+\* Mode 2: Z, A, B all failed; Z paid at 5 (before B=6) delivered in any order, A stays unpaid
+UnpaidFailZ ==
+    /\ mode = "unpaid_three"
+    /\ ApplyFailed("fZ", "inZ", 1, 1, 1)
+    /\ TrackOpen
+    /\ UNCHANGED <<mode, zSettled, bFailed, bPaid, statusOpened>>
+
+UnpaidFailA ==
+    /\ mode = "unpaid_three"
+    /\ ApplyFailed("fA", "inA", 4, 4, 1)
+    /\ TrackOpen
+    /\ UNCHANGED <<mode, zSettled, bFailed, bPaid, statusOpened>>
+
+UnpaidFailB ==
+    /\ mode = "unpaid_three"
+    /\ ApplyFailed("fB", "inB", 6, 6, 1)
+    /\ TrackOpen
+    /\ bFailed' = TRUE
+    /\ UNCHANGED <<mode, zSettled, bPaid, statusOpened>>
+
+UnpaidPayZ ==
+    /\ mode = "unpaid_three"
+    /\ ApplyPaid("pZ_late", "inZ", 5)
+    /\ TrackOpen
+    /\ UNCHANGED <<mode, zSettled, bFailed, bPaid, statusOpened>>
+
+\* Mode 3: StatusOnly at 8, older A paid at 7, newer B failed at 6 (any order), B paid at 7 (below status clock 8)
+OrderStatusOnly ==
+    /\ mode = "status_only_order"
+    /\ ~statusOpened
+    /\ ApplyStatusOnly(8, 0)
+    /\ TrackOpen
+    /\ statusOpened' = TRUE
+    /\ UNCHANGED <<mode, receipts, zSettled, bFailed, bPaid>>
+
+OrderPayAOlder ==
+    /\ mode = "status_only_order"
+    /\ statusOpened
+    /\ ApplyPaid("pA", "inA", 7)
+    /\ TrackOpen
+    /\ UNCHANGED <<mode, zSettled, bFailed, bPaid, statusOpened>>
+
+OrderFailBNewer ==
+    /\ mode = "status_only_order"
+    /\ statusOpened
+    /\ ApplyFailed("fB", "inB", 6, 6, 1)
+    /\ TrackOpen
+    /\ bFailed' = TRUE
+    /\ UNCHANGED <<mode, zSettled, bPaid, statusOpened>>
+
+OrderPayBNewer ==
+    /\ mode = "status_only_order"
+    /\ bFailed
+    /\ ApplyPaid("pB", "inB", 7)
+    /\ TrackOpen
+    /\ bPaid' = TRUE
+    /\ UNCHANGED <<mode, zSettled, bFailed, statusOpened>>
 
 Done ==
-    /\ p1Seen /\ p2Seen /\ f2Seen
+    /\ \/ (mode = "settled_z" /\ bFailed /\ bPaid /\ statusOpened /\ {"fZ_1", "fZ_2", "fA", "pZ_pruned_replay"} \subseteq receipts)
+       \/ (mode = "unpaid_three" /\ bFailed /\ {"fZ", "fA", "pZ_late"} \subseteq receipts)
+       \/ (mode = "status_only_order" /\ bPaid /\ "pA" \in receipts)
     /\ UNCHANGED vars
 
 Next ==
-    \/ FailIn1Early
-    \/ FailIn1AtPaidSec
-    \/ PayIn1
-    \/ StatusOnlyC2
-    \/ FailIn2
-    \/ PayIn2
-    \/ ReplayWebhook
+    \/ SettledFailZEarly \/ SettledFailZSameSec \/ SettledStatusOnly \/ SettledFailA \/ SettledFailB \/ SettledReplayZAfterPrune \/ SettledPayB
+    \/ UnpaidFailZ \/ UnpaidFailA \/ UnpaidFailB \/ UnpaidPayZ
+    \/ OrderStatusOnly \/ OrderPayAOlder \/ OrderFailBNewer \/ OrderPayBNewer
     \/ Done
 
 SqliteChecksHold ==
@@ -282,16 +354,25 @@ SqliteChecksHold ==
         /\ attempts >= 0 /\ attempts <= 100
         /\ (state = "recovered") <=> (recoveredAt > 0)
 
-NoPaidIn1Open ==
-    p1Seen => ~(hasRow /\ state = "open" /\ invoice = "in1")
-
-NoStaleIn1InCycle2 ==
-    (c2PastDue /\ p1Seen /\ hasRow /\ state = "open") =>
-        /\ invoice # "in1"
-        /\ firstFailedAt >= 4
+NoSettledZReopens ==
+    zSettled => ~(hasRow /\ state = "open" /\ invoice = "inZ")
 
 FloorProtected ==
     (hasRow /\ state = "open" /\ invoice # "unknown" /\ floorAt > 0) =>
         firstFailedAt > floorAt
+
+OpenDeadlineNeverAdvances ==
+    (hasRow /\ state = "open") => firstFailedAt <= openDeadline
+
+NeverMoveGracePastRecordedA ==
+    (aRecorded /\ hasRow /\ state = "open") => firstFailedAt <= 4
+
+StatusOnlyAdoptsNewerB ==
+    (mode = "status_only_order" /\ bFailed /\ ~bPaid) =>
+        (hasRow /\ state = "open" /\ invoice = "inB" /\ firstFailedAt = 6)
+
+StatusOnlyRecoversOnPayB ==
+    (mode = "status_only_order" /\ bPaid) =>
+        (hasRow /\ state = "recovered")
 
 ====
