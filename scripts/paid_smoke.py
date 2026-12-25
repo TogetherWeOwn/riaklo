@@ -23,11 +23,16 @@ class NoRedirect(HTTPRedirectHandler):
         return None
 
 
+USER_AGENT = "SuitePaidSmoke/1.0"
 OPENER = build_opener(NoRedirect())
+OPENER.addheaders = [("User-Agent", USER_AGENT)]
 
 
 def http(label, url, *, method="GET", token=None, body=None, headers=None, expected=(200,)):
-    request = Request(url, method=method, data=body, headers={"User-Agent": "SuitePaidSmoke/1.0", **(headers or {})})
+    request = Request(url, method=method, data=body, headers={"User-Agent": USER_AGENT, **(headers or {})})
+    ua = (request.get_header("User-agent") or "").strip()
+    if not ua or ua.lower().startswith("python-urllib"):
+        request.add_header("User-Agent", USER_AGENT)
     if token:
         request.add_header("Authorization", f"Bearer {token}")
     try:

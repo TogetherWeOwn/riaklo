@@ -32,7 +32,9 @@ class D1:
 
     def query(self, sql, *params):
         request = Request(self.url, method="POST",
-                          headers={"Authorization": f"Bearer {self.token}", "Content-Type": "application/json"},
+                          headers={"Authorization": f"Bearer {self.token}",
+                                   "Content-Type": "application/json",
+                                   "User-Agent": "Riaklo-Erasure-Recovery/1.0"},
                           data=json.dumps({"sql": sql, "params": params}).encode())
         with urlopen(request, timeout=30) as response:
             envelope = json.load(response)
