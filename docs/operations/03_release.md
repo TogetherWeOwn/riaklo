@@ -27,7 +27,7 @@ How Riaklo ships. While the `Deploy production` workflow is enabled, every merge
 
 ## Previews
 
-Label a same-repository PR `preview` to deploy its web shell to `ts-riaklo-pr<N>` on workers.dev (`preview.yml`). The deploy ships the bundle CI built for the PR's current commit, so it appears once CI passes; every push redeploys it and the workflow comments the URL. Removing the label or closing the PR deletes it (`preview-cleanup.yml`), and a daily run retries failed deletions. The hourly `test-site-sweep` also deletes a preview after 24 hours without a push; the next push brings it back. Use synthetic data only.
+Label a same-repository PR `preview` to deploy its web shell to `ts-riaklo-pr<N>` on workers.dev (`preview.yml`). The deploy ships the bundle CI built for the PR's current commit, so it appears once CI passes; every push redeploys it and the workflow comments the URL. Removing the label or closing the PR deletes it (`preview-cleanup.yml`), and a daily run retries failed deletions. After reopening a PR, add the label again to get its preview back; if the old label is still there, remove it first. The hourly `test-site-sweep` also deletes a preview after 24 hours without a push; the next push brings it back. A branch with two open PRs gets no new preview, because GitHub lists both on each CI run. A PR never gets a bundle that CI built for another PR, even a closed one from the same branch and commit. Use synthetic data only.
 
 ## Release tags
 
@@ -41,13 +41,20 @@ Label a same-repository PR `preview` to deploy its web shell to `ts-riaklo-pr<N>
 
 Set the repository variable `PAUSE_NIGHTLY=true` to stop scheduled nightlies. Manual runs still work.
 
-The version comes from the tag and is stamped into the build in memory. After a stable release, the `finalize` job commits `chore(release): prepare vX.Y.Z` to `main` as the Release App, retrying a rebase up to five times, because `main` moves while the job runs. That commit deploys like any other.
+The version comes from the tag and is stamped into the build in memory. After a stable release, the `finalize` job pushes the version to the branch `release/record-<tag>` and opens the pull request `chore(release): prepare <tag>`. `main` records the version once that pull request merges. That merge deploys like any other.
 
 ## One-time setup
 
-1. Create a GitHub App with contents write on this repository. Store `RELEASE_APP_ID` and `RELEASE_APP_PRIVATE_KEY` as secrets.
+1. Keep **Allow GitHub Actions to create and approve pull requests** on under Settings > Actions > General. `finalize` opens the version pull request with the workflow's own token, so it needs no app or key.
 2. In the `production` environment set the secrets `CLOUDFLARE_API_TOKEN` and `CORE_API_CLOUDFLARE_API_TOKEN` and the variables `CLOUDFLARE_ACCOUNT_ID`, `CF_WEB_ANALYTICS_TOKEN` (the production Web Analytics beacon) and `WEB_URL` (the public https origin). A secret set to an empty value reads as blank in Actions, so run the preflight after setting it. `CORE_API_D1_ID` is optional: a first release creates the database, and the journal identifies it afterwards. The deployed API binding must match it. Setting it makes any mismatch stop the release. Besides Worker and D1 write access, the inspection needs Zone Read, DNS Read and Workers Routes Read on the zone, for both tokens.
 3. Optional: add `DISCORD_RELEASE_WEBHOOK_URL` for announcements.
+
+## Merging the version pull request
+
+After a stable release, open the pull request that `finalize` prints.
+
+1. Select **Approve workflows to run**. GitHub holds CI because a workflow opened the pull request, and drops the held runs after 30 days.
+2. Review and merge it like any other change. If `main` already records a later version, close it instead.
 
 ## Recovering
 
@@ -72,7 +79,7 @@ This section recovers the deployed Core, which is the Workers `riaklo-core-api` 
 - **A database nothing identifies.** The release stops with `already exists but nothing identifies it as this service's` when a database has the configured name and neither the journal, the API binding nor `CORE_API_D1_ID` names it. It writes nothing. Only a record made when the database was created identifies it: the `Created production D1 database <name> (<id>)` line, which the release prints only after Cloudflare answers its create with that ID. It counts only when `<name>` is the configured `database_name` and the line is in the log of the open entry's own run or of a resume of it, which logs `Resuming run <run>`, in any attempt of that run. Those are the runs that a `release / production` status since the last `success` links to. A line from any other run, two such lines with different IDs, or logs that are gone count as no line. Before any release, the record of whoever created the database for this service counts too. Its name, creation time, size and tables only narrow the candidates, because anyone with D1 access can create a database with that name at any time. A create that lands but whose answer is lost and a create that fails before another writer makes a database with that name leave the same log, journal and stop, so neither can be told apart from what the release keeps. With such a line, set `CORE_API_D1_ID` to its ID and resume. Without one, stop. Leave `CORE_API_D1_ID` unset, do not migrate, bind, rename or delete that database, keep the entry open, and keep the failed run's log, the stop and the database list for the Release Reviewer. To go on, a reviewed change gives `database_name` in `workers/api/wrangler.toml` a name no database has, and you resume as "Fix forward" says. The merge's push run stops without writing. The manual resume then creates and records a new database and leaves the other one untouched. Only the Release Reviewer may accept other evidence that Cloudflare made that database for this run's request.
 - **Recovery evidence.** Before each resume, record the journal entry (run, attempt, open time, database ID, both Worker versions and both hostnames) and an inspection with `CORE_API_RELEASE_RESUME` set to that run that reads `resume of run <run>`. Inspect after the last merge and resume at the commit it names. If `main` moved or a resume failed, inspect again. If the entry still reads `db=new` but a database with the configured name exists, follow "A database nothing identifies" above. Switch a consumer such as Drive on only after the resumed release closes its entry, and only on a fresh inspection, run just before the switch with no release running, whose job completed successfully and ends `Consumer ready: yes`. The last attempt to begin publishing that it names must be the one you find in GitHub Actions as step 4 of "Roll back an upgrade" says, by run ID and attempt number. If either differs, or you cannot tell, keep every consumer off, release an upgrade and inspect again. Record its run, its verified live revision and the completed release it names. An older inspection, or one from before a later release, is not evidence.
 - A release stuck as a draft holds no tag. Delete it and start again.
-- If the finalize push fails five times, make the version bump by hand with `node .github/scripts/set-release-version.cjs X.Y.Z`.
+- If `finalize` fails, re-run the failed jobs. It picks up the branch and pull request it already made. If it reports that the branch holds other changes, delete or rename that branch first.
 
 ## Apps that pin Core source
 

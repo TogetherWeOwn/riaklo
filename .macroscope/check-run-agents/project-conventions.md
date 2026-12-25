@@ -23,7 +23,7 @@ showToolCalls: true
 
 # Project conventions review
 
-- `AUTH_ENABLED`, `SIGNUP_OPEN`, `MAIL_OIDC_ENABLED` and account closure stay off in production configs; a launch flag turns on only with its release approval for that commit.
+- `AUTH_ENABLED`, `SIGNUP_OPEN`, `MAIL_OIDC_ENABLED` and account closure stay off in production configs.
 - A published `suite-core-v*` or `kofra-s3-v*` tag never moves, and the crates stay backward compatible within a minor version.
 - A change to member data updates `docs/privacy/` and the legal pages in the same PR.
 - A schema change is a new numbered migration; an applied migration is never edited.
