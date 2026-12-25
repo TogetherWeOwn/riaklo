@@ -290,3 +290,83 @@ fn a_lapsed_plan_restricts_only_when_no_launched_plan_remains_paid() {
     assert_eq!(boundary.dunning().unwrap().code, "payment_failed_read_only");
     assert_eq!(boundary.dunning().unwrap().access, Access::ReadOnly);
 }
+
+#[test]
+fn unrelated_and_replayed_payments_keep_lapsed_account_suspended_including_withdrawn_plan() {
+    let catalog = catalog();
+    let account = AccountId::new("acct");
+
+    let Transition::Apply(z_paid) = Cycle::paid(None, "in_z", T + DAY) else {
+        panic!("Z paid");
+    };
+    let Transition::Apply(a_failed) = Cycle::failed(
+        Some(&z_paid),
+        "in_a",
+        T + 30 * DAY + 100,
+        T + 30 * DAY + 100,
+        1,
+    ) else {
+        panic!("A failed");
+    };
+    let Transition::Apply(b_failed) =
+        Cycle::failed(Some(&a_failed), "in_b", T + 60 * DAY, T + 60 * DAY + 100, 1)
+    else {
+        panic!("B failed");
+    };
+    let after_replay = match Cycle::paid(Some(&b_failed), "in_z", T + DAY) {
+        Transition::Apply(cycle) => cycle,
+        Transition::Ignore => b_failed,
+    };
+    let now = T + 60 * DAY + 100;
+    assert_eq!(
+        past_due_grace(Some(&after_replay), true, now),
+        Grace::Withdraw
+    );
+    let rows = evaluated(
+        vec![plan_row("a", Plan::Drive, true)],
+        vec![("a", after_replay)],
+        now,
+    );
+    let view = View::from_rows(&account, &catalog, &rows, "req-f1").unwrap();
+    assert_eq!(view.access(), Some(Access::Suspended));
+    assert_eq!(view.dunning().unwrap().code, "payment_failed_lapsed");
+    assert!(view.active_plans.is_empty());
+    assert!(view.apps.is_empty());
+
+    let Transition::Apply(z2) = Cycle::failed(None, "in_z", T, T, 1) else {
+        panic!("Z fails");
+    };
+    let Transition::Apply(a2) = Cycle::failed(Some(&z2), "in_a", T + 30 * DAY, T + 30 * DAY, 1)
+    else {
+        panic!("A fails");
+    };
+    let Transition::Apply(b2) = Cycle::failed(Some(&a2), "in_b", T + 60 * DAY, T + 60 * DAY, 1)
+    else {
+        panic!("B fails");
+    };
+    let after_late_z = match Cycle::paid(Some(&b2), "in_z", T + 60 * DAY - 3600) {
+        Transition::Apply(cycle) => cycle,
+        Transition::Ignore => b2,
+    };
+    let now2 = T + 60 * DAY;
+    assert_eq!(
+        past_due_grace(Some(&after_late_z), true, now2),
+        Grace::Withdraw
+    );
+    for active_in_db in [true, false] {
+        let rows = evaluated(
+            vec![plan_row("a", Plan::Drive, active_in_db)],
+            vec![("a", after_late_z.clone())],
+            now2,
+        );
+        let view = View::from_rows(&account, &catalog, &rows, "req-f2").unwrap();
+        assert_eq!(
+            view.access(),
+            Some(Access::Suspended),
+            "active_in_db={active_in_db}"
+        );
+        assert_eq!(view.dunning().unwrap().code, "payment_failed_lapsed");
+        assert!(view.active_plans.is_empty());
+        assert!(view.apps.is_empty());
+    }
+}

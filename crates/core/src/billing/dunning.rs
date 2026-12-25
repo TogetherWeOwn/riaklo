@@ -232,8 +232,7 @@ impl Cycle {
 
     /// `invoice.paid`. Only payment of the invoice that opened the cycle ends it. With no
     /// cycle yet, payment is stored as a closed cycle so a failure created at or before it
-    /// cannot open one. On a status-only cycle, an earlier payment raises `floor_at` without
-    /// closing the cycle.
+    /// cannot open one.
     pub fn paid(previous: Option<&Self>, invoice: &str, created: u64) -> Transition {
         if created == 0 {
             return Transition::Ignore;
@@ -254,16 +253,7 @@ impl Cycle {
                 last_event_at: created,
                 ..cycle.clone()
             }),
-            Slot::Closed(_) => Transition::Ignore,
-            Slot::StatusOnly(cycle)
-                if created < cycle.first_failed_at && created > cycle.floor_at =>
-            {
-                Transition::Apply(Self {
-                    floor_at: created,
-                    ..cycle.clone()
-                })
-            }
-            Slot::StatusOnly(_) => Transition::Ignore,
+            Slot::Closed(_) | Slot::StatusOnly(_) => Transition::Ignore,
             Slot::Tracked(cycle)
                 if cycle.invoice == invoice
                     && created >= cycle.first_failed_at
@@ -274,19 +264,6 @@ impl Cycle {
                     state: CycleState::Recovered,
                     last_event_at: created.max(cycle.last_event_at),
                     recovered_at: Some(created),
-                    ..cycle.clone()
-                })
-            }
-            Slot::Tracked(cycle)
-                if cycle.invoice != invoice
-                    && created < cycle.invoice_created_at
-                    && cycle.invoice_created_at <= cycle.last_failed_at
-                    && (created > cycle.floor_at
-                        || cycle.first_failed_at < cycle.invoice_created_at) =>
-            {
-                Transition::Apply(Self {
-                    floor_at: cycle.floor_at.max(created),
-                    first_failed_at: cycle.first_failed_at.max(cycle.invoice_created_at),
                     ..cycle.clone()
                 })
             }
@@ -683,52 +660,493 @@ mod tests {
     }
 
     #[test]
-    fn delayed_payment_raises_status_only_floor_and_trims_merged_cycle() {
-        let Transition::Apply(status) = Cycle::status_only(None, T + 40 * DAY, 0) else {
-            panic!("opens status-only cycle");
-        };
-        let Transition::Apply(floored) = Cycle::paid(Some(&status), "in_a", T + DAY) else {
-            panic!("earlier payment raises status-only floor");
-        };
-        assert_eq!(floored.state, CycleState::Open);
-        assert_eq!(floored.invoice, UNKNOWN);
-        assert_eq!(floored.floor_at, T + DAY);
-        assert_eq!(
-            Cycle::paid(Some(&floored), "in_a", T + DAY),
-            Transition::Ignore
-        );
-        assert_eq!(
-            Cycle::failed(Some(&floored), "in_a", T, T, 1),
-            Transition::Ignore
-        );
-        assert_eq!(
-            Cycle::failed(Some(&floored), "in_a", T, T + DAY, 2),
-            Transition::Ignore
-        );
-        let Transition::Apply(real) =
-            Cycle::failed(Some(&floored), "in_b", T + 39 * DAY, T + 39 * DAY, 1)
-        else {
-            panic!("newer failure adopts in_b");
-        };
-        assert_eq!(real.invoice, "in_b");
-        assert_eq!(real.first_failed_at, T + 39 * DAY);
-        assert_eq!(real.floor_at, T + DAY);
+    fn exhaustive_model_check_three_invoices_around_floor_at() {
+        use std::collections::{BTreeSet, VecDeque};
 
-        let Transition::Apply(merged) =
-            Cycle::failed(Some(&open()), "in_b", T + 30 * DAY, T + 30 * DAY, 1)
+        #[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
+        struct CycleKey {
+            open: bool,
+            invoice: String,
+            invoice_created_at: u64,
+            floor_at: u64,
+            first_failed_at: u64,
+            last_failed_at: u64,
+            last_event_at: u64,
+            attempts: u32,
+            recovered_at: Option<u64>,
+        }
+
+        #[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
+        struct Snapshot {
+            cycle: Option<CycleKey>,
+            receipts: u16,
+            z_settled: bool,
+            open_deadline: u64,
+            a_recorded: bool,
+            status_opened: bool,
+        }
+
+        fn key(cycle: &Option<Cycle>) -> Option<CycleKey> {
+            cycle.as_ref().map(|c| CycleKey {
+                open: c.state == CycleState::Open,
+                invoice: c.invoice.clone(),
+                invoice_created_at: c.invoice_created_at,
+                floor_at: c.floor_at,
+                first_failed_at: c.first_failed_at,
+                last_failed_at: c.last_failed_at,
+                last_event_at: c.last_event_at,
+                attempts: c.attempts,
+                recovered_at: c.recovered_at,
+            })
+        }
+
+        fn track_open(
+            previous: &Option<Cycle>,
+            next: &Option<Cycle>,
+            open_deadline: u64,
+            a_recorded: bool,
+        ) -> (u64, bool) {
+            let Some(curr) = next.as_ref().filter(|c| c.state == CycleState::Open) else {
+                return (0, false);
+            };
+            let was_open = previous
+                .as_ref()
+                .is_some_and(|c| c.state == CycleState::Open);
+            let next_deadline = if was_open {
+                open_deadline.min(curr.first_failed_at)
+            } else {
+                curr.first_failed_at
+            };
+            let next_a = a_recorded || (curr.invoice == "in_a" && curr.first_failed_at <= 4);
+            (next_deadline, next_a)
+        }
+
+        fn check_invariants(
+            previous: &Option<Cycle>,
+            next: &Option<Cycle>,
+            z_settled: bool,
+            open_deadline: u64,
+            a_recorded: bool,
+            status_opened: bool,
+        ) {
+            if let (Some(prev), Some(curr)) = (previous, next) {
+                if prev.state == CycleState::Open && curr.state == CycleState::Open {
+                    assert!(
+                        curr.first_failed_at <= prev.first_failed_at,
+                        "open cycle must never advance first_failed_at: {prev:?} -> {curr:?}"
+                    );
+                }
+            }
+            if let Some(c) = next {
+                assert!(c.first_failed_at > 0);
+                assert!(c.last_failed_at >= c.first_failed_at);
+                assert!(c.last_event_at > 0);
+                assert!(c.attempts <= 100);
+                assert_eq!(c.state == CycleState::Recovered, c.recovered_at.is_some());
+                if c.state == CycleState::Open {
+                    assert!(
+                        c.first_failed_at <= open_deadline,
+                        "open cycle moved past open_deadline {open_deadline}: {c:?}"
+                    );
+                }
+                if z_settled && c.state == CycleState::Open {
+                    assert_ne!(c.invoice, "in_z", "settled in_z must never reopen: {c:?}");
+                }
+                if z_settled && status_opened && c.state == CycleState::Open {
+                    assert_ne!(c.invoice, "in_z");
+                    assert!(c.first_failed_at >= 4, "stale in_z crossed floor_at: {c:?}");
+                }
+                if a_recorded && c.state == CycleState::Open {
+                    assert!(
+                        c.first_failed_at <= 4,
+                        "grace moved past recorded unpaid in_a: {c:?}"
+                    );
+                }
+                if c.state == CycleState::Open && c.invoice != UNKNOWN && c.floor_at > 0 {
+                    assert!(
+                        c.first_failed_at > c.floor_at,
+                        "tracked cycle crossed floor_at: {c:?}"
+                    );
+                }
+            }
+        }
+
+        fn apply_settled_z_event(cycle: &Option<Cycle>, event: u8) -> Option<Cycle> {
+            let transition = match event {
+                0 => Cycle::failed(cycle.as_ref(), "in_z", 1, 1, 1),
+                1 => Cycle::failed(cycle.as_ref(), "in_z", 1, 2, 2),
+                2 => Cycle::paid(cycle.as_ref(), "in_z", 2),
+                3 => Cycle::failed(cycle.as_ref(), "in_a", 4, 4, 1),
+                4 => Cycle::failed(cycle.as_ref(), "in_b", 6, 7, 1),
+                5 => Cycle::paid(cycle.as_ref(), "in_b", 7),
+                _ => unreachable!(),
+            };
+            match transition {
+                Transition::Apply(next) => Some(next),
+                Transition::Ignore => cycle.clone(),
+            }
+        }
+
+        for not_before in [0u64, 3u64] {
+            let mut visited = BTreeSet::new();
+            let mut queue = VecDeque::new();
+            let settled_start = match Cycle::paid(None, "in_z", 2) {
+                Transition::Apply(cycle) => Some(cycle),
+                Transition::Ignore => unreachable!(),
+            };
+            visited.insert(Snapshot {
+                cycle: key(&settled_start),
+                receipts: 1 << 2,
+                z_settled: true,
+                open_deadline: 0,
+                a_recorded: false,
+                status_opened: false,
+            });
+            queue.push_back((settled_start, 1u16 << 2, true, 0u64, false, false));
+
+            while let Some((cycle, receipts, z_settled, open_deadline, a_recorded, status_opened)) =
+                queue.pop_front()
+            {
+                for event in 0..6u8 {
+                    let bit = 1u16 << event;
+                    if receipts & bit != 0 {
+                        let replayed = apply_settled_z_event(&cycle, event);
+                        let (rep_deadline, rep_a) =
+                            track_open(&cycle, &replayed, open_deadline, a_recorded);
+                        check_invariants(
+                            &cycle,
+                            &replayed,
+                            z_settled,
+                            rep_deadline,
+                            rep_a,
+                            status_opened,
+                        );
+                        assert_eq!(
+                            apply_settled_z_event(&replayed, event),
+                            replayed,
+                            "repeated post-pruning replay of event {event} must converge"
+                        );
+                        continue;
+                    }
+                    let next_cycle = apply_settled_z_event(&cycle, event);
+                    let (next_deadline, next_a) =
+                        track_open(&cycle, &next_cycle, open_deadline, a_recorded);
+                    check_invariants(
+                        &cycle,
+                        &next_cycle,
+                        z_settled,
+                        next_deadline,
+                        next_a,
+                        status_opened,
+                    );
+                    assert_eq!(
+                        apply_settled_z_event(&next_cycle, event),
+                        next_cycle,
+                        "immediate duplicate of event {event} must be idempotent"
+                    );
+                    let next_receipts = receipts | bit;
+                    let snap = Snapshot {
+                        cycle: key(&next_cycle),
+                        receipts: next_receipts,
+                        z_settled,
+                        open_deadline: next_deadline,
+                        a_recorded: next_a,
+                        status_opened,
+                    };
+                    if visited.insert(snap) {
+                        queue.push_back((
+                            next_cycle,
+                            next_receipts,
+                            z_settled,
+                            next_deadline,
+                            next_a,
+                            status_opened,
+                        ));
+                    }
+                }
+
+                if !status_opened {
+                    let next_cycle = match Cycle::status_only(cycle.as_ref(), 5, not_before) {
+                        Transition::Apply(next) => Some(next),
+                        Transition::Ignore => cycle.clone(),
+                    };
+                    let (next_deadline, next_a) =
+                        track_open(&cycle, &next_cycle, open_deadline, a_recorded);
+                    check_invariants(&cycle, &next_cycle, z_settled, next_deadline, next_a, true);
+                    let repeat = match Cycle::status_only(next_cycle.as_ref(), 5, not_before) {
+                        Transition::Apply(next) => Some(next),
+                        Transition::Ignore => next_cycle.clone(),
+                    };
+                    assert_eq!(repeat, next_cycle, "status_only must be idempotent");
+                    let snap = Snapshot {
+                        cycle: key(&next_cycle),
+                        receipts,
+                        z_settled,
+                        open_deadline: next_deadline,
+                        a_recorded: next_a,
+                        status_opened: true,
+                    };
+                    if visited.insert(snap) {
+                        queue.push_back((
+                            next_cycle,
+                            receipts,
+                            z_settled,
+                            next_deadline,
+                            next_a,
+                            true,
+                        ));
+                    }
+                }
+            }
+
+            assert!(
+                visited.len() >= 100,
+                "expected broad 3-invoice reachable state space, saw {}",
+                visited.len()
+            );
+        }
+
+        fn apply_unpaid_three_invoice_event(cycle: &Option<Cycle>, event: u8) -> Option<Cycle> {
+            let transition = match event {
+                0 => Cycle::failed(cycle.as_ref(), "in_z", 1, 1, 1),
+                1 => Cycle::failed(cycle.as_ref(), "in_a", 4, 4, 1),
+                2 => Cycle::failed(cycle.as_ref(), "in_b", 6, 6, 1),
+                3 => Cycle::paid(cycle.as_ref(), "in_z", 5),
+                _ => unreachable!(),
+            };
+            match transition {
+                Transition::Apply(next) => Some(next),
+                Transition::Ignore => cycle.clone(),
+            }
+        }
+
+        let mut visited = BTreeSet::new();
+        let mut queue = VecDeque::new();
+        visited.insert(Snapshot {
+            cycle: None,
+            receipts: 0,
+            z_settled: false,
+            open_deadline: 0,
+            a_recorded: false,
+            status_opened: false,
+        });
+        queue.push_back((None::<Cycle>, 0u16, false, 0u64, false, false));
+
+        while let Some((cycle, receipts, z_settled, open_deadline, a_recorded, status_opened)) =
+            queue.pop_front()
+        {
+            for event in 0..4u8 {
+                let bit = 1u16 << event;
+                if receipts & bit != 0 {
+                    let replayed = apply_unpaid_three_invoice_event(&cycle, event);
+                    let (rep_deadline, rep_a) =
+                        track_open(&cycle, &replayed, open_deadline, a_recorded);
+                    check_invariants(
+                        &cycle,
+                        &replayed,
+                        z_settled,
+                        rep_deadline,
+                        rep_a,
+                        status_opened,
+                    );
+                    continue;
+                }
+                let next_cycle = apply_unpaid_three_invoice_event(&cycle, event);
+                let (next_deadline, next_a) =
+                    track_open(&cycle, &next_cycle, open_deadline, a_recorded);
+                check_invariants(
+                    &cycle,
+                    &next_cycle,
+                    z_settled,
+                    next_deadline,
+                    next_a,
+                    status_opened,
+                );
+                let next_receipts = receipts | bit;
+                let snap = Snapshot {
+                    cycle: key(&next_cycle),
+                    receipts: next_receipts,
+                    z_settled,
+                    open_deadline: next_deadline,
+                    a_recorded: next_a,
+                    status_opened,
+                };
+                if visited.insert(snap) {
+                    queue.push_back((
+                        next_cycle,
+                        next_receipts,
+                        z_settled,
+                        next_deadline,
+                        next_a,
+                        status_opened,
+                    ));
+                }
+            }
+        }
+        assert!(
+            visited.len() >= 20,
+            "expected broad unpaid 3-invoice reachable state space, saw {}",
+            visited.len()
+        );
+
+        for pay_a_first in [true, false] {
+            let Transition::Apply(status) = Cycle::status_only(None, 8, 0) else {
+                panic!("status_only opens");
+            };
+            let after_both = if pay_a_first {
+                assert_eq!(Cycle::paid(Some(&status), "in_a", 7), Transition::Ignore);
+                let Transition::Apply(adopted) = Cycle::failed(Some(&status), "in_b", 6, 6, 1)
+                else {
+                    panic!("in_b failure must be adopted after older in_a payment");
+                };
+                adopted
+            } else {
+                let Transition::Apply(adopted) = Cycle::failed(Some(&status), "in_b", 6, 6, 1)
+                else {
+                    panic!("in_b failure must be adopted");
+                };
+                assert_eq!(Cycle::paid(Some(&adopted), "in_a", 7), Transition::Ignore);
+                adopted
+            };
+            assert_eq!(after_both.invoice, "in_b");
+            assert_eq!(after_both.first_failed_at, 6);
+            let Transition::Apply(recovered) = Cycle::paid(Some(&after_both), "in_b", 7) else {
+                panic!("paying in_b below status_only clock must recover");
+            };
+            assert_eq!(recovered.state, CycleState::Recovered);
+        }
+    }
+
+    #[test]
+    fn replayed_floor_payment_after_pruning_never_resets_unpaid_a_and_b() {
+        let Transition::Apply(z_paid) = Cycle::paid(None, "in_z", T + DAY) else {
+            panic!("Z payment creates a recovered cycle");
+        };
+        let Transition::Apply(a_failed) = Cycle::failed(
+            Some(&z_paid),
+            "in_a",
+            T + 30 * DAY + 100,
+            T + 30 * DAY + 100,
+            1,
+        ) else {
+            panic!("A failure opens a new cycle");
+        };
+        assert_eq!(a_failed.floor_at, T + DAY);
+        let Transition::Apply(b_failed) =
+            Cycle::failed(Some(&a_failed), "in_b", T + 60 * DAY, T + 60 * DAY + 100, 1)
         else {
-            panic!("newer invoice joins open cycle");
+            panic!("B failure joins the open cycle");
         };
-        assert_eq!(merged.first_failed_at, T);
-        let Transition::Apply(trimmed) = Cycle::paid(Some(&merged), "in_a", T + DAY) else {
-            panic!("earlier payment trims stale first_failed_at");
-        };
-        assert_eq!(trimmed.state, CycleState::Open);
-        assert_eq!(trimmed.invoice, "in_b");
-        assert_eq!(trimmed.first_failed_at, T + 30 * DAY);
-        assert_eq!(trimmed.floor_at, T + DAY);
+        assert_eq!(b_failed.first_failed_at, T + 30 * DAY + 100);
         assert_eq!(
-            Cycle::paid(Some(&trimmed), "in_a", T + DAY),
+            Cycle::paid(Some(&b_failed), "in_z", T + DAY),
+            Transition::Ignore,
+            "replayed payment Z at floor_at must not advance first_failed_at"
+        );
+        assert_eq!(
+            b_failed.phase(&DunningPolicy::default(), T + 60 * DAY + 100),
+            Some(Phase::Lapsed)
+        );
+    }
+
+    #[test]
+    fn delayed_older_payment_before_b_renewal_never_moves_grace_past_unpaid_a() {
+        let Transition::Apply(z_failed) = Cycle::failed(None, "in_z", T, T, 1) else {
+            panic!("Z fails");
+        };
+        let Transition::Apply(a_failed) =
+            Cycle::failed(Some(&z_failed), "in_a", T + 30 * DAY, T + 30 * DAY, 1)
+        else {
+            panic!("A fails unpaid");
+        };
+        let Transition::Apply(b_failed) =
+            Cycle::failed(Some(&a_failed), "in_b", T + 60 * DAY, T + 60 * DAY, 1)
+        else {
+            panic!("B fails unpaid");
+        };
+        assert_eq!(b_failed.first_failed_at, T);
+        assert_eq!(
+            Cycle::paid(Some(&b_failed), "in_z", T + 60 * DAY - 3600),
+            Transition::Ignore,
+            "delayed payment of Z 1h before B must not advance grace past unpaid A"
+        );
+        assert_eq!(
+            b_failed.phase(&DunningPolicy::default(), T + 60 * DAY),
+            Some(Phase::Lapsed)
+        );
+    }
+
+    #[test]
+    fn status_only_does_not_discard_newer_failure_predating_older_payment() {
+        let b_failed_at = T + 30 * DAY;
+        let a_paid_at = T + 30 * DAY + 3600;
+        let status_at = T + 30 * DAY + 7200;
+        let b_paid_at = T + 30 * DAY + 10_000;
+
+        let Transition::Apply(status) = Cycle::status_only(None, status_at, 0) else {
+            panic!("reconciliation opens status-only cycle");
+        };
+        assert_eq!(
+            Cycle::paid(Some(&status), "in_a", a_paid_at),
+            Transition::Ignore,
+            "older invoice payment must not raise floor_at on a status-only cycle"
+        );
+        let Transition::Apply(adopted_b) =
+            Cycle::failed(Some(&status), "in_b", b_failed_at, b_failed_at, 1)
+        else {
+            panic!("delayed newer failure B must be adopted");
+        };
+        assert_eq!(adopted_b.invoice, "in_b");
+        assert_eq!(adopted_b.first_failed_at, b_failed_at);
+        let Transition::Apply(recovered) = Cycle::paid(Some(&adopted_b), "in_b", b_paid_at) else {
+            panic!("paying B must recover the adopted cycle");
+        };
+        assert_eq!(recovered.state, CycleState::Recovered);
+    }
+
+    #[test]
+    fn single_row_schema_makes_paid_in_a_and_unpaid_in_a_histories_indistinguishable() {
+        let Transition::Apply(h1_a) = Cycle::failed(None, "in_a", T, T, 1) else {
+            panic!("H1: in_a fails");
+        };
+        let Transition::Apply(h1_b) =
+            Cycle::failed(Some(&h1_a), "in_b", T + 60 * DAY, T + 60 * DAY, 1)
+        else {
+            panic!("H1: in_b fails");
+        };
+
+        let Transition::Apply(h2_z) = Cycle::failed(None, "in_z", T, T, 1) else {
+            panic!("H2: in_z fails");
+        };
+        let Transition::Apply(h2_a) =
+            Cycle::failed(Some(&h2_z), "in_a", T + 30 * DAY, T + 30 * DAY, 1)
+        else {
+            panic!("H2: in_a fails unpaid");
+        };
+        let Transition::Apply(h2_b) =
+            Cycle::failed(Some(&h2_a), "in_b", T + 60 * DAY, T + 60 * DAY, 1)
+        else {
+            panic!("H2: in_b fails");
+        };
+
+        assert_eq!(h1_b, h2_b);
+    }
+
+    #[test]
+    fn status_only_schema_makes_stale_and_newer_failure_histories_indistinguishable() {
+        let Transition::Apply(s1_status) = Cycle::status_only(None, T + 30 * DAY + 7200, 0) else {
+            panic!("S1 opens status-only");
+        };
+        let Transition::Apply(s2_status) = Cycle::status_only(None, T + 30 * DAY + 7200, 0) else {
+            panic!("S2 opens status-only");
+        };
+        assert_eq!(s1_status, s2_status);
+        assert_eq!(
+            Cycle::paid(Some(&s1_status), "in_a", T + 3600),
+            Transition::Ignore
+        );
+        assert_eq!(
+            Cycle::paid(Some(&s2_status), "in_a", T + 30 * DAY + 3600),
             Transition::Ignore
         );
     }
@@ -785,161 +1203,5 @@ mod tests {
         assert_eq!(closed.recovered_at, Some(T + 1));
         assert_eq!(old.clone().close_before(T), old);
         assert_eq!(old.clone().close_before(0), old);
-    }
-
-    #[test]
-    fn exhaustive_model_check_delayed_duplicate_and_reordered_events_around_floor_at() {
-        use std::collections::{BTreeSet, VecDeque};
-
-        #[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
-        struct CycleKey {
-            open: bool,
-            invoice: String,
-            invoice_created_at: u64,
-            floor_at: u64,
-            first_failed_at: u64,
-            last_failed_at: u64,
-            last_event_at: u64,
-            attempts: u32,
-            recovered_at: Option<u64>,
-        }
-
-        #[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
-        struct Snapshot {
-            cycle: Option<CycleKey>,
-            receipts: u8,
-            p1_seen: bool,
-            c2_past_due: bool,
-        }
-
-        fn key(cycle: &Option<Cycle>) -> Option<CycleKey> {
-            cycle.as_ref().map(|c| CycleKey {
-                open: c.state == CycleState::Open,
-                invoice: c.invoice.clone(),
-                invoice_created_at: c.invoice_created_at,
-                floor_at: c.floor_at,
-                first_failed_at: c.first_failed_at,
-                last_failed_at: c.last_failed_at,
-                last_event_at: c.last_event_at,
-                attempts: c.attempts,
-                recovered_at: c.recovered_at,
-            })
-        }
-
-        fn check_invariants(cycle: &Option<Cycle>, p1_seen: bool, c2_past_due: bool) {
-            if let Some(c) = cycle {
-                assert!(c.first_failed_at > 0);
-                assert!(c.last_failed_at >= c.first_failed_at);
-                assert!(c.last_event_at > 0);
-                assert!(c.attempts <= 100);
-                assert_eq!(c.state == CycleState::Recovered, c.recovered_at.is_some());
-                if p1_seen && c.state == CycleState::Open {
-                    assert_ne!(c.invoice, "in1", "paid in1 must never remain open: {c:?}");
-                }
-                if c2_past_due && p1_seen && c.state == CycleState::Open {
-                    assert_ne!(c.invoice, "in1");
-                    assert!(
-                        c.first_failed_at >= 4,
-                        "stale in1 crossed into cycle 2: {c:?}"
-                    );
-                }
-                if c.state == CycleState::Open && c.invoice != UNKNOWN && c.floor_at > 0 {
-                    assert!(
-                        c.first_failed_at > c.floor_at,
-                        "tracked cycle crossed floor_at: {c:?}"
-                    );
-                }
-            }
-        }
-
-        fn apply_webhook(cycle: &Option<Cycle>, event: u8) -> Option<Cycle> {
-            let transition = match event {
-                0 => Cycle::failed(cycle.as_ref(), "in1", 1, 1, 1),
-                1 => Cycle::failed(cycle.as_ref(), "in1", 1, 2, 2),
-                2 => Cycle::paid(cycle.as_ref(), "in1", 2),
-                3 => Cycle::failed(cycle.as_ref(), "in2", 4, 4, 1),
-                4 => Cycle::paid(cycle.as_ref(), "in2", 4),
-                _ => unreachable!(),
-            };
-            match transition {
-                Transition::Apply(next) => Some(next),
-                Transition::Ignore => cycle.clone(),
-            }
-        }
-
-        for not_before in [0u64, 3u64] {
-            let mut visited = BTreeSet::new();
-            let mut queue = VecDeque::new();
-            let start = (None::<Cycle>, 0u8, false, false);
-            visited.insert(Snapshot {
-                cycle: key(&start.0),
-                receipts: 0,
-                p1_seen: false,
-                c2_past_due: false,
-            });
-            queue.push_back(start);
-
-            while let Some((cycle, receipts, p1_seen, c2_past_due)) = queue.pop_front() {
-                check_invariants(&cycle, p1_seen, c2_past_due);
-
-                for event in 0..5u8 {
-                    let bit = 1u8 << event;
-                    if receipts & bit != 0 {
-                        let replayed = apply_webhook(&cycle, event);
-                        check_invariants(&replayed, p1_seen, c2_past_due);
-                        assert_eq!(
-                            apply_webhook(&replayed, event),
-                            replayed,
-                            "repeated replay of event {event} must converge"
-                        );
-                        continue;
-                    }
-                    let next_cycle = apply_webhook(&cycle, event);
-                    assert_eq!(
-                        apply_webhook(&next_cycle, event),
-                        next_cycle,
-                        "immediate duplicate of event {event} must be idempotent"
-                    );
-                    let next_p1 = p1_seen || event == 2;
-                    let next_receipts = receipts | bit;
-                    let snap = Snapshot {
-                        cycle: key(&next_cycle),
-                        receipts: next_receipts,
-                        p1_seen: next_p1,
-                        c2_past_due,
-                    };
-                    if visited.insert(snap) {
-                        queue.push_back((next_cycle, next_receipts, next_p1, c2_past_due));
-                    }
-                }
-
-                if !c2_past_due {
-                    let next_cycle = match Cycle::status_only(cycle.as_ref(), 5, not_before) {
-                        Transition::Apply(next) => Some(next),
-                        Transition::Ignore => cycle.clone(),
-                    };
-                    let repeat = match Cycle::status_only(next_cycle.as_ref(), 5, not_before) {
-                        Transition::Apply(next) => Some(next),
-                        Transition::Ignore => next_cycle.clone(),
-                    };
-                    assert_eq!(repeat, next_cycle, "status_only must be idempotent");
-                    let snap = Snapshot {
-                        cycle: key(&next_cycle),
-                        receipts,
-                        p1_seen,
-                        c2_past_due: true,
-                    };
-                    if visited.insert(snap) {
-                        queue.push_back((next_cycle, receipts, p1_seen, true));
-                    }
-                }
-            }
-
-            assert!(
-                visited.len() >= 200,
-                "expected broad reachable state space, saw {}",
-                visited.len()
-            );
-        }
     }
 }

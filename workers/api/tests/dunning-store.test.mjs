@@ -240,9 +240,6 @@ function transition(previous, step) {
             return { ...previous, last_event_at: step.created };
         }
         if (previous.invoice_id === "unknown") {
-            if (step.created < previous.first_failed_at && step.created > previous.floor_at) {
-                return { ...previous, floor_at: step.created };
-            }
             return null;
         }
         if (
@@ -256,19 +253,6 @@ function transition(previous, step) {
                 state: "recovered",
                 last_event_at: Math.max(step.created, previous.last_event_at),
                 recovered_at: step.created,
-            };
-        }
-        if (
-            previous.invoice_id !== step.invoice &&
-            step.created < previous.invoice_created_at &&
-            previous.invoice_created_at <= previous.last_failed_at &&
-            (step.created > previous.floor_at ||
-                previous.first_failed_at < previous.invoice_created_at)
-        ) {
-            return {
-                ...previous,
-                floor_at: Math.max(previous.floor_at, step.created),
-                first_failed_at: Math.max(previous.first_failed_at, previous.invoice_created_at),
             };
         }
         return null;
@@ -376,16 +360,16 @@ test("floor_at and invoice_created_at survive version races and block stale paid
     db.close();
 });
 
-test("all permutations of delayed, duplicate, and reordered events around floor_at satisfy SQLite invariants", () => {
+test("all permutations of settled-floor three-invoice events preserve floor_at and never advance grace in SQLite", () => {
     const db = database();
     const seenStmt = db.prepare("SELECT id FROM billing_dunning_events WHERE id = ?");
     const steps = [
-        { id: "evt_f1_early", op: "failed", kind: "invoice.payment_failed", invoice: "in_1", invoiceCreated: 1000, created: 1000, attempts: 1 },
-        { id: "evt_f1_same", op: "failed", kind: "invoice.payment_failed", invoice: "in_1", invoiceCreated: 1000, created: 2000, attempts: 2 },
-        { id: "evt_p1", op: "paid", kind: "invoice.paid", invoice: "in_1", created: 2000 },
+        { id: "evt_z_early", op: "failed", kind: "invoice.payment_failed", invoice: "in_z", invoiceCreated: 1000, created: 1000, attempts: 1 },
+        { id: "evt_z_same", op: "failed", kind: "invoice.payment_failed", invoice: "in_z", invoiceCreated: 1000, created: 2000, attempts: 2 },
+        { id: "evt_z_replay", op: "paid", kind: "invoice.paid", invoice: "in_z", created: 2000 },
         { id: null, op: "status_only", now: 5000, notBefore: 0 },
-        { id: "evt_f2", op: "failed", kind: "invoice.payment_failed", invoice: "in_2", invoiceCreated: 4000, created: 4000, attempts: 1 },
-        { id: "evt_p2", op: "paid", kind: "invoice.paid", invoice: "in_2", created: 4000 },
+        { id: "evt_a_fail", op: "failed", kind: "invoice.payment_failed", invoice: "in_a", invoiceCreated: 4000, created: 4000, attempts: 1 },
+        { id: "evt_b_fail", op: "failed", kind: "invoice.payment_failed", invoice: "in_b", invoiceCreated: 6000, created: 7000, attempts: 1 },
     ];
 
     const orders = permutations(steps);
@@ -393,10 +377,27 @@ test("all permutations of delayed, duplicate, and reordered events around floor_
 
     for (const order of orders) {
         db.exec("DELETE FROM billing_dunning; DELETE FROM billing_dunning_events;");
-        let p1Seen = false;
+        assert.deepEqual(
+            write(db, "evt_z_paid_initial", {
+                state: "recovered",
+                invoice: "in_z",
+                firstFailedAt: 2000,
+                lastFailedAt: 2000,
+                at: 2000,
+                attempts: 0,
+                recoveredAt: 2000,
+                invoiceCreatedAt: 2000,
+                floorAt: 0,
+                kind: "invoice.paid",
+            }),
+            { cycle: 1, receipt: 1 },
+        );
+        let openDeadline = 0;
+        let aRecorded = false;
         let c2PastDue = false;
 
         for (const step of order) {
+            const beforeStep = fullCycle(db);
             const deliver = () => {
                 if (step.id && seenStmt.get(step.id)) return;
                 const previous = fullCycle(db) ?? null;
@@ -434,26 +435,118 @@ test("all permutations of delayed, duplicate, and reordered events around floor_
             };
 
             deliver();
-            if (step.id === "evt_p1") p1Seen = true;
             if (step.op === "status_only") c2PastDue = true;
 
             const afterFirst = fullCycle(db);
             deliver();
             assert.deepEqual(fullCycle(db), afterFirst);
 
-            if (afterFirst) {
-                if (p1Seen && afterFirst.state === "open") {
-                    assert.notEqual(afterFirst.invoice_id, "in_1");
+            if (afterFirst?.state === "open") {
+                const wasOpen = beforeStep?.state === "open";
+                openDeadline = wasOpen
+                    ? Math.min(openDeadline, afterFirst.first_failed_at)
+                    : afterFirst.first_failed_at;
+                if (afterFirst.invoice_id === "in_a" && afterFirst.first_failed_at <= 4000) {
+                    aRecorded = true;
                 }
-                if (c2PastDue && p1Seen && afterFirst.state === "open") {
-                    assert.notEqual(afterFirst.invoice_id, "in_1");
-                    assert.ok(afterFirst.first_failed_at >= 4000);
-                }
-                if (afterFirst.state === "open" && afterFirst.invoice_id !== "unknown" && afterFirst.floor_at > 0) {
+            } else {
+                openDeadline = 0;
+                aRecorded = false;
+            }
+
+            if (beforeStep?.state === "open" && afterFirst?.state === "open") {
+                assert.ok(afterFirst.first_failed_at <= beforeStep.first_failed_at);
+            }
+            if (afterFirst && afterFirst.state === "open") {
+                assert.ok(afterFirst.first_failed_at <= openDeadline);
+                assert.notEqual(afterFirst.invoice_id, "in_z");
+                if (c2PastDue) assert.ok(afterFirst.first_failed_at >= 4000);
+                if (aRecorded) assert.ok(afterFirst.first_failed_at <= 4000);
+                if (afterFirst.invoice_id !== "unknown" && afterFirst.floor_at > 0) {
                     assert.ok(afterFirst.first_failed_at > afterFirst.floor_at);
                 }
             }
         }
     }
+    db.close();
+});
+
+test("replayed floor payment and delayed older payment never move first_failed_at past unpaid debt in SQLite", () => {
+    const DAY = 86_400;
+    const T = 1_800_000_000;
+    const db = database();
+    const seenStmt = db.prepare("SELECT id FROM billing_dunning_events WHERE id = ?");
+
+    const deliver = (step) => {
+        if (step.id && seenStmt.get(step.id)) return;
+        const previous = fullCycle(db) ?? null;
+        const prevVersion = previous ? previous.version : 0;
+        const next = transition(previous, step);
+        if (step.op === "status_only") {
+            if (next) assert.equal(writeReconciled(db, next, prevVersion), 1);
+            return;
+        }
+        if (next) {
+            assert.deepEqual(
+                write(db, step.id, {
+                    state: next.state,
+                    invoice: next.invoice_id,
+                    firstFailedAt: next.first_failed_at,
+                    lastFailedAt: next.last_failed_at,
+                    at: next.last_event_at,
+                    attempts: next.attempts,
+                    recoveredAt: next.recovered_at,
+                    previous: prevVersion,
+                    applied: 1,
+                    invoiceCreatedAt: next.invoice_created_at,
+                    floorAt: next.floor_at,
+                    kind: step.kind,
+                }),
+                { cycle: 1, receipt: 1 },
+            );
+        } else {
+            assert.deepEqual(
+                write(db, step.id, {
+                    at: step.created,
+                    previous: prevVersion,
+                    applied: 0,
+                    kind: step.kind,
+                }),
+                { cycle: 0, receipt: 1 },
+            );
+        }
+    };
+
+    deliver({ id: "evt_z_paid", op: "paid", kind: "invoice.paid", invoice: "in_z", created: T + DAY });
+    deliver({ id: "evt_a_fail", op: "failed", kind: "invoice.payment_failed", invoice: "in_a", invoiceCreated: T + 30 * DAY + 100, created: T + 30 * DAY + 100, attempts: 1 });
+    deliver({ id: "evt_b_fail", op: "failed", kind: "invoice.payment_failed", invoice: "in_b", invoiceCreated: T + 60 * DAY, created: T + 60 * DAY + 100, attempts: 1 });
+    db.exec("DELETE FROM billing_dunning_events WHERE id = 'evt_z_paid'");
+    deliver({ id: "evt_z_paid", op: "paid", kind: "invoice.paid", invoice: "in_z", created: T + DAY });
+    const afterF1 = fullCycle(db);
+    assert.equal(afterF1.state, "open");
+    assert.equal(afterF1.invoice_id, "in_b");
+    assert.equal(afterF1.first_failed_at, T + 30 * DAY + 100);
+
+    db.exec("DELETE FROM billing_dunning; DELETE FROM billing_dunning_events;");
+    deliver({ id: "evt_z2_fail", op: "failed", kind: "invoice.payment_failed", invoice: "in_z2", invoiceCreated: T, created: T, attempts: 1 });
+    deliver({ id: "evt_a2_fail", op: "failed", kind: "invoice.payment_failed", invoice: "in_a2", invoiceCreated: T + 30 * DAY, created: T + 30 * DAY, attempts: 1 });
+    deliver({ id: "evt_b2_fail", op: "failed", kind: "invoice.payment_failed", invoice: "in_b2", invoiceCreated: T + 60 * DAY, created: T + 60 * DAY, attempts: 1 });
+    deliver({ id: "evt_z2_paid_late", op: "paid", kind: "invoice.paid", invoice: "in_z2", created: T + 60 * DAY - 3600 });
+    const afterF2 = fullCycle(db);
+    assert.equal(afterF2.state, "open");
+    assert.equal(afterF2.invoice_id, "in_b2");
+    assert.equal(afterF2.first_failed_at, T);
+
+    db.exec("DELETE FROM billing_dunning; DELETE FROM billing_dunning_events;");
+    deliver({ id: null, op: "status_only", now: T + 30 * DAY + 7200, notBefore: 0 });
+    deliver({ id: "evt_a3_paid", op: "paid", kind: "invoice.paid", invoice: "in_a3", created: T + 30 * DAY + 3600 });
+    deliver({ id: "evt_b3_fail", op: "failed", kind: "invoice.payment_failed", invoice: "in_b3", invoiceCreated: T + 30 * DAY, created: T + 30 * DAY, attempts: 1 });
+    const afterF3Fail = fullCycle(db);
+    assert.equal(afterF3Fail.state, "open");
+    assert.equal(afterF3Fail.invoice_id, "in_b3");
+    assert.equal(afterF3Fail.first_failed_at, T + 30 * DAY);
+    deliver({ id: "evt_b3_paid", op: "paid", kind: "invoice.paid", invoice: "in_b3", created: T + 30 * DAY + 10_000 });
+    assert.equal(fullCycle(db).state, "recovered");
+
     db.close();
 });
