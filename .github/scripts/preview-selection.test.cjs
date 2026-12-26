@@ -50,6 +50,29 @@ const formatRun = (run) => ({
   pull_requests: currentPullRequests(run),
 });
 
+// GitHub leaves out what a query does not ask for, so a query that misses one of these is refused.
+const NEEDED_FIELDS = [
+  "state",
+  "headRefOid",
+  "labels.nodes.name",
+  "timelineItems.nodes.__typename",
+  "timelineItems.nodes.LabeledEvent.actor.login",
+  "timelineItems.nodes.LabeledEvent.label.name",
+  "timelineItems.nodes.UnlabeledEvent.label.name",
+];
+
+function queriedFields(query) {
+  const paths = new Set();
+  const parents = [];
+  let last = "";
+  for (const token of query.replace(/\\([^)]*\\)/g, "").match(/\\w+|[{}]/g) ?? []) {
+    if (token === "{") parents.push(last);
+    else if (token === "}") parents.pop();
+    else if (token !== "on") paths.add([...parents, (last = token)].join("."));
+  }
+  return paths;
+}
+
 if (args[0] === "pr" && args[1] === "view") {
   let prNumber = null;
   let repo = null;
@@ -84,6 +107,12 @@ if (endpoint === "graphql") {
   const repo = fields.owner + "/" + fields.name;
   if (repo !== state.repo) fail("Unexpected GraphQL repo: " + repo);
   const pr = state.pulls[String(fields.number)] ?? fail("GraphQL PR not found: " + fields.number);
+  const query = (fields.query ?? "").replace(/#.*/g, "");
+  const queried = queriedFields(query);
+  const missing = NEEDED_FIELDS.filter((field) => !queried.has("query.repository.pullRequest." + field));
+  if (missing.length > 0) fail("GraphQL query does not ask for: " + missing.join(", "));
+  const itemTypes = /itemTypes:\\s*\\[([^\\]]*)\\]/.exec(query)?.[1].match(/\\w+/g);
+  const typeOf = (event) => event.__typename.replace(/Event$/, "").toUpperCase() + "_EVENT";
   emit(
     {
       data: {
@@ -92,7 +121,7 @@ if (endpoint === "graphql") {
             state: pr.state,
             headRefOid: pr.headSha,
             labels: { nodes: pr.labels.map((name) => ({ name })) },
-            timelineItems: { nodes: pr.timeline },
+            timelineItems: { nodes: pr.timeline.filter((event) => !itemTypes || itemTypes.includes(typeOf(event))) },
           },
         },
       },
@@ -118,7 +147,7 @@ if (m) {
     (!headSha || run.head_sha === headSha) &&
     (!event || run.event === event) &&
     (!status || run.status === status || run.conclusion === status),
-  );
+  ).sort((a, b) => b.id - a.id); // GitHub lists the newest run first.
   emit({ total_count: runs.length, workflow_runs: runs }, jqFilter);
   process.exit(0);
 }
@@ -764,6 +793,33 @@ test("preview.yml: skips expired PR 7 bundle instead of falling back to closed P
   assert.equal(res.outputs.skip, "false");
   assert.equal(res.outputs.run_id, "100");
   assert.equal(res.downloaded.artifact.originPr, 7);
+});
+
+test("preview.yml: never deploys PR 7's build of an older commit when its newest commit has no build", () => {
+  const state = reusedBranchState({
+    includePr7Run: false,
+    extraRuns: [prRun(100, [uploadedPrBundle(7)], { headSha: OTHER_SHA })],
+  });
+  for (const event of [buildLabeledEvent(state, 7), buildWorkflowRunEvent(state, 102)]) {
+    const res = runPreviewWorkflow(state, event);
+    assert.equal(res.gateCandidate, true);
+    assert.equal(res.outputs.skip, "true");
+    assert.equal(res.outputs.gone, undefined);
+    assert.equal(res.downloaded, null);
+  }
+});
+
+test("preview.yml: tries the triggering run first, then the newest, among PR 7's builds of one commit", () => {
+  const state = reusedBranchState({ extraRuns: [prRun(106, [uploadedPrBundle(7)])] });
+  for (const [label, event, runId] of [
+    ["labeled, no triggering run", buildLabeledEvent(state, 7), "106"],
+    ["triggered by the newest run", buildWorkflowRunEvent(state, 106), "106"],
+    ["triggered by an older run", buildWorkflowRunEvent(state, 101), "101"],
+  ]) {
+    const res = runPreviewWorkflow(state, event);
+    assert.equal(res.outputs.skip, "false", label);
+    assert.equal(res.outputs.run_id, runId, label);
+  }
 });
 
 test("preview.yml: refuses two open PRs on the same branch, stale head SHA, fork runs, and unnumbered legacy bundles", () => {
