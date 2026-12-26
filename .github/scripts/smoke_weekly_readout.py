@@ -13,11 +13,11 @@ import tempfile
 import time
 import tomllib
 import urllib.error
-import urllib.request
 import uuid
 
 from check_observability import check as check_observability
 from deploy_core_api import API, ROOT, WRANGLER, cloudflare, smoke, smoke_request
+from http_client import open_url
 
 ASSETS = API / "weekly-readout"
 MIGRATIONS = sorted((API / "migrations").glob("*.sql"))
@@ -105,16 +105,15 @@ def seed_sql():
 
 
 def request(url, method="GET", token=None, body=None):
-    headers = {"User-Agent": USER_AGENT}
+    headers = {}
     if token:
         headers["Authorization"] = f"Bearer {token}"
     data = None
     if body is not None:
         data = json.dumps(body).encode()
         headers["Content-Type"] = "application/json"
-    req = urllib.request.Request(url, data=data, method=method, headers=headers)
     try:
-        with urllib.request.urlopen(req, timeout=15) as response:
+        with open_url(url, user_agent=USER_AGENT, method=method, data=data, headers=headers, timeout=15) as response:
             return response.status, response.read().decode()
     except urllib.error.HTTPError as error:
         with error:

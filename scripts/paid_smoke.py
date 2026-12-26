@@ -6,32 +6,39 @@ from pathlib import Path
 import re
 import secrets
 import subprocess
+import sys
 import time
 import tomllib
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode, urlsplit
-from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 
 ROOT = Path(__file__).resolve().parents[1]
 API = ROOT / "workers/api"
 STRIPE_VERSION = "2025-02-24.acacia"
+USER_AGENT = "SuitePaidSmoke/1.0"
 
+_SHARED_SCRIPTS = str(ROOT / ".github/scripts")
+if _SHARED_SCRIPTS not in sys.path:
+    sys.path.append(_SHARED_SCRIPTS)
 
-class NoRedirect(HTTPRedirectHandler):
-    def redirect_request(self, *args, **kwargs):
-        return None
-
-
-OPENER = build_opener(NoRedirect())
+from http_client import open_url
 
 
 def http(label, url, *, method="GET", token=None, body=None, headers=None, expected=(200,)):
-    request = Request(url, method=method, data=body, headers={"User-Agent": "SuitePaidSmoke/1.0", **(headers or {})})
+    request_headers = dict(headers or {})
     if token:
-        request.add_header("Authorization", f"Bearer {token}")
+        request_headers["Authorization"] = f"Bearer {token}"
     try:
-        response = OPENER.open(request, timeout=30)
+        response = open_url(
+            url,
+            user_agent=USER_AGENT,
+            method=method,
+            data=body,
+            headers=request_headers,
+            timeout=30,
+            follow_redirects=False,
+        )
     except HTTPError as error:
         response = error
     except (URLError, TimeoutError):

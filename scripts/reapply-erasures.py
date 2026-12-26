@@ -10,8 +10,13 @@ import re
 import sys
 import time
 from urllib.error import URLError
-from urllib.request import Request, urlopen
 from uuid import UUID
+
+_SHARED_SCRIPTS = str(Path(__file__).resolve().parents[1] / ".github/scripts")
+if _SHARED_SCRIPTS not in sys.path:
+    sys.path.append(_SHARED_SCRIPTS)
+
+from http_client import open_url
 
 
 # The last base64url character of a 32-byte value must have zero padding bits.
@@ -31,10 +36,14 @@ class D1:
         self.token = os.environ["CLOUDFLARE_API_TOKEN"]
 
     def query(self, sql, *params):
-        request = Request(self.url, method="POST",
-                          headers={"Authorization": f"Bearer {self.token}", "Content-Type": "application/json"},
-                          data=json.dumps({"sql": sql, "params": params}).encode())
-        with urlopen(request, timeout=30) as response:
+        with open_url(
+            self.url,
+            user_agent="Riaklo-Erasure-Recovery/1.0",
+            method="POST",
+            headers={"Authorization": f"Bearer {self.token}", "Content-Type": "application/json"},
+            data=json.dumps({"sql": sql, "params": params}).encode(),
+            timeout=30,
+        ) as response:
             envelope = json.load(response)
         if not envelope.get("success") or len(envelope["result"]) != 1 or not envelope["result"][0]["success"]:
             raise ValueError("D1 rejected a recovery statement")
