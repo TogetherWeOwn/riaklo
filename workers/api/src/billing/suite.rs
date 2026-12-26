@@ -302,16 +302,11 @@ mod tests {
         for launch_mask in 0..8 {
             catalog.launched_apps = selected_apps(launch_mask);
             for entitlement_mask in 0..8 {
-                let view = View {
-                    account_id: "member",
-                    active_plans: BTreeSet::new(),
-                    bundle_active: false,
-                    apps: selected_apps(entitlement_mask),
-                    included_storage_bytes: 0,
-                    export_apps: APPS.into_iter().collect(),
-                    access: None,
-                    dunning: None,
-                };
+                let view = View::for_apps(
+                    "member",
+                    selected_apps(entitlement_mask),
+                    APPS.into_iter().collect(),
+                );
                 let (launcher, exports) = links(&destinations, &catalog, &view);
                 assert_eq!(
                     launcher

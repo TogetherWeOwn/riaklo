@@ -1,8 +1,7 @@
 use serde::Deserialize;
-use suite_core::billing::{Cycle, Phase};
 use worker::{wasm_bindgen::JsValue, D1Database, D1PreparedStatement, Result};
 
-use super::{entitlements::Grant, Plan};
+use super::{dunning::Dunning, entitlements::Grant, Plan};
 
 #[derive(Deserialize)]
 pub(super) struct Checkout {
@@ -23,12 +22,6 @@ pub(super) struct EntitlementRow {
     pub export_apps: u8,
     #[serde(skip)]
     pub dunning: Option<Dunning>,
-}
-
-#[derive(Clone)]
-pub(super) struct Dunning {
-    pub cycle: Cycle,
-    pub phase: Phase,
 }
 
 pub(super) struct Store(pub D1Database);
