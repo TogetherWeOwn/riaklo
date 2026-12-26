@@ -13,7 +13,7 @@ How Riaklo ships. Every merge to `main` deploys production; release tags only re
 
 ## Previews
 
-Label a same-repository PR `preview` to deploy its web shell to `ts-riaklo-pr<N>` on workers.dev (`preview.yml`). The deploy ships the bundle CI built for the PR's current commit, so it appears once CI passes; every push redeploys it and the workflow comments the URL. Removing the label or closing the PR deletes it (`preview-cleanup.yml`), and a daily run retries failed deletions. After reopening a PR, add the label again to get its preview back; if the old label is still there, remove it first. The hourly `test-site-sweep` also deletes a preview after 24 hours without a push; the next push brings it back. A branch with two open PRs gets no new preview, because CI's bundle could belong to either. Use synthetic data only.
+Label a same-repository PR `preview` to deploy its web shell to `ts-riaklo-pr<N>` on workers.dev (`preview.yml`). The deploy ships the bundle CI built for the PR's current commit, so it appears once CI passes; every push redeploys it and the workflow comments the URL. Removing the label or closing the PR deletes it (`preview-cleanup.yml`), and a daily run retries failed deletions. After reopening a PR, add the label again to get its preview back; if the old label is still there, remove it first. The hourly `test-site-sweep` also deletes a preview after 24 hours without a push; the next push brings it back. A branch with two open PRs gets no new preview, because GitHub lists both on each CI run. A PR never gets a bundle that CI built for another PR, even a closed one from the same branch and commit. Use synthetic data only.
 
 ## Release tags
 
@@ -27,16 +27,23 @@ Label a same-repository PR `preview` to deploy its web shell to `ts-riaklo-pr<N>
 
 Set the repository variable `PAUSE_NIGHTLY=true` to stop scheduled nightlies. Manual runs still work.
 
-The version comes from the tag and is stamped into the build in memory. After a stable release, the `finalize` job commits `chore(release): prepare vX.Y.Z` to `main` as the Release App, retrying a rebase up to five times, because `main` moves while the job runs. That commit deploys like any other.
+The version comes from the tag and is stamped into the build in memory. After a stable release, the `finalize` job pushes the version to the branch `release/record-<tag>` and opens the pull request `chore(release): prepare <tag>`. `main` records the version once that pull request merges. That merge deploys like any other.
 
 ## One-time setup
 
-1. Create a GitHub App with contents write on this repository. Store `RELEASE_APP_ID` and `RELEASE_APP_PRIVATE_KEY` as secrets.
+1. Keep **Allow GitHub Actions to create and approve pull requests** on under Settings > Actions > General. `finalize` opens the version pull request with the workflow's own token, so it needs no app or key.
 2. In the `production` environment set the secrets `CLOUDFLARE_API_TOKEN` and `CORE_API_CLOUDFLARE_API_TOKEN` and the variables `CLOUDFLARE_ACCOUNT_ID`, `CF_WEB_ANALYTICS_TOKEN` (the production Web Analytics beacon) and `WEB_URL` (the public https origin). `CORE_API_D1_ID` is optional: the deploy finds or creates the database by name and prints its ID.
 3. Optional: add `DISCORD_RELEASE_WEBHOOK_URL` for announcements.
+
+## Merging the version pull request
+
+After a stable release, open the pull request that `finalize` prints.
+
+1. Select **Approve workflows to run**. GitHub holds CI because a workflow opened the pull request, and drops the held runs after 30 days.
+2. Review and merge it like any other change. If `main` already records a later version, close it instead.
 
 ## Recovering
 
 - A failed deploy stops at the failing step (the API deploys before the web shell). Re-run the failed job or merge the fix.
 - A release stuck as a draft holds no tag. Delete it and start again.
-- If the finalize push fails five times, make the version bump by hand with `node .github/scripts/set-release-version.cjs X.Y.Z`.
+- If `finalize` fails, re-run the failed jobs. It picks up the branch and pull request it already made. If it reports that the branch holds other changes, delete or rename that branch first.

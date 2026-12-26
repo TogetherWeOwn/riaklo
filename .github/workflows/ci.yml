@@ -256,11 +256,12 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+      # Named for its PR, because GitHub does not record which PR a run was for.
       - name: Upload the test-site bundle
         if: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: web-test-site
+          name: web-test-site-${{ github.event.pull_request.number }}
           path: .svelte-kit/test-site/
           include-hidden-files: true
           if-no-files-found: error
