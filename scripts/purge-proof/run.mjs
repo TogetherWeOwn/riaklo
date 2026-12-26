@@ -369,7 +369,8 @@ try {
 
   const closureId = token();
   const elapsed = now() - 300;
-  await core.sql(`INSERT INTO account_closure_windows (id, sub, delete_after) VALUES ('${closureId}', '${A.sub}', ${elapsed})`);
+  await core.sql(`INSERT INTO account_closure_windows (id, sub, delete_after, account_closed_at)
+    VALUES ('${closureId}', '${A.sub}', ${elapsed}, ${elapsed - 30 * 86400})`);
   for (const { id } of clients) {
     await core.sql(`INSERT INTO account_closure_window_deliveries (closure_id, client_id) VALUES ('${closureId}', '${id}')`);
   }
