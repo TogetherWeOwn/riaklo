@@ -1,4 +1,5 @@
 const assert = require("node:assert/strict");
+const { spawnSync } = require("node:child_process");
 const { readdirSync, readFileSync } = require("node:fs");
 const { join } = require("node:path");
 const { test } = require("node:test");
@@ -154,6 +155,24 @@ test("a github-script step that retries makes only read calls", () => {
         }
       }
     }
+  }
+});
+
+test("ci.yml: Check requires a successful secret scan", () => {
+  const { text } = workflows.find((w) => w.file === "ci.yml");
+  const { check } = jobs(text);
+  const needs = /needs:\s*\[([^\]]+)\]/.exec(header(check))[1].match(/[\w-]+/g);
+  const script = /run: \|\n([\s\S]+)/.exec(check)[1];
+
+  for (const result of ["success", "failure", "cancelled", "skipped"]) {
+    const results = Object.fromEntries(
+      needs.map((name) => [name, { result: name === "secret-scan" ? result : "success" }]),
+    );
+    const run = spawnSync("bash", ["-eo", "pipefail", "-c", script], {
+      env: { PATH: process.env.PATH, RESULTS: JSON.stringify(results) },
+      encoding: "utf8",
+    });
+    assert.equal(run.status, result === "success" ? 0 : 1, `secret-scan ${result}\n${run.stdout}${run.stderr}`);
   }
 });
 
