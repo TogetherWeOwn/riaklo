@@ -11,11 +11,15 @@ target="${1:?missing deployment environment}"
 }
 
 deploy_args=()
+step=
 case "$target" in
   production)
     [[ "$WEB_URL" =~ ^https://[a-z0-9-]+(\.[a-z0-9-]+)+$ && "$WEB_URL" != *.workers.dev ]]
     python3 -B .github/scripts/release_preflight.py
-    deploy_args=(--domain "${WEB_URL#https://}")
+    # Wrangler without a TTY replaces whatever holds a hostname it is given, so production passes none.
+    step="${2:?missing web release step}"
+    [[ "$step" == prepare || "$step" == smoke ]]
+    [[ "$step" == smoke ]] || prepared="${3:?missing file for the prepared upload}"
     node scripts/check-support-dns.mjs
     ;;
   test)
@@ -86,9 +90,16 @@ elif [[ "$target" == test && ( "${TEST_PRICING:-}" == true || "${TEST_FREE_PRICI
     smoke_args+=(--free-pricing)
   fi
 fi
-npm run worker:deploy -- --env "$target" "${deploy_args[@]}" \
-  --var "APP_NAME:$APP_NAME" --var "GIT_SHA:$GIT_SHA" --var "CF_WEB_ANALYTICS_TOKEN:$CF_WEB_ANALYTICS_TOKEN" \
-  --var "LEGAL_PREVIEW:$legal_preview"
+upload=(npm run worker:deploy -- --env "$target" "${deploy_args[@]}"
+  --var "APP_NAME:$APP_NAME" --var "GIT_SHA:$GIT_SHA" --var "CF_WEB_ANALYTICS_TOKEN:$CF_WEB_ANALYTICS_TOKEN"
+  --var "LEGAL_PREVIEW:$legal_preview")
+if [[ "$step" == prepare ]]; then
+  printf '%s\0' "${upload[@]}" > "$prepared"
+  exit 0
+fi
+if [[ "$step" != smoke ]]; then
+  "${upload[@]}"
+fi
 python3 scripts/smoke-web.py "$WEB_URL" "${smoke_args[@]}"
 
 if [[ "$target" == test ]]; then
