@@ -21,6 +21,24 @@ export function logResponseError(ctx, requestId, status, route, durationMs) {
     return ctx.exports.default.writeRequestId(requestId, status >= 500, status, route, durationMs);
 }
 
+export function logMailLogoutFailures(ctx, requestId, failedAttempts) {
+    return ctx.exports.default.writeMailLogoutFailures(requestId, failedAttempts);
+}
+
+export function emitMailLogoutReport(requestId, failedAttempts, expiredEvents) {
+    const fields = {
+        message: "Mail logout delivery incomplete",
+        requestId,
+        failed_attempts: failedAttempts,
+        expired_events: expiredEvents,
+    };
+    if (expiredEvents > 0) {
+        console.error(fields);
+    } else {
+        console.warn(fields);
+    }
+}
+
 export function emitRequestError(requestId, serverError, status, route, durationMs) {
     const fields = {
         message: "API request returned an error",
@@ -51,6 +69,14 @@ extern "C" {
         route: &str,
         duration_ms: f64,
     ) -> std::result::Result<Promise, JsValue>;
+    #[wasm_bindgen(catch, js_name = logMailLogoutFailures)]
+    fn log_mail_logout_failures(
+        ctx: &worker_sys::Context,
+        request_id: &str,
+        failed_attempts: u32,
+    ) -> std::result::Result<Promise, JsValue>;
+    #[wasm_bindgen(js_name = emitMailLogoutReport)]
+    fn emit_mail_logout_report(request_id: &str, failed_attempts: u32, expired_events: u32);
     #[wasm_bindgen(js_name = emitRequestError)]
     fn emit_request_error(
         request_id: &str,
@@ -69,11 +95,22 @@ pub async fn write_request_id(
     route: Option<String>,
     duration_ms: Option<f64>,
 ) {
-    if request_id.len() != 32 || !request_id.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+    if !request_id_shape(&request_id) {
         return;
     }
     let route = route.map(|path| error_route(&path).to_owned());
     emit_request_error(&request_id, server_error, status, route, duration_ms);
+}
+
+#[wasm_bindgen(js_name = writeMailLogoutFailures)]
+pub async fn write_mail_logout_failures(request_id: String, failed_attempts: u32) {
+    if request_id_shape(&request_id) {
+        emit_mail_logout_report(&request_id, failed_attempts, 0);
+    }
+}
+
+fn request_id_shape(value: &str) -> bool {
+    value.len() == 32 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
 fn error_route(path: &str) -> &str {
