@@ -5,10 +5,40 @@ use worker::{wasm_bindgen::JsValue, Env, Response, Result};
 
 use super::{
     entitlements::View,
-    store::{Dunning, EntitlementRow},
+    store::EntitlementRow,
     stripe::{stripe_id, Event},
     unavailable, Billing,
 };
+
+#[derive(Clone)]
+pub(super) struct Dunning {
+    cycle: Cycle,
+    phase: Phase,
+    evaluated_at: u64,
+}
+
+impl Dunning {
+    pub(super) fn open(cycle: Cycle, now: u64) -> Option<Self> {
+        let phase = cycle.phase(&DunningPolicy::default(), now)?;
+        Some(Self {
+            cycle,
+            phase,
+            evaluated_at: now,
+        })
+    }
+
+    pub(super) fn phase(&self) -> Phase {
+        self.phase
+    }
+
+    fn notice(&self, request_id: &str) -> Notice {
+        DunningPolicy::default().notice_for_open(
+            self.cycle.first_failed_at,
+            self.evaluated_at,
+            request_id,
+        )
+    }
+}
 
 const MAX_ATTEMPTS: u64 = 100;
 const CLOCK_SKEW: u64 = 300;
@@ -84,35 +114,40 @@ fn rank(access: Access) -> u8 {
     }
 }
 
-pub(super) fn access(rows: &[EntitlementRow]) -> Option<Access> {
-    let healthy = other_plan_paid(rows);
+pub(super) fn active_notice(
+    rows: &[EntitlementRow],
+    has_paid_plan: bool,
+    request_id: &str,
+) -> Option<Notice> {
     rows.iter()
         .filter_map(|row| row.dunning.as_ref())
-        .filter(|dunning| counts(dunning, healthy))
-        .map(|dunning| dunning.phase.access())
-        .max_by_key(|&access| rank(access))
-}
-
-fn other_plan_paid(rows: &[EntitlementRow]) -> bool {
-    rows.iter().any(|row| row.active_plan.is_some())
-}
-
-fn counts(dunning: &Dunning, healthy: bool) -> bool {
-    dunning.phase.access() != Access::Suspended || !healthy
-}
-
-fn notice_for(rows: &[EntitlementRow], now: u64, request_id: &str) -> Option<Notice> {
-    let healthy = other_plan_paid(rows);
-    rows.iter()
-        .filter_map(|row| row.dunning.as_ref())
-        .filter(|dunning| counts(dunning, healthy))
+        .filter(|dunning| dunning.phase.access() != Access::Suspended || !has_paid_plan)
         .max_by_key(|dunning| {
             (
                 rank(dunning.phase.access()),
                 u64::MAX - dunning.cycle.first_failed_at,
             )
         })
-        .and_then(|dunning| DunningPolicy::default().notice(&dunning.cycle, now, request_id))
+        .map(|dunning| dunning.notice(request_id))
+}
+
+pub(super) fn attach(
+    rows: &mut [EntitlementRow],
+    cycles: impl IntoIterator<Item = (String, Cycle)>,
+    now: u64,
+) {
+    for (checkout, cycle) in cycles {
+        let Some(row) = rows.iter_mut().find(|row| row.checkout.id == checkout) else {
+            continue;
+        };
+        let Some(dunning) = Dunning::open(cycle, now) else {
+            continue;
+        };
+        if dunning.phase() == Phase::Lapsed {
+            row.active_plan = None;
+        }
+        row.dunning = Some(dunning);
+    }
 }
 
 #[derive(Debug, PartialEq)]
@@ -154,13 +189,7 @@ impl Billing<'_> {
         catalog: &Catalog,
         rows: &[EntitlementRow],
     ) -> Result<View<'a>> {
-        let mut view = View::from_rows(account, catalog, rows)?;
-        view.dunning = self.dunning_notice(rows);
-        Ok(view)
-    }
-
-    fn dunning_notice(&self, rows: &[EntitlementRow]) -> Option<Notice> {
-        notice_for(rows, super::now(), self.request_id)
+        View::from_rows(account, catalog, rows, self.request_id)
     }
 
     pub(super) async fn apply_dunning(
@@ -188,20 +217,16 @@ impl Billing<'_> {
             .all()
             .await?
             .results::<CycleRow>()?;
-        let policy = DunningPolicy::default();
         let current = super::now();
-        for record in open {
-            let checkout = record.checkout_id.clone();
-            let (cycle, _) = record.cycle();
-            let Some(row) = rows.iter_mut().find(|row| row.checkout.id == checkout) else {
-                continue;
-            };
-            let phase = policy.phase(cycle.first_failed_at, current);
-            if phase == Phase::Lapsed {
-                row.active_plan = None;
-            }
-            row.dunning = Some(Dunning { cycle, phase });
-        }
+        attach(
+            &mut rows,
+            open.into_iter().map(|record| {
+                let checkout = record.checkout_id.clone();
+                let (cycle, _) = record.cycle();
+                (checkout, cycle)
+            }),
+            current,
+        );
         Ok(rows)
     }
 
@@ -331,19 +356,7 @@ impl Billing<'_> {
             .first::<CycleRow>(None)
             .await?
             .map(CycleRow::cycle)
-            .map(|(cycle, version)| {
-                if cycle.state == CycleState::Open && cycle.last_event_at < enabled_at {
-                    let closed = Cycle {
-                        state: CycleState::Recovered,
-                        last_event_at: enabled_at,
-                        recovered_at: Some(enabled_at),
-                        ..cycle
-                    };
-                    (closed, version)
-                } else {
-                    (cycle, version)
-                }
-            }))
+            .map(|(cycle, version)| (cycle.close_before(enabled_at), version)))
     }
 
     pub(super) async fn dunning_event(&self, event: &Event) -> Result<Option<Response>> {

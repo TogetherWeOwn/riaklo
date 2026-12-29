@@ -4,6 +4,8 @@ Install the core repository as the `suite-web-shell` Git dependency in a Svelte 
 
 Import `Shell` from `suite-web-shell/Shell.svelte` and wrap the root layout's children with it. Pass `appName` from the app's server-side `APP_NAME` binding. The layout accepts an optional `home` URL and optional `navigation` and `footer` snippets. It includes the stylesheet and exposes the `--suite-*` CSS custom properties. Apps can also import `suite-web-shell/tokens.css` directly.
 
+`secureResponse` sets the `script-src` of every page and drops the sources an app adds. The one exception is `'wasm-unsafe-eval'`. An app that runs WebAssembly adds it to `script-src` in its own SvelteKit policy. It lets the page compile WebAssembly and still blocks `eval`.
+
 ## Workers
 
 - Run `npm ci`, `npm run check`, and `npm run build` from the core root. Use `npm run worker:dev -- --var APP_NAME:<name>` to serve the compiled Worker locally.

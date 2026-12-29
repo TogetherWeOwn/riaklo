@@ -10,6 +10,8 @@ mod sessions;
 mod store;
 mod suite;
 
+use std::cell::Cell;
+
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use futures_util::StreamExt;
 use serde_json::json;
@@ -181,16 +183,17 @@ pub(super) async fn prune(env: &Env) -> Result<()> {
     let database = env.d1("ACCOUNTS_DB");
     if enabled || database.is_ok() {
         let db = Store(database?);
-        db.prune().await?;
-        if enabled && mail::enabled(env) {
-            let settings = Settings::load(env)?;
-            let deadline = now() + 20;
-            while now() < deadline {
-                if !mail::deliver(&settings.issuer, &settings.signing, &db, true).await? {
-                    break;
-                }
-            }
+        let expired = db.prune().await?;
+        let failed = Cell::new(0);
+        let delivery = if enabled && mail::enabled(env) {
+            mail::retry(env, &db, &failed).await
+        } else {
+            Ok(())
+        };
+        if expired > 0 || failed.get() > 0 {
+            crate::emit_mail_logout_report(&crate::request_id()?, failed.get(), expired);
         }
+        delivery?;
     }
     export_cleanup
 }

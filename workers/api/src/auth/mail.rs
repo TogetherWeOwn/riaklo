@@ -1,3 +1,5 @@
+use std::cell::Cell;
+
 use futures_util::stream::{self, StreamExt, TryStreamExt};
 use p256::elliptic_curve::subtle::ConstantTimeEq;
 use serde::{Deserialize, Serialize};
@@ -179,7 +181,18 @@ impl Auth<'_> {
             let ctx = ctx.clone();
             let request_id = self.request_id.to_owned();
             self.ctx.wait_until(async move {
-                if deliver(&issuer, &signing, &db, false).await.is_err() {
+                let failed = Cell::new(0);
+                let delivery = deliver(&issuer, &signing, &db, false, &failed).await;
+                if failed.get() > 0 {
+                    if let Ok(log) = crate::log_mail_logout_failures(
+                        ctx.unchecked_ref(),
+                        &request_id,
+                        failed.get(),
+                    ) {
+                        let _ = JsFuture::from(log).await;
+                    }
+                }
+                if delivery.is_err() {
                     if let Ok(log) = crate::log_request_id(ctx.unchecked_ref(), &request_id, true) {
                         let _ = JsFuture::from(log).await;
                     }
@@ -195,11 +208,23 @@ struct LogoutEvent {
     sub: String,
 }
 
-pub(super) async fn deliver(
+pub(super) async fn retry(env: &Env, db: &Store, failed: &Cell<u32>) -> Result<()> {
+    let settings = Settings::load(env)?;
+    let deadline = now() + 20;
+    while now() < deadline {
+        if !deliver(&settings.issuer, &settings.signing, db, true, failed).await? {
+            break;
+        }
+    }
+    Ok(())
+}
+
+async fn deliver(
     issuer: &str,
     signing: &Signing,
     db: &Store,
     retries: bool,
+    failed: &Cell<u32>,
 ) -> Result<bool> {
     const BATCH_SIZE: u64 = 16;
     let time = now();
@@ -237,6 +262,8 @@ pub(super) async fn deliver(
                 )?
                 .run()
                 .await?;
+            } else {
+                failed.set(failed.get() + 1);
             }
             Ok(())
         })

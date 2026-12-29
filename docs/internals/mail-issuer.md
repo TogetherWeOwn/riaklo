@@ -20,6 +20,8 @@ The account Worker posts a form-encoded `logout_token` to `https://mail-logout.i
 
 Core writes the logout event in the same D1 transaction as active session deletion. It schedules an immediate delivery attempt after committing revocation. An unavailable receiver cannot hold up the response. Enable a one-minute scheduled Worker trigger wherever the Mail flag is enabled so the issuer retries pending events. The test runner provisions that trigger. Retries back off and expire after 24 hours. The private recheck sees the committed revocation even when the receiver is unavailable. Keep the 60-second cache bound and use `expires_at` to enforce natural expiry independently of delivery.
 
+A delivery run with a failed attempt or an expired event writes one `Mail logout delivery incomplete` entry to Workers Logs. It carries `requestId`, `failed_attempts` and `expired_events`. A failed attempt that will retry is a warning. An event discarded undelivered after 24 hours is an error. A run in which every delivery succeeds writes no entry. A failure right after sign-out uses the `X-Request-ID` of that response, and each scheduled run creates its own ID. The entry holds no session ID, subject, email address or logout token.
+
 ## Synthetic proof
 
 Run `node --test tests/mail-issuer.test.mjs` in `workers/api` after building the Worker. It uses two local Workers and seeds a single flow-bound verification link. The test exercises the normal link confirmation, PKCE exchange, email update and Core revoke paths with synthetic accounts.

@@ -428,7 +428,7 @@ impl Billing<'_> {
 }
 
 fn restricted(view: &View<'_>) -> bool {
-    matches!(view.access, Some(Access::ReadOnly | Access::Suspended))
+    matches!(view.access(), Some(Access::ReadOnly | Access::Suspended))
 }
 
 fn monthly_spend_cap(extra_gb: u64, rate_microusd: u64) -> Result<u64> {

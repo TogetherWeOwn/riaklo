@@ -63,6 +63,7 @@ async function local(t, enabled = true, paidBilling = true) {
   return {
     issuer: localIssuer, client: localClient, testKey, updaterKey, sql,
     issuerFetch: account.fetch, clientFetch: client.fetch,
+    logs: () => harness.getLogs(), clearLogs: () => harness.clearLogs(),
     retry: () => account.scheduled({ cron: "* * * * *", scheduledTime: new Date() }),
   };
 }
@@ -276,6 +277,80 @@ test("K7-shaped client signs in, observes a verified email update and is invalid
     assert.equal(await (await rp(`/receipt?sid=${thirdSid}`)).json(), null,
       "natural expiry leaves capacity for explicit revocations");
   }
+});
+
+test("operators see failed and expired logout deliveries as counts without member data", {
+  timeout: 90_000, skip: Boolean(process.env.MAIL_TEST_ISSUER),
+}, async (t) => {
+  const env = await local(t);
+  const events = (count, discardAt) => Array.from({ length: count }, () => (
+    { sid: randomBytes(16).toString("hex"), sub: token(), discardAt }));
+  const queue = (rows) => env.sql(rows.map(({ sid, sub, discardAt }) =>
+    `INSERT INTO mail_logout_events (sid, sub, next_attempt_at, discard_at) VALUES ('${sid}', '${sub}', 0, ${discardAt});`).join("\n"));
+  const pause = async (sid, paused) => assert.equal((await env.clientFetch(
+    `${env.client}/pause?sid=${sid}&paused=${paused}`, { headers: { Authorization: `Bearer ${env.testKey}` } })).status, 204);
+  const reports = () => env.logs().filter(({ message }) => message.includes("Mail logout delivery incomplete"));
+  const settledReports = async () => {
+    await waitForReceipt(() => reports().length > 0, "No delivery report was logged");
+    await delay(500);
+    return reports().map(({ level, message }) => {
+      const [, requestId] = message.match(/requestId: '([a-f0-9]{32})'/);
+      const count = (field) => Number(message.match(new RegExp(`${field}: (\\d+)`))[1]);
+      return { level, requestId, failed: count("failed_attempts"), expired: count("expired_events") };
+    });
+  };
+  const assertPrivate = (values) => {
+    const written = JSON.stringify(env.logs());
+    for (const value of values) assert.equal(written.includes(value), false, `A log line contains ${value}`);
+    assert.doesNotMatch(written, /eyJ|logout_token|@example\.test/);
+  };
+  const farFuture = 2 ** 32;
+
+  const failing = events(18, farFuture);
+  const delivered = events(1, farFuture);
+  const expired = events(2, 1);
+  await Promise.all(failing.map(({ sid }) => pause(sid, true)));
+  await queue([...failing, ...delivered, ...expired]);
+  env.clearLogs();
+  await env.retry();
+  const [mixed, ...extra] = await settledReports();
+  assert.deepEqual(extra, [], "one scheduled run writes one report across its batches");
+  assert.deepEqual([mixed.level, mixed.failed, mixed.expired], ["error", 18, 2]);
+  const members = [...failing, ...delivered, ...expired].flatMap(({ sid, sub }) => [sid, sub]);
+  assertPrivate(members);
+
+  await env.sql("UPDATE mail_logout_events SET next_attempt_at = 0;");
+  env.clearLogs();
+  await env.retry();
+  const [retried] = await settledReports();
+  assert.deepEqual([retried.level, retried.failed, retried.expired], ["warn", 18, 0]);
+  assert.notEqual(retried.requestId, mixed.requestId);
+
+  await Promise.all(failing.map(({ sid }) => pause(sid, false)));
+  await env.sql("UPDATE mail_logout_events SET next_attempt_at = 0;");
+  env.clearLogs();
+  await env.retry();
+  await delay(500);
+  assert.deepEqual(reports(), [], "a run that delivers everything stays quiet");
+
+  const session = token();
+  const [{ sid, sub }] = events(1);
+  const start = Math.floor(Date.now() / 1000);
+  await env.sql(`INSERT INTO accounts VALUES ('${sub}', '${initialEmail}', ${start});
+    INSERT INTO auth_sessions VALUES ('${digest(session)}', '${sub}', ${start}, ${start + 7200});
+    INSERT INTO session_details (session_hash, id, last_seen_at) VALUES ('${digest(session)}', '${sid}', ${start});
+    INSERT INTO mail_sessions VALUES ('${digest(session)}');`);
+  await pause(sid, true);
+  env.clearLogs();
+  const query = "query-sentinel";
+  const response = await env.issuerFetch(`${env.issuer}/logout?hint=${query}`, {
+    method: "POST", body: new URLSearchParams(), headers: { Origin: env.issuer, ...cookie("session", session) },
+  });
+  assert.equal(response.status, 200);
+  assert.deepEqual(await settledReports(), [
+    { level: "warn", requestId: response.headers.get("x-request-id"), failed: 1, expired: 0 },
+  ]);
+  assertPrivate([sid, sub, session, digest(session), query]);
 });
 
 test("Mail registration and private session checks require the flag", { timeout: 90_000, skip: Boolean(process.env.MAIL_TEST_ISSUER) }, async (t) => {
