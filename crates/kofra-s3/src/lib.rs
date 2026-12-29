@@ -26,6 +26,7 @@ const QUERY_ENCODING: &AsciiSet = &NON_ALPHANUMERIC
     .remove(b'.')
     .remove(b'~');
 const KEY_ENCODING: &AsciiSet = &QUERY_ENCODING.remove(b'/');
+const NO_STORE: header::HeaderValue = header::HeaderValue::from_static("no-store");
 
 #[derive(Clone)]
 pub struct Credentials(Identity);
@@ -392,7 +393,17 @@ impl<T: Transport> Client<T> {
 
     /// Signs a GET URL valid for 1 to 604,800 whole seconds.
     pub fn presign_get(&self, bucket: &str, key: &str, expires: Duration) -> Result<Url, Error> {
-        self.presign_get_at(bucket, key, expires, signing::now()?)
+        self.presign_get_at(bucket, key, expires, signing::now()?, None)
+    }
+
+    /// Like [`Self::presign_get`], but the caller must send `Cache-Control: no-store`.
+    pub fn presign_get_no_store(
+        &self,
+        bucket: &str,
+        key: &str,
+        expires: Duration,
+    ) -> Result<Url, Error> {
+        self.presign_get_at(bucket, key, expires, signing::now()?, Some(NO_STORE))
     }
 
     fn presign_get_at(
@@ -401,11 +412,15 @@ impl<T: Transport> Client<T> {
         key: &str,
         expires: Duration,
         time: std::time::SystemTime,
+        cache_control: Option<header::HeaderValue>,
     ) -> Result<Url, Error> {
         if !(1..=604_800).contains(&expires.as_secs()) || expires.subsec_nanos() != 0 {
             return Err(Error::InvalidInput("presigned URL expiry"));
         }
         let mut request = self.request(Method::GET, bucket, Some(key), &[], vec![], None)?;
+        if let Some(value) = cache_control {
+            request.headers_mut().insert(header::CACHE_CONTROL, value);
+        }
         signing::sign_request(
             &mut request,
             &self.credentials,
@@ -417,6 +432,10 @@ impl<T: Transport> Client<T> {
     }
 
     async fn send(&self, mut request: Request<Vec<u8>>) -> Result<Response<Vec<u8>>, Error> {
+        // Otherwise Workers adds an unsigned Cache-Control header for no-store fetches.
+        request
+            .headers_mut()
+            .insert(header::CACHE_CONTROL, NO_STORE);
         signing::sign_request(
             &mut request,
             &self.credentials,
