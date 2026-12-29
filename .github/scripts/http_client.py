@@ -1,9 +1,9 @@
 """Shared HTTP client that always sends an explicit, non-default User-Agent."""
 
-from http.client import HTTPException
+from http.client import HTTPException, IncompleteRead
 from urllib import request as _urllib_request
 
-__all__ = ["HTTPException", "is_valid_user_agent", "open_url"]
+__all__ = ["HTTPException", "IncompleteRead", "is_valid_user_agent", "open_url"]
 
 
 class _NoRedirect(_urllib_request.HTTPRedirectHandler):
