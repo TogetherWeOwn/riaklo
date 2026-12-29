@@ -1,0 +1,12 @@
+{
+ "request": "57c8a0bdde084b54",
+ "start_by": 1798509626,
+ "sha": "3550f4516a23c49393ed7e787189a7d42ace29c3",
+ "limit": 3600,
+ "cwd": ".",
+ "argv": [
+  "bash",
+  "-ec",
+  "set -e\ngit fetch -q --depth 1 origin d9c69f37c0242d4d0f0cfc0a0dbeff486acd2927 || exit 127\ngit show FETCH_HEAD:src/lib/edge-security.js > before.mjs\nnpm install --no-save --ignore-scripts --no-audit --no-fund playwright@1.65.2 >/dev/null || exit 127\nnpx playwright install --with-deps chromium >/dev/null || exit 127\nnode --input-type=module <<'JS'\nimport {chromium} from 'playwright'\nimport * as old from './before.mjs'\nimport * as head from './src/lib/edge-security.js'\nimport assert from 'node:assert/strict'\nconst b=await chromium.launch()\ntry{\nfor(const mod of [old,head])for(const extra of [\"\",\"'wasm-unsafe-eval'\",\"'unsafe-eval' * blob: data:\",\"'wasm-unsafe-eval' 'unsafe-eval'\"]){\n const h=new Headers({'content-type':'text/html','content-security-policy':\"script-src 'nonce-abc123' \"+extra})\n mod.secureResponse(h)\n const p=await b.newPage()\n await p.route('https://example.test/',r=>r.fulfill({headers:Object.fromEntries(h),body:`<script nonce=\"abc123\">window.result=[false,false];try{new WebAssembly.Module(new Uint8Array([0,97,115,109,1,0,0,0]));result[0]=true}catch{}try{eval(\"result[1]=true\")}catch{}</script>`}))\n await p.goto('https://example.test/')\n const actual=await p.evaluate(()=>window.result)\n console.log(mod===old?'main':'head',extra,actual)\n assert.deepEqual(actual,[mod===head&&extra.includes(\"'wasm-unsafe-eval'\"),false])\n await p.close()\n}\n}finally{await b.close()}\nJS"
+ ]
+}
