@@ -164,4 +164,81 @@ export async function assertDunningJourney(request, issuer, fixture, execute, re
   assert.equal((await view()).body.dunning.code, "payment_failed_retrying");
   await deliver(invoiceEvent("invoice.paid", "in_three", Math.floor(Date.now() / 1000)));
   assert.equal((await view()).body.access, undefined);
+
+  const resetDunning = (activePlan = "'bundle'") => execute(`
+    DELETE FROM billing_dunning WHERE checkout_id = '${checkout}';
+    DELETE FROM billing_dunning_events WHERE checkout_id = '${checkout}';
+    UPDATE billing_checkouts SET active_plan = ${activePlan} WHERE id = '${checkout}';
+  `);
+
+  resetDunning();
+  const tZ1 = now - 59 * DAY;
+  const tA1 = now - 30 * DAY;
+  const tB1Create = now - 200;
+  const tB1Fail = now - 100;
+  const paidZ1Raw = invoiceEvent("invoice.paid", "in_z1", tZ1);
+  const paidZ1 = await deliver(paidZ1Raw);
+  await deliver(invoiceEvent("invoice.payment_failed", "in_a1", tA1, { invoiceCreated: tA1 }));
+  await deliver(invoiceEvent("invoice.payment_failed", "in_b1", tB1Fail, { invoiceCreated: tB1Create }));
+  const beforeReplayF1 = await view();
+  assert.equal(beforeReplayF1.body.access, "suspended");
+  assert.deepEqual(beforeReplayF1.body.apps, []);
+  assert.deepEqual(beforeReplayF1.body.active_plans, []);
+  execute(`DELETE FROM billing_dunning_events WHERE id = '${paidZ1.id}';`);
+  await deliver(paidZ1Raw);
+  const afterReplayF1 = await view();
+  assert.equal(afterReplayF1.body.access, "suspended");
+  assert.equal(afterReplayF1.body.dunning.code, "payment_failed_lapsed");
+  assert.deepEqual(afterReplayF1.body.active_plans, []);
+  assert.deepEqual(afterReplayF1.body.apps, []);
+  assert.deepEqual((await view(SUITE)).body.launcher, []);
+  assert.equal(cycle().first_failed_at, tA1);
+
+  for (const withdrawn of [false, true]) {
+    resetDunning();
+    const tZ2 = now - 58 * DAY;
+    const tA2 = now - 28 * DAY;
+    const tB2 = now - 200;
+    const tZ2Paid = tB2 - 3600;
+    await deliver(invoiceEvent("invoice.payment_failed", "in_z2", tZ2, { invoiceCreated: tZ2 }));
+    await deliver(invoiceEvent("invoice.payment_failed", "in_a2", tA2, { invoiceCreated: tA2 }));
+    await deliver(invoiceEvent("invoice.payment_failed", "in_b2", tB2, { invoiceCreated: tB2 }));
+    if (withdrawn) {
+      execute(`UPDATE billing_checkouts SET active_plan = NULL WHERE id = '${checkout}';`);
+    }
+    const beforeLateZ2 = await view();
+    assert.equal(beforeLateZ2.body.access, "suspended");
+    assert.deepEqual(beforeLateZ2.body.apps, []);
+    await deliver(invoiceEvent("invoice.paid", "in_z2", tZ2Paid));
+    const afterLateZ2 = await view();
+    assert.equal(afterLateZ2.body.access, "suspended");
+    assert.equal(afterLateZ2.body.dunning.code, "payment_failed_lapsed");
+    assert.deepEqual(afterLateZ2.body.active_plans, []);
+    assert.deepEqual(afterLateZ2.body.apps, []);
+    assert.deepEqual((await view(SUITE)).body.launcher, []);
+    assert.equal(cycle().first_failed_at, tZ2);
+  }
+
+  resetDunning();
+  const tB3Fail = now - 7200;
+  const tA3Paid = now - 3600;
+  const tStatus3 = now - 1800;
+  const tB3Paid = now - 60;
+  execute(`
+    INSERT INTO billing_dunning
+      (checkout_id, state, invoice_id, first_failed_at, last_failed_at, last_event_at,
+       last_event_id, attempts, recovered_at, version, request_id, invoice_created_at, floor_at)
+    VALUES ('${checkout}', 'open', 'unknown', ${tStatus3}, ${tStatus3}, ${tStatus3},
+            'reconciled', 1, NULL, 1, 'fixture-status-only', 0, 0);
+  `);
+  await deliver(invoiceEvent("invoice.paid", "in_a3", tA3Paid));
+  await deliver(invoiceEvent("invoice.payment_failed", "in_b3", tB3Fail, { invoiceCreated: tB3Fail }));
+  assert.equal(cycle().invoice_id, "in_b3");
+  assert.equal(cycle().first_failed_at, tB3Fail);
+  await deliver(invoiceEvent("invoice.paid", "in_b3", tB3Paid));
+  assert.equal(cycle().state, "recovered");
+  const recoveredF3 = await view();
+  assert.equal(recoveredF3.body.access, undefined);
+  assert.equal(recoveredF3.body.dunning, undefined);
+  assert.deepEqual(recoveredF3.body.active_plans, baseline.body.active_plans);
 }
