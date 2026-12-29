@@ -1,0 +1,18 @@
+{
+  "attempt": 1,
+  "environment": "github-hosted-ubuntu-24.04",
+  "job_identity": "job-work-131-shared-imports-r1-a1-61811aff26ba",
+  "mode": "patch",
+  "model": "gpt-6.3-astra",
+  "private_work": true,
+  "reasoning_effort": "high",
+  "ref_tag": "eng-queue-job-work-131-shared-imports-r1",
+  "repo": "TogetherWeOwn/riaklo",
+  "require_environment_measurement": true,
+  "require_isolation_checks": false,
+  "revision": "f68dfb1a87d068bc67408882f9fcb6223b3829b0",
+  "setup": "full",
+  "start_by": 1798533801,
+  "task": "job-work-131-shared-imports-r1",
+  "timeout_seconds": 3600
+}
