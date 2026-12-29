@@ -19,11 +19,10 @@ import subprocess
 import tempfile
 import time
 import tomllib
-import urllib.request
 import uuid
 
 from check_observability import check as check_observability
-from deploy_core_api import API, ROOT, WRANGLER, cloudflare
+from deploy_core_api import API, ROOT, WRANGLER, cloudflare, smoke_request
 from test_site_sweep import CF, http
 
 CLIENT = "footprint-client"
@@ -244,7 +243,7 @@ def projection(operations):
 
 def discovery_ready(origin):
     try:
-        with urllib.request.urlopen(f"{origin}/.well-known/openid-configuration", timeout=15) as response:
+        with smoke_request(f"{origin}/.well-known/openid-configuration") as response:
             return response.status == 200 and json.load(response).get("issuer") == origin
     except (OSError, ValueError):
         return False

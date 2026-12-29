@@ -62,7 +62,7 @@ tombstone. It keeps delivery metadata until the last consumer acknowledges.
 Before the erasure release, count any existing closures that still have an
 account row. The scheduled job will erase those accounts on its next runs.
 Keep publishing and live member data behind
-the production release gate and the Privacy & Legal Officer's check.
+the production release gate and [release evidence](../privacy/suite-golive-pack.md#evidence-needed-before-live-enablement).
 
 ## Drive sign-in and member-requested closure
 

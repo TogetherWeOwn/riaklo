@@ -13,10 +13,9 @@ import tempfile
 import time
 import tomllib
 import urllib.error
-import urllib.request
 import uuid
 
-from deploy_core_api import API, ROOT, WRANGLER, cloudflare, smoke
+from deploy_core_api import API, ROOT, WRANGLER, cloudflare, smoke, smoke_request
 from check_observability import check as check_observability
 
 ASSETS = API / "cost-report"
@@ -119,10 +118,10 @@ def local(config_path, workdir):
                 ["node", ROOT / "scripts/wait-for-worker.mjs", f"http://127.0.0.1:{port}/health", str(proc.pid)],
                 check=True,
             )
-            with urllib.request.urlopen(url, timeout=5) as response:
+            with smoke_request(url) as response:
                 response.read()
             first = validate(reports())
-            with urllib.request.urlopen(url, timeout=5) as response:
+            with smoke_request(url) as response:
                 response.read()
             if validate(reports()) != first:
                 raise RuntimeError("Retry changed the stored weekly report")

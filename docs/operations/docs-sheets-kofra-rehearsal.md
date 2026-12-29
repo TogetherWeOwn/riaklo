@@ -1,6 +1,6 @@
 # Docs and Sheets Kofra rehearsal
 
-**NO-GO for the Kofra gate on 2026-12-05.** Both staging grants were missing at preflight. The 20 synthetic journeys stopped before deployment. This leaves the Kofra item open for milestone 3, with Docs first and Sheets second. The lead must request the Privacy & Legal Officer’s check before either app processes live member data. [Prior beta rehearsal report PR](https://github.com/TogetherWeOwn/riaklo/pull/49)
+**NO-GO for the Kofra gate on 2026-12-05.** Both staging grants were missing at preflight. The 20 synthetic journeys stopped before deployment. This leaves the Kofra item open for milestone 3, with Docs first and Sheets second. The release PR must link [release evidence](../privacy/suite-golive-pack.md#evidence-needed-before-live-enablement) before either app processes live member data. [Prior beta rehearsal report PR](https://github.com/TogetherWeOwn/riaklo/pull/49)
 
 ## Preflight
 

@@ -17,7 +17,7 @@ import urllib.request
 import uuid
 
 from check_observability import check as check_observability
-from deploy_core_api import API, ROOT, WRANGLER, cloudflare, smoke
+from deploy_core_api import API, ROOT, WRANGLER, cloudflare, smoke, smoke_request
 
 ASSETS = API / "weekly-readout"
 MIGRATIONS = sorted((API / "migrations").glob("*.sql"))
@@ -244,11 +244,11 @@ def local(config_path, workdir, ingest, read, app):
             )
             verify_http(base, ingest, read, app)
             tick = f"{base}/cdn-cgi/local/scheduled?cron=*+*+*+*+*"
-            with urllib.request.urlopen(tick, timeout=15) as response:
+            with smoke_request(tick) as response:
                 response.read()
             first = tables(query)
             verify_stored(first["readouts"], first["counters"], read, base, app)
-            with urllib.request.urlopen(tick, timeout=15) as response:
+            with smoke_request(tick) as response:
                 response.read()
             if tables(query) != first:
                 raise RuntimeError("Retry changed the stored weekly readout or counters")
