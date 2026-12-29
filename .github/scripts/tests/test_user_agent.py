@@ -57,7 +57,8 @@ def _is_forbidden_module_name(name, *, include_bare_package=False):
         return True
     if any(name.startswith(f"{mod}.") for mod in FORBIDDEN_IMPORTS):
         return True
-    return include_bare_package and name in FORBIDDEN_SUBMODULES
+    # Scripts take public names from http_client. Its module object also holds the raw client.
+    return include_bare_package and (name in FORBIDDEN_SUBMODULES or name == "http_client")
 
 
 def _dotted_name(node):
@@ -93,7 +94,6 @@ def forbidden_http_uses(source):
     dynamic_importers = {"__import__", "import_module"}
     sys_aliases = {"sys"}
     sys_modules_aliases = set()
-    http_client_aliases = {"http_client"}
 
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
@@ -106,8 +106,6 @@ def forbidden_http_uses(source):
                     imported_packages.add(name.split(".", 1)[0])
                 if name == "sys":
                     sys_aliases.add(bound)
-                elif name == "http_client":
-                    http_client_aliases.add(bound)
         elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
             module = node.module
             if _is_forbidden_module_name(module):
@@ -135,7 +133,7 @@ def forbidden_http_uses(source):
             base_name = base.id if isinstance(base, ast.Name) else base.attr if isinstance(base, ast.Attribute) else None
             if base_name in FORBIDDEN_SUBMODULES and node.attr in FORBIDDEN_SUBMODULES[base_name]:
                 found.append(node.lineno)
-            elif isinstance(base, ast.Name) and base.id in http_client_aliases and node.attr.startswith("_"):
+            elif isinstance(base, ast.Name) and base.id == "http_client" and node.attr.startswith("_"):
                 found.append(node.lineno)
         elif isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load) and node.id in imported_packages:
             parent = parents.get(node)
@@ -353,6 +351,24 @@ def strict_loopback_server():
 
 
 class StaticHttpGuardTests(unittest.TestCase):
+    def test_scripts_import_names_from_the_client_and_never_the_module(self):
+        for binding in (
+            "import http_client",
+            "import http_client as hc",
+            "import importlib\nhc = importlib.import_module('http_client')",
+            "import sys\nhc = sys.modules['http_client']",
+        ):
+            with self.subTest(binding=binding):
+                name = "http_client" if binding == "import http_client" else "hc"
+                source = f"{binding}\nclient = {name}\nclient._urllib_request.urlopen(url)"
+                self.assertEqual(forbidden_http_uses(source), [len(binding.splitlines())])
+        self.assertEqual(forbidden_http_uses("from http_client import HTTPException, open_url\nopen_url(url)"), [])
+
+    def test_parsing_needs_an_import_that_loads_the_parser(self):
+        # A bare "import urllib" does not load urllib.parse, so the call after it can crash.
+        self.assertEqual(forbidden_http_uses("import urllib\nurllib.parse.quote(value)"), [1])
+        self.assertEqual(forbidden_http_uses("import urllib.parse\nurllib.parse.quote(value)"), [])
+
     def test_no_other_tracked_python_file_reaches_raw_http_clients(self):
         files = tracked_python_files()
         self.assertIn(".github/scripts/http_client.py", files)
@@ -364,8 +380,8 @@ class StaticHttpGuardTests(unittest.TestCase):
                     forbidden_http_uses((ROOT / rel).read_text()),
                     [],
                     f"{rel} reaches urllib.request, http.client, requests, httpx, or http_client internals. "
-                    "Send HTTP requests through open_url in .github/scripts/http_client.py so every client "
-                    "sets an explicit non-default User-Agent.",
+                    "Send HTTP requests with `from http_client import open_url`, so every client sets an explicit "
+                    "non-default User-Agent. To parse URLs, use `import urllib.parse`, not `import urllib`.",
                 )
 
     def test_guard_catches_all_six_review_misses_and_each_gets_403_offline(self):
@@ -953,6 +969,25 @@ class MovedScriptsOfflineParityTests(unittest.TestCase):
 
 
 class ScriptStartupPathTests(unittest.TestCase):
+    def test_each_script_prefers_repository_client(self):
+        shared = ROOT / ".github/scripts"
+        probe = (
+            "import inspect, runpy, sys\n"
+            "script = runpy.run_path(sys.argv[1])\n"
+            "print(inspect.getfile(script['open_url']))\n"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "http_client.py").write_text("def open_url(): pass\n")
+            for name in ("paid_smoke.py", "reapply-erasures.py", "stripe-test-catalog.py"):
+                for path in (tmp, os.pathsep.join((tmp, str(shared)))):
+                    with self.subTest(script=name, pythonpath=path):
+                        result = subprocess.run(
+                            [sys.executable, "-B", "-c", probe, str(SCRIPTS / name)],
+                            cwd=tmp, env={"PYTHONPATH": path}, capture_output=True, text=True,
+                        )
+                        self.assertEqual(result.returncode, 0, result.stderr)
+                        self.assertEqual(Path(result.stdout.strip()).resolve(), shared / "http_client.py")
+
     def test_scripts_start_without_pythonpath_including_sparse_checkout(self):
         clean_env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
         with tempfile.TemporaryDirectory() as tmp:
