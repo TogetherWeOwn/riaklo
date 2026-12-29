@@ -48,6 +48,18 @@ test('documents reuse the framework script nonce and only allow exact HTTPS form
   assert.ok(!headers.has('etag'));
 });
 
+test('an app can allow WebAssembly but no other script source', () => {
+  for (const [sources, allowed] of [["'self' 'wasm-unsafe-eval' 'unsafe-eval' https://scripts.example.test", true], ["'self'", false]]) {
+    const headers = new Headers({
+      'content-type': 'text/html', 'content-security-policy': `script-src ${sources} 'nonce-c3Ny'`
+    });
+    secureResponse(headers);
+    const scripts = headers.get('content-security-policy').split('; ').find((part) => part.startsWith('script-src '));
+    assert.equal(scripts, "script-src 'nonce-c3Ny' 'strict-dynamic' 'self' https://static.cloudflareinsights.com"
+      + (allowed ? " 'wasm-unsafe-eval'" : ''));
+  }
+});
+
 test('rate limiting uses the Cloudflare address or the shared fallback and rejects on unavailable bindings', async () => {
   for (const [headers, expectedKey, permitted] of [
     [{ 'CF-Connecting-IP': '192.0.2.1', 'x-forwarded-for': '192.0.2.2' }, 'support:192.0.2.1', true],

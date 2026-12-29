@@ -1,5 +1,5 @@
 use serde::{Deserialize, Serialize};
-use worker::{wasm_bindgen::JsValue, D1Database, D1PreparedStatement, Result};
+use worker::{wasm_bindgen::JsValue, D1Database, D1PreparedStatement, D1Result, Result};
 
 use super::invites::Invited;
 use super::mail::MailSession;
@@ -789,9 +789,11 @@ impl Store {
             .map(|row| (row.sub, row.delete_after)))
     }
 
-    pub async fn prune(&self) -> Result<()> {
+    /// Returns how many undelivered Mail logout events reached their discard time.
+    pub async fn prune(&self) -> Result<u32> {
         let time = now();
-        self.0
+        let results = self
+            .0
             .batch(vec![
                 self.statement(
                     "INSERT INTO account_closures (id, sub, closed_at)
@@ -850,14 +852,12 @@ impl Store {
                     &[epoch(time)],
                 )?,
             ])
-            .await?
-            .into_iter()
-            .try_for_each(|result| {
-                result
-                    .success()
-                    .then_some(())
-                    .ok_or_else(|| "prune failed".into())
-            })
+            .await?;
+        if !results.iter().all(D1Result::success) {
+            return Err("prune failed".into());
+        }
+        let expired = results.last().map(D1Result::meta).transpose()?.flatten();
+        Ok(expired.and_then(|meta| meta.changes).unwrap_or(0) as u32)
     }
 }
 
