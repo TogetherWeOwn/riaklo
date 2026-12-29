@@ -19,8 +19,9 @@ STRIPE_VERSION = "2025-02-24.acacia"
 USER_AGENT = "SuitePaidSmoke/1.0"
 
 _SHARED_SCRIPTS = str(ROOT / ".github/scripts")
-if _SHARED_SCRIPTS not in sys.path:
-    sys.path.append(_SHARED_SCRIPTS)
+if _SHARED_SCRIPTS in sys.path:
+    sys.path.remove(_SHARED_SCRIPTS)
+sys.path.insert(0, _SHARED_SCRIPTS)
 
 from http_client import open_url
 
