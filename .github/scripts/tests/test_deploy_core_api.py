@@ -24,7 +24,7 @@ FAKE = Path(__file__).with_name("fake_cloudflare.py")
 ABSENT = object()
 FILES = ("scripts/release-deploy.sh", "scripts/deploy-web.sh", "wrangler.toml", "workers/api/wrangler.toml",
          ".github/wasm-budget.json", ".github/scripts/deploy_core_api.py", ".github/scripts/release_state.py",
-         ".github/scripts/release_preflight.py", ".github/scripts/test_site_sweep.py",
+         ".github/scripts/release_preflight.py", ".github/scripts/http_client.py", ".github/scripts/test_site_sweep.py",
          ".github/scripts/wasm_budget.py")
 WEB, API = "riaklo-core-web", "riaklo-core-api"
 SITE = "site.example.test"
@@ -156,15 +156,15 @@ class HostnameRequestTest(unittest.TestCase):
     def test_asks_for_a_free_hostname_without_permission_to_replace_anything(self):
         sent = []
 
-        def transport(request, timeout):
-            sent.append((request.get_method(), request.full_url, json.loads(request.data)))
+        def transport(url, *, method, data, **_):
+            sent.append((method, url, json.loads(data)))
             response = io.BytesIO(b'{"success": true, "result": null}')
             response.status = 200
             return response
 
         target = release.release_state.Target("web-worker", "site.example.test", "CLOUDFLARE_API_TOKEN")
         env = {"CLOUDFLARE_API_TOKEN": "t", "CLOUDFLARE_ACCOUNT_ID": "a"}
-        with mock.patch("urllib.request.urlopen", transport), mock.patch.dict(os.environ, env):
+        with mock.patch("test_site_sweep.open_url", transport), mock.patch.dict(os.environ, env):
             release.attach(target)
         self.assertEqual(sent, [(
             "PUT", "https://api.cloudflare.com/client/v4/accounts/a/workers/scripts/web-worker/domains/records",

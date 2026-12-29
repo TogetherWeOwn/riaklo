@@ -2,38 +2,51 @@
 """Verify or provision the Milestone 3 catalog in the Stripe sandbox."""
 
 import argparse
-from http.client import HTTPSConnection
 import json
 import os
 from pathlib import Path
 import re
+import sys
+from urllib.error import HTTPError
 from urllib.parse import urlencode
 
-CATALOG = Path(__file__).resolve().parents[1] / "crates/core/tests/fixtures/billing-test-mode.json"
+ROOT = Path(__file__).resolve().parents[1]
+_SHARED_SCRIPTS = str(ROOT / ".github/scripts")
+if _SHARED_SCRIPTS not in sys.path:
+    sys.path.append(_SHARED_SCRIPTS)
+
+from http_client import open_url
+
+CATALOG = ROOT / "crates/core/tests/fixtures/billing-test-mode.json"
 PREFIX = "suite_catalog_v2_"
 STRIPE_VERSION = "2025-02-24.acacia"
+USER_AGENT = "Riaklo-Stripe-Test-Catalog/1.0"
 MICROUSD_PER_CENT = 10_000
 
 
 def stripe(secret, path, form=None):
     headers = {"Authorization": f"Bearer {secret}", "Stripe-Version": STRIPE_VERSION}
+    data = None
     if form is not None:
         headers["Content-Type"] = "application/x-www-form-urlencoded"
         headers["Idempotency-Key"] = form["lookup_key"]
-    connection = HTTPSConnection("api.stripe.com", timeout=20)
+        data = urlencode(form).encode()
     try:
-        connection.request(
-            "GET" if form is None else "POST",
-            f"/v1/{path}",
-            None if form is None else urlencode(form),
-            headers,
-        )
-        response = connection.getresponse()
-        if response.status != 200:
-            raise SystemExit(f"Stripe sandbox request failed (HTTP {response.status}).")
-        return json.load(response)
-    finally:
-        connection.close()
+        with open_url(
+            f"https://api.stripe.com/v1/{path}",
+            user_agent=USER_AGENT,
+            method="GET" if form is None else "POST",
+            data=data,
+            headers=headers,
+            timeout=20,
+            follow_redirects=False,
+        ) as response:
+            if response.status != 200:
+                raise SystemExit(f"Stripe sandbox request failed (HTTP {response.status}).")
+            return json.load(response)
+    except HTTPError as error:
+        with error:
+            raise SystemExit(f"Stripe sandbox request failed (HTTP {error.code}).") from None
 
 
 def catalog_prices(catalog, app_name):

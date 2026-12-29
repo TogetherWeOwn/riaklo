@@ -96,7 +96,7 @@ class ReapplyErasures(unittest.TestCase):
             receipts.write_text(json.dumps({"target_database": TARGET,
                                             "deletions": [{"table": "accounts", "key": {"sub": SUB}}]}))
             env = {"CLOUDFLARE_ACCOUNT_ID": "a" * 32, "CLOUDFLARE_API_TOKEN": "provider-secret"}
-            with mock.patch.dict(os.environ, env), mock.patch.object(recovery, "urlopen", side_effect=provider_error):
+            with mock.patch.dict(os.environ, env), mock.patch.object(recovery, "open_url", side_effect=provider_error):
                 message = recovery.run(["verify-deleted", "--target-db", TARGET, "--manifest", str(receipts)])
         self.assertIn("URLError", message)
         for private in (SUB, ID, "provider-secret"):

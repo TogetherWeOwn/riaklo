@@ -24,7 +24,6 @@ platform-reported figure from the Worker upload API as printed by Wrangler.
 import argparse
 from contextlib import contextmanager
 import gzip
-import http.client
 import json
 import math
 import os
@@ -39,13 +38,13 @@ import tempfile
 import time
 import urllib.error
 import urllib.parse
-import urllib.request
 import uuid
 
 from deploy_core_api import API, WRANGLER, cloudflare
 from footprint import (
     insights, invocation_stats, journeys, note, seed_sql, signing_key, site_config,
 )
+from http_client import HTTPException, open_url
 from load_ceiling import RATE_LIMIT
 
 KEY_PREFIX = "wasmsize"
@@ -138,14 +137,20 @@ def wasm_site_config(worker_dir, key, origin, sha, marker=None):
 
 
 def http_get(url, context=None, timeout=20):
-    request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT, "Cache-Control": "no-cache"})
     started = time.perf_counter()
     try:
-        with urllib.request.urlopen(request, timeout=timeout, context=context) as response:
+        with open_url(
+            url,
+            user_agent=USER_AGENT,
+            headers={"Cache-Control": "no-cache"},
+            timeout=timeout,
+            context=context,
+        ) as response:
             status, body = response.status, response.read(65536)
     except urllib.error.HTTPError as error:
-        status, body = error.code, error.read(65536)
-    except (OSError, ValueError, http.client.HTTPException):
+        with error:
+            status, body = error.code, error.read(65536)
+    except (OSError, ValueError, HTTPException):
         return None, "", time.perf_counter() - started
     return status, body.decode(errors="replace"), time.perf_counter() - started
 

@@ -1,5 +1,4 @@
 from datetime import datetime, timedelta
-from http.client import IncompleteRead
 import json
 import os
 import re
@@ -140,6 +139,7 @@ def broken(world, service, when):
     if kind == "timeout":
         raise TimeoutError("read timed out")
     if kind == "cut":
+        from http_client import IncompleteRead  # the copy that the script under test loaded
         raise IncompleteRead(b"{}", 10)
     if kind.isdigit() or kind == "envelope":
         return (int(kind), {}) if kind.isdigit() else (200, ["not an envelope"])

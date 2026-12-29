@@ -3,7 +3,6 @@
 import argparse
 from dataclasses import asdict
 from datetime import datetime
-from http.client import HTTPException, IncompleteRead
 import json
 import os
 from pathlib import Path
@@ -14,9 +13,9 @@ import time
 import tomllib
 import urllib.error
 import urllib.parse
-import urllib.request
 import uuid
 
+from http_client import HTTPException, IncompleteRead, open_url
 import release_state
 from release_preflight import check_production_flags, legal_mode, release_vars
 from release_state import named
@@ -644,8 +643,7 @@ def deploy(config, database_id, *, token=None, dry_run=False, before_upload=lamb
 
 
 def smoke_request(url):
-    request = urllib.request.Request(url, headers={"User-Agent": "Core-API-Release/1.0"})
-    return urllib.request.urlopen(request, timeout=10)
+    return open_url(url, user_agent="Core-API-Release/1.0", timeout=10)
 
 
 def smoke(url, sha, attempts=12):
