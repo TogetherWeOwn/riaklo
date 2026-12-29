@@ -1,0 +1,51 @@
+name: Build two API Workers
+description: >-
+  Check out two commits into before/ and after/, install each one's Worker
+  dependencies and build both API Workers. Check out .github/actions first.
+inputs:
+  before:
+    description: Full commit SHA of the baseline build
+    required: true
+  after:
+    description: Full commit SHA of the changed build
+    required: true
+runs:
+  using: composite
+  steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        ref: ${{ inputs.after }}
+        path: after
+        persist-credentials: false
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        ref: ${{ inputs.before }}
+        path: before
+        persist-credentials: false
+    - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      with:
+        node-version: '24'
+        package-manager-cache: false
+    - name: Set up Rust
+      shell: bash
+      run: rustup toolchain install stable --profile minimal --target wasm32-unknown-unknown
+    - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      with:
+        key: worker-build-0.9.0
+        workspaces: |
+          after -> target
+          before -> target
+        save-if: 'false'
+    - name: Install Worker build tool
+      shell: bash
+      run: |
+        if ! command -v worker-build >/dev/null || [[ "$(worker-build --version)" != 0.9.0 ]]; then
+          cargo +stable install worker-build --version 0.9.0 --locked
+        fi
+    - name: Install each tree's Worker dependencies and build it
+      shell: bash
+      run: |
+        for side in before after; do
+          npm ci --prefix "$side/workers/api" --ignore-scripts --no-audit --no-fund
+          (cd "$side/workers/api" && worker-build --release . --locked)
+        done

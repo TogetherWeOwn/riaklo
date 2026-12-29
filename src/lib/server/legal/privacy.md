@@ -3,7 +3,7 @@
 — Effective {LEGAL_EFFECTIVE_DATE}
 
 ## 1. Who we are
-{APP_NAME} (riaklo.com, account.riaklo.com, drive.riaklo.com, docs.riaklo.com and sheets.riaklo.com) is run by TWO Gaming LLC, a Texas limited liability company, 709 Stewart St, Killeen, TX 76541, USA ("{APP_NAME}", "we"). We are responsible (the "controller") for the personal data described here. For privacy questions and requests, email {PRIVACY_EMAIL}.
+{APP_NAME} (riaklo.com, account.riaklo.com, drive.riaklo.com, docs.riaklo.com and sheets.riaklo.com) is run by TWO Gaming LLC, a Texas limited liability company ("{APP_NAME}", "we"). We are responsible (the "controller") for the personal data described here. For privacy questions and requests, email {PRIVACY_EMAIL}.
 
 **Early access (beta).** {APP_NAME} is in an invite-only beta. Features are still changing, and during the beta {APP_NAME} is for personal use only.
 

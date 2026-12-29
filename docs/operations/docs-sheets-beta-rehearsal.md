@@ -1,6 +1,6 @@
 # Docs and Sheets member beta rehearsal
 
-**Release decision — NO-GO for member admission.** The synthetic cohort exercised the shared-account journey on disposable workers.dev sites. Storage calls used the pinned shared S3 client against a lane-local S3 fixture. The baseline Docs build failed the cross-member 403 check; Docs PR #26 fixed it on its reviewed head, but the merged Docs build has not been re-run. Member admission still requires that re-run and save, export and purge proof with a scoped Kofra customer grant on the current builds. Privacy & Legal Officer clearance is required before either app processes live member data.
+**Release decision — NO-GO for member admission.** The synthetic cohort exercised the shared-account journey on disposable workers.dev sites. Storage calls used the pinned shared S3 client against a lane-local S3 fixture. The baseline Docs build failed the cross-member 403 check; Docs PR #26 fixed it on its reviewed head, but the merged Docs build has not been re-run. Member admission still requires that re-run and save, export and purge proof with a scoped Kofra customer grant on the current builds. The release PR must link [release evidence](../privacy/suite-golive-pack.md#evidence-needed-before-live-enablement) before either app processes live member data.
 
 ## Candidates
 
@@ -78,4 +78,4 @@ Stripe sandbox readback showed 16 completed and two expired Checkout sessions, 1
 
 ## Launch gate
 
-Re-run the cross-member 403 check on the merged Docs build `c31b89000cbf7c07ce1025ec356a265f23cad43e` or later. Run the current release builds against fresh lane-scoped Kofra customer grants and verify provider-backed save, export and purge, including latency and empty prefix readback. The 05:51 UTC smoke-level prod rehearsal (no member journeys; production flags stayed off) and earlier Kofra durability evidence cover different candidates. The Privacy & Legal Officer's clearance remains a pre-live requirement.
+Re-run the cross-member 403 check on the merged Docs build `c31b89000cbf7c07ce1025ec356a265f23cad43e` or later. Run the current release builds against fresh lane-scoped Kofra customer grants and verify provider-backed save, export and purge, including latency and empty prefix readback. The 05:51 UTC smoke-level prod rehearsal (no member journeys; production flags stayed off) and earlier Kofra durability evidence cover different candidates. Going live also requires [release evidence](../privacy/suite-golive-pack.md#evidence-needed-before-live-enablement).
