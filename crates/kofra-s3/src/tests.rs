@@ -24,10 +24,11 @@ impl Transport for Mock {
         assert_eq!(request.method(), expected.method);
         assert_eq!(request.uri().path_and_query().unwrap(), expected.path);
         assert!(request.headers()[header::AUTHORIZATION].is_sensitive());
+        assert_eq!(request.headers()[header::CACHE_CONTROL], "no-store");
         assert!(request.headers()[header::AUTHORIZATION]
             .to_str()
             .unwrap()
-            .contains("/us-east-1/s3/aws4_request"));
+            .contains("/us-east-1/s3/aws4_request, SignedHeaders=cache-control;"));
         assert_eq!(request.headers()["x-amz-date"].as_bytes().len(), 16);
         assert_eq!(
             request.headers()["x-amz-content-sha256"].as_bytes().len(),
@@ -108,6 +109,7 @@ fn presigns_encoded_path_and_port_without_sending_a_request() {
             KEY,
             Duration::from_secs(86_400),
             UNIX_EPOCH + Duration::from_secs(1_369_353_600),
+            None,
         )
         .unwrap();
     assert_eq!(url.path(), PATH);
@@ -123,6 +125,11 @@ fn presigns_encoded_path_and_port_without_sending_a_request() {
     assert!(client
         .presign_get(BUCKET, KEY, Duration::from_secs(1))
         .is_ok());
+    let download = client
+        .presign_get_no_store(BUCKET, KEY, Duration::from_secs(1))
+        .unwrap();
+    let query: std::collections::BTreeMap<_, _> = download.query_pairs().collect();
+    assert_eq!(query["X-Amz-SignedHeaders"], "cache-control;host");
     for expiry in [
         Duration::ZERO,
         Duration::from_millis(1500),
