@@ -33,11 +33,10 @@ git log "${base:?}..HEAD" -- \
 ## Run the checks
 
 1. Run the pstack `/statechart` skill on the TLA+ spec in `.agents/skills/verify-dunning/model/DunningCycle.tla`, using `.agents/skills/verify-dunning/model/DunningCycle.cfg` and `.agents/skills/verify-dunning/model/DunningCycle.view.mjs`. Write output to a scratch directory outside the checkout.
-2. Run the offline Rust state-space and multi-plan checks and the local SQLite permutation fixture through `t3-route`:
+2. Run the offline Rust state-space and multi-plan checks and the local SQLite permutation fixture from the repository root in an approved test environment.
 
 ```sh
-t3-route run dunning-verify --task dunning-verify -- bash -c \
-	'cargo test --workspace --locked -- billing::dunning && node --test workers/api/tests/dunning-store.test.mjs'
+cargo test --workspace --locked -- billing::dunning && node --test workers/api/tests/dunning-store.test.mjs
 ```
 
 3. For Worker integration changes, rebuild `workers/api` with `worker-build --release . --locked`, run `python3 -B .github/scripts/wasm_budget.py check`, and run the offline local `workerd` journey test `WRANGLER_SEND_METRICS=false node --test --test-name-pattern "failed-renewal" tests/auth.test.mjs` inside `workers/api`.
@@ -51,7 +50,7 @@ t3-route run dunning-verify --task dunning-verify -- bash -c \
 ## Update after intended changes
 
 1. Update `DunningCycle.tla` so each action matches one atomic `Cycle` transition and each invariant states the intended promise.
-2. Re-run `/statechart` and the `t3-route` Rust and SQLite checks.
+2. Re-run `/statechart` and the Rust and SQLite checks.
 3. Introduce a scratch regression in `crates/core/src/billing/dunning.rs`, confirm the checks catch it, and revert the scratch edit.
 4. Commit the updated files under `.agents/skills/verify-dunning/` with or after the covered code change once both match, so the drift check advances to that commit on `main` even after a squash merge. Use `/maintain-formal-verification-skill` to reconcile drift after merges that skipped this check.
 
