@@ -265,40 +265,48 @@ test("K7-shaped client signs in, observes a verified email update and is invalid
   assert.equal(retried.sid, secondSid);
   assert.equal(retried.jti, failed, "logout retries preserve the event identity");
 
-  const expiring = token();
-  const hash = digest(expiring);
-  const issued = Math.floor(Date.now() / 1000);
-  await sql(`INSERT INTO auth_sessions VALUES ('${hash}', '${subject}', ${issued}, ${issued + 7200});`);
-  const third = await exchange(await core(`/authorize?${authorization()}`, { headers: cookie("session", expiring) }));
-  const thirdSid = claimsOf(third.id_token).sid;
-  assert.equal((await rp("/open", { method: "POST", body: third.id_token })).status, 204);
-  const recheckExpiry = async () => (await rp(`/recheck?sid=${thirdSid}`)).json();
-  assert.equal((await recheckExpiry()).sid, thirdSid);
+  async function checkNaturalExpiry() {
+    const expiring = token();
+    const hash = digest(expiring);
+    const issued = Math.floor(Date.now() / 1000);
+    await sql(`INSERT INTO auth_sessions VALUES ('${hash}', '${subject}', ${issued}, ${issued + 7200});`);
+    const third = await exchange(await core(`/authorize?${authorization()}`, { headers: cookie("session", expiring) }));
+    const thirdSid = claimsOf(third.id_token).sid;
+    assert.equal((await rp("/open", { method: "POST", body: third.id_token })).status, 204);
+    const recheckExpiry = async () => (await rp(`/recheck?sid=${thirdSid}`)).json();
+    assert.equal((await recheckExpiry()).sid, thirdSid);
 
-  const [{ results: [{ expires_at: expiresAt }] }] = await sql(
-    `UPDATE auth_sessions SET expires_at = unixepoch() + 2 WHERE token_hash = '${hash}' RETURNING expires_at;`,
-  );
-  const readExpiryState = async () => {
-    const [{ results: [state] }] = await sql(`
-      SELECT EXISTS(SELECT 1 FROM auth_sessions WHERE token_hash = '${hash}') AS session_exists,
-             EXISTS(SELECT 1 FROM mail_logout_events WHERE sid = '${thirdSid}') AS logout_queued;`);
-    return state;
-  };
-  await delay(Math.max(0, expiresAt * 1000 - Date.now()) + 1000);
-  const beforePrune = await recheckExpiry();
-  // The local scheduler only runs when called. Hosted cron may already have pruned the row.
-  if (env.retry) {
-    assert.equal((await readExpiryState()).session_exists, 1, "the expired session still exists before pruning");
+    const [{ results: [{ expires_at: expiresAt }] }] = await sql(
+      `UPDATE auth_sessions SET expires_at = unixepoch() + 2 WHERE token_hash = '${hash}' RETURNING expires_at;`,
+    );
+    const readExpiryState = async () => {
+      const [{ results: [state] }] = await sql(`
+        SELECT unixepoch() > ${expiresAt} AS expired,
+               EXISTS(SELECT 1 FROM auth_sessions WHERE token_hash = '${hash}') AS session_exists,
+               EXISTS(SELECT 1 FROM mail_logout_events WHERE sid = '${thirdSid}') AS logout_queued;`);
+      return state;
+    };
+    await waitForReceipt(async () => (await readExpiryState()).expired,
+      "D1 time did not advance past the synthetic session expiry", 10_000, env.retry ? 100 : 1000);
+    assert.equal(await recheckExpiry(), null, "the cached session fails recheck as soon as it expires");
+    const stillStored = (await readExpiryState()).session_exists === 1;
+    await env.retry?.();
+    const expiryState = await waitForReceipt(async () => {
+      const state = await readExpiryState();
+      return state.session_exists ? null : state;
+    }, "The scheduler did not prune the expired synthetic session", env.retry ? 10_000 : 150_000, env.retry ? 100 : 5000);
+    assert.equal(expiryState.logout_queued, 0, "natural expiry does not queue a logout");
+    assert.equal(await recheckExpiry(), null, "the cached session still fails recheck after pruning");
+    assert.equal(await (await rp(`/receipt?sid=${thirdSid}`)).json(), null, "natural expiry does not deliver a logout");
+    return stillStored;
   }
-  assert.equal(beforePrune, null, "the cached session fails recheck as soon as it expires");
-  await env.retry?.();
-  const expiryState = await waitForReceipt(async () => {
-    const state = await readExpiryState();
-    return state.session_exists ? null : state;
-  }, "The scheduler did not prune the expired synthetic session", env.retry ? 10_000 : 150_000, env.retry ? 100 : 5000);
-  assert.equal(expiryState.logout_queued, 0, "natural expiry does not queue a logout");
-  assert.equal(await recheckExpiry(), null, "the cached session still fails recheck after pruning");
-  assert.equal(await (await rp(`/receipt?sid=${thirdSid}`)).json(), null, "natural expiry does not deliver a logout");
+
+  let checkedBeforePrune = await checkNaturalExpiry();
+  // Hosted cron can win the race with recheck. Repeat with a fresh session if it did.
+  if (!checkedBeforePrune && !env.retry) {
+    checkedBeforePrune = await checkNaturalExpiry();
+  }
+  assert.ok(checkedBeforePrune, "the expired session still exists when its cached profile fails recheck");
 });
 
 test("operators see failed and expired logout deliveries as counts without member data", {
