@@ -1,0 +1,5 @@
+# Synthetic RUM tokens and the Worker test webhook secret.
+06ec4a4337daf4177b9f894f08e215f5a52ff414:scripts/observability.test.mjs:generic-api-key:9
+06ec4a4337daf4177b9f894f08e215f5a52ff414:workers/api/tests/auth.test.mjs:generic-api-key:19
+0e562f7861527c6d8367480d4844feb71bdd3170:workers/api/tests/worker-harness.mjs:generic-api-key:17
+905d9394fef152d3c1159c5c18386c8c60a71052:workers/api/tests/worker-harness.mjs:generic-api-key:17

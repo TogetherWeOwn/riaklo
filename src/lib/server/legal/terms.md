@@ -88,4 +88,4 @@ These Terms are governed by the laws of the State of Texas and applicable United
 ## 14. General
 Neither side is responsible for delays caused by events beyond its reasonable control. You may not transfer this agreement without our consent. We may transfer it to a company that takes over {APP_NAME}, and we will tell you if we do. If part of these Terms is invalid, the rest still applies. Not enforcing a right is not giving it up.
 
-**Notices.** We send notices to the email address on your account. Send notices to us, including formal legal notices, at {SUPPORT_EMAIL}.
+**Notices.** We send notices to the email address on your account. Send notices under these Terms to {SUPPORT_EMAIL}, unless these Terms specify another method. Service of process is governed by applicable law.

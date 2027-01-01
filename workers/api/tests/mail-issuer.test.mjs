@@ -63,6 +63,7 @@ async function local(t, enabled = true, paidBilling = true) {
   return {
     issuer: localIssuer, client: localClient, testKey, updaterKey, sql,
     issuerFetch: account.fetch, clientFetch: client.fetch,
+    logs: () => harness.getLogs(), clearLogs: () => harness.clearLogs(),
     retry: () => account.scheduled({ cron: "* * * * *", scheduledTime: new Date() }),
   };
 }
@@ -98,9 +99,9 @@ function hosted() {
   assert.match(sha, /^[0-9a-f]{40}$/);
   return {
     issuer, client, testKey, updaterKey, sha, issuerFetch: fetch, clientFetch: fetch,
-    sql: (statement) => execFileSync("./node_modules/.bin/wrangler", [
-      "d1", "execute", "ACCOUNTS_DB", "--remote", "--config", config, "--command", statement,
-    ], { stdio: ["ignore", "ignore", "inherit"] }),
+    sql: (statement) => JSON.parse(execFileSync("./node_modules/.bin/wrangler", [
+      "d1", "execute", "ACCOUNTS_DB", "--remote", "--config", config, "--command", statement, "--json",
+    ], { encoding: "utf8", stdio: ["ignore", "pipe", "inherit"] })),
   };
 }
 
@@ -109,17 +110,17 @@ const setCookie = (response, key) => response.headers.getSetCookie().find((value
   value.startsWith(`__Host-${key}=`)).split(";", 1)[0].split("=")[1];
 const claimsOf = (jwt) => JSON.parse(Buffer.from(jwt.split(".")[1], "base64url"));
 
-async function waitForReceipt(read, message, timeout = 10_000) {
+async function waitForReceipt(read, message, timeout = 10_000, interval = timeout > 10_000 ? 1000 : 100) {
   const until = Date.now() + timeout;
   do {
     const receipt = await read();
     if (receipt) return receipt;
-    await delay(timeout > 10_000 ? 1000 : 100);
+    await delay(interval);
   } while (Date.now() < until);
   assert.fail(message);
 }
 
-test("K7-shaped client signs in, observes a verified email update and is invalidated on revoke", { timeout: 240_000 }, async (t) => {
+test("K7-shaped client signs in, observes a verified email update and is invalidated on revoke", { timeout: 360_000 }, async (t) => {
   const env = process.env.MAIL_TEST_ISSUER ? hosted() : await local(t);
   const { issuer, client, sql, testKey } = env;
   const core = (path, init) => env.issuerFetch(issuer + path, { redirect: "manual", ...init });
@@ -264,18 +265,122 @@ test("K7-shaped client signs in, observes a verified email update and is invalid
   assert.equal(retried.sid, secondSid);
   assert.equal(retried.jti, failed, "logout retries preserve the event identity");
 
-  if (env.retry) {
+  async function checkNaturalExpiry() {
     const expiring = token();
     const hash = digest(expiring);
-    await sql(`INSERT INTO auth_sessions VALUES ('${hash}', '${subject}', ${start}, ${start + 7200});`);
+    const issued = Math.floor(Date.now() / 1000);
+    await sql(`INSERT INTO auth_sessions VALUES ('${hash}', '${subject}', ${issued}, ${issued + 7200});`);
     const third = await exchange(await core(`/authorize?${authorization()}`, { headers: cookie("session", expiring) }));
     const thirdSid = claimsOf(third.id_token).sid;
-    await sql(`UPDATE auth_sessions SET expires_at = 0 WHERE token_hash = '${hash}';`);
-    await env.retry();
-    assert.equal(await (await rp(`/check?sid=${thirdSid}&sub=${subject}`)).json(), null);
-    assert.equal(await (await rp(`/receipt?sid=${thirdSid}`)).json(), null,
-      "natural expiry leaves capacity for explicit revocations");
+    assert.equal((await rp("/open", { method: "POST", body: third.id_token })).status, 204);
+    const recheckExpiry = async () => (await rp(`/recheck?sid=${thirdSid}`)).json();
+    assert.equal((await recheckExpiry()).sid, thirdSid);
+
+    const [{ results: [{ expires_at: expiresAt }] }] = await sql(
+      `UPDATE auth_sessions SET expires_at = unixepoch() + 2 WHERE token_hash = '${hash}' RETURNING expires_at;`,
+    );
+    const readExpiryState = async () => {
+      const [{ results: [state] }] = await sql(`
+        SELECT unixepoch() > ${expiresAt} AS expired,
+               EXISTS(SELECT 1 FROM auth_sessions WHERE token_hash = '${hash}') AS session_exists,
+               EXISTS(SELECT 1 FROM mail_logout_events WHERE sid = '${thirdSid}') AS logout_queued;`);
+      return state;
+    };
+    await waitForReceipt(async () => (await readExpiryState()).expired,
+      "D1 time did not advance past the synthetic session expiry", 10_000, env.retry ? 100 : 1000);
+    assert.equal(await recheckExpiry(), null, "the cached session fails recheck as soon as it expires");
+    const stillStored = (await readExpiryState()).session_exists === 1;
+    await env.retry?.();
+    const expiryState = await waitForReceipt(async () => {
+      const state = await readExpiryState();
+      return state.session_exists ? null : state;
+    }, "The scheduler did not prune the expired synthetic session", env.retry ? 10_000 : 150_000, env.retry ? 100 : 5000);
+    assert.equal(expiryState.logout_queued, 0, "natural expiry does not queue a logout");
+    assert.equal(await recheckExpiry(), null, "the cached session still fails recheck after pruning");
+    assert.equal(await (await rp(`/receipt?sid=${thirdSid}`)).json(), null, "natural expiry does not deliver a logout");
+    return stillStored;
   }
+
+  let checkedBeforePrune = await checkNaturalExpiry();
+  // Hosted cron can win the race with recheck. Repeat with a fresh session if it did.
+  if (!checkedBeforePrune && !env.retry) {
+    checkedBeforePrune = await checkNaturalExpiry();
+  }
+  assert.ok(checkedBeforePrune, "the expired session still exists when its cached profile fails recheck");
+});
+
+test("operators see failed and expired logout deliveries as counts without member data", {
+  timeout: 90_000, skip: Boolean(process.env.MAIL_TEST_ISSUER),
+}, async (t) => {
+  const env = await local(t);
+  const events = (count, discardAt) => Array.from({ length: count }, () => (
+    { sid: randomBytes(16).toString("hex"), sub: token(), discardAt }));
+  const queue = (rows) => env.sql(rows.map(({ sid, sub, discardAt }) =>
+    `INSERT INTO mail_logout_events (sid, sub, next_attempt_at, discard_at) VALUES ('${sid}', '${sub}', 0, ${discardAt});`).join("\n"));
+  const pause = async (sid, paused) => assert.equal((await env.clientFetch(
+    `${env.client}/pause?sid=${sid}&paused=${paused}`, { headers: { Authorization: `Bearer ${env.testKey}` } })).status, 204);
+  const reports = () => env.logs().filter(({ message }) => message.includes("Mail logout delivery incomplete"));
+  const settledReports = async () => {
+    await waitForReceipt(() => reports().length > 0, "No delivery report was logged");
+    await delay(500);
+    return reports().map(({ level, message }) => {
+      const [, requestId] = message.match(/requestId: '([a-f0-9]{32})'/);
+      const count = (field) => Number(message.match(new RegExp(`${field}: (\\d+)`))[1]);
+      return { level, requestId, failed: count("failed_attempts"), expired: count("expired_events") };
+    });
+  };
+  const assertPrivate = (values) => {
+    const written = JSON.stringify(env.logs());
+    for (const value of values) assert.equal(written.includes(value), false, `A log line contains ${value}`);
+    assert.doesNotMatch(written, /eyJ|logout_token|@example\.test/);
+  };
+  const farFuture = 2 ** 32;
+
+  const failing = events(18, farFuture);
+  const delivered = events(1, farFuture);
+  const expired = events(2, 1);
+  await Promise.all(failing.map(({ sid }) => pause(sid, true)));
+  await queue([...failing, ...delivered, ...expired]);
+  env.clearLogs();
+  await env.retry();
+  const [mixed, ...extra] = await settledReports();
+  assert.deepEqual(extra, [], "one scheduled run writes one report across its batches");
+  assert.deepEqual([mixed.level, mixed.failed, mixed.expired], ["error", 18, 2]);
+  const members = [...failing, ...delivered, ...expired].flatMap(({ sid, sub }) => [sid, sub]);
+  assertPrivate(members);
+
+  await env.sql("UPDATE mail_logout_events SET next_attempt_at = 0;");
+  env.clearLogs();
+  await env.retry();
+  const [retried] = await settledReports();
+  assert.deepEqual([retried.level, retried.failed, retried.expired], ["warn", 18, 0]);
+  assert.notEqual(retried.requestId, mixed.requestId);
+
+  await Promise.all(failing.map(({ sid }) => pause(sid, false)));
+  await env.sql("UPDATE mail_logout_events SET next_attempt_at = 0;");
+  env.clearLogs();
+  await env.retry();
+  await delay(500);
+  assert.deepEqual(reports(), [], "a run that delivers everything stays quiet");
+
+  const session = token();
+  const [{ sid, sub }] = events(1);
+  const start = Math.floor(Date.now() / 1000);
+  await env.sql(`INSERT INTO accounts VALUES ('${sub}', '${initialEmail}', ${start});
+    INSERT INTO auth_sessions VALUES ('${digest(session)}', '${sub}', ${start}, ${start + 7200});
+    INSERT INTO session_details (session_hash, id, last_seen_at) VALUES ('${digest(session)}', '${sid}', ${start});
+    INSERT INTO mail_sessions VALUES ('${digest(session)}');`);
+  await pause(sid, true);
+  env.clearLogs();
+  const query = "query-sentinel";
+  const response = await env.issuerFetch(`${env.issuer}/logout?hint=${query}`, {
+    method: "POST", body: new URLSearchParams(), headers: { Origin: env.issuer, ...cookie("session", session) },
+  });
+  assert.equal(response.status, 200);
+  assert.deepEqual(await settledReports(), [
+    { level: "warn", requestId: response.headers.get("x-request-id"), failed: 1, expired: 0 },
+  ]);
+  assertPrivate([sid, sub, session, digest(session), query]);
 });
 
 test("Mail registration and private session checks require the flag", { timeout: 90_000, skip: Boolean(process.env.MAIL_TEST_ISSUER) }, async (t) => {

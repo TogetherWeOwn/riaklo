@@ -53,9 +53,14 @@ export function secureResponse(headers, formRedirectOrigins = []) {
     return [name, values];
   }));
   directives.delete('');
-  const nonce = directives.get('script-src')?.join(' ').match(/'nonce-([A-Za-z0-9+/_=-]+)'/)?.[1]
+  const appScripts = directives.get('script-src') ?? [];
+  const nonce = appScripts.join(' ').match(/'nonce-([A-Za-z0-9+/_=-]+)'/)?.[1]
     ?? btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(16))));
-  directives.set('script-src', [`'nonce-${nonce}'`, ...scriptSources.map(sourceExpression)]);
+  directives.set('script-src', [
+    `'nonce-${nonce}'`,
+    ...scriptSources.map(sourceExpression),
+    ...appScripts.filter((source) => source === "'wasm-unsafe-eval'")
+  ]);
   directives.set('connect-src', rumConnections.map(sourceExpression));
   directives.set('frame-ancestors', ["'none'"]);
   const forms = directives.get('form-action');
