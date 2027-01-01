@@ -27,7 +27,7 @@ ACCOUNT = re.compile(r"[a-f0-9]{64}\Z")
 IDENTIFIER = re.compile(r"[a-z][a-z0-9_]{0,62}\Z")
 PAGE = 100
 UNKNOWN_PURGE_TIME = 1
-MERGED_DATE = "coalesce(min(account_closed_at, excluded.account_closed_at), account_closed_at, excluded.account_closed_at)"
+MERGED_DATE = "coalesce(account_closed_at, excluded.account_closed_at)"
 
 
 class D1:
@@ -128,6 +128,15 @@ def needs_purge(row, now):
 
 
 def replay(db, closures, clients, core_restored, now):
+    for row in closures:
+        date = row.get("account_closed_at")
+        if date is None:
+            continue
+        stored = db.query("""SELECT account_closed_at FROM account_closures WHERE sub = ?
+                             UNION ALL SELECT account_closed_at FROM account_closure_windows WHERE sub = ?""",
+                          row["sub"], row["sub"])
+        if any(record["account_closed_at"] not in (None, date) for record in stored):
+            raise ValueError("Reconcile contradictory closure dates before replay")
     if core_restored:
         db.query("DELETE FROM auth_sessions")
         db.query("DELETE FROM signin_flows")
@@ -281,7 +290,7 @@ def write_private(path, value):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=["capture", "capture-dates", "replay", "reconcile-dates", "verify", "verify-deleted"])
+    parser.add_argument("command", choices=["capture", "capture-dates", "replay", "reconcile-dates", "verify", "verify-closures", "verify-deleted"])
     parser.add_argument("--source-db", type=lambda s: str(UUID(s)))
     parser.add_argument("--target-db", type=lambda s: str(UUID(s)))
     parser.add_argument("--manifest", required=True, type=Path)
@@ -341,7 +350,7 @@ def main(argv=None):
         return True
     if json.loads(args.replay_receipt.read_text()) != receipt:
         raise ValueError("Replay receipt does not match the evidence, database and selected consumers")
-    return check(db, manifest["closures"], now, args.core_restored)
+    return check(db, manifest["closures"], now, args.core_restored and args.command == "verify")
 
 
 def run(argv=None):

@@ -82,6 +82,37 @@ class ReapplyErasures(unittest.TestCase):
             self.assertFalse(recovery.check(restored, manifest["closures"], 500))
             self.assertEqual(restored.query("SELECT sub FROM account_tombstones"), [{"sub": SUB}])
 
+    def test_conflicting_dates_stop_replay_before_any_writes(self):
+        for table in ("account_closures", "account_closure_windows"):
+            source, restored = Database(), Database()
+            for db, date in ((source, 200), (restored, 100)):
+                db.query(f"INSERT INTO {table} VALUES (?, ?, 300, ?)", ID, SUB, date)
+            rows = recovery.capture(source)["closures"]
+            for now in (250, 400):
+                with self.assertRaises(ValueError):
+                    recovery.replay(restored, rows, {"drive"}, True, now)
+                self.assertEqual(restored.query(f"SELECT account_closed_at FROM {table}"), [{"account_closed_at": 100}])
+                self.assertTrue(restored.query("SELECT * FROM auth_sessions"))
+
+    def test_delayed_check_binds_receipt_and_allows_new_sessions(self):
+        db = Database()
+        db.database = TARGET
+        db.query("DELETE FROM accounts WHERE sub = ?", SUB)
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(recovery, "D1", return_value=db), contextlib.redirect_stdout(io.StringIO()):
+            path = Path(tmp, "manifest")
+            path.write_text(json.dumps(recovery.capture(db)))
+            args = ["--source-db", TARGET, "--manifest", str(path), "--replay-receipt", str(path.parent / "receipt"),
+                    "--core-restored", "--consumer", "drive"]
+            self.assertTrue(recovery.main(["replay", *args]))
+            self.assertFalse(recovery.main(["verify-closures", *args]))
+            db.query("DELETE FROM account_closure_deliveries")
+            self.assertTrue(recovery.main(["verify", *args]))
+            db.query("INSERT INTO auth_sessions VALUES ('new', ?, 1, 300)", WINDOW)
+            self.assertFalse(recovery.main(["verify", *args]))
+            self.assertTrue(recovery.main(["verify-closures", *args]))
+            with self.assertRaises(ValueError):
+                recovery.main(["verify-closures", *args, "--consumer", "other"])
+
     def test_pending_purge_keeps_its_id_and_known_closure_date(self):
         def pending(db):
             db.query("INSERT INTO account_closures VALUES (?, ?, 300, 100)", ID, SUB)

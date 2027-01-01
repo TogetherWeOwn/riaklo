@@ -99,7 +99,10 @@ database uses the Time Travel storage backend.
    trigger and cascades as the normal cleanup. It restores tombstones and
    reissues deliveries, including ones an app had already acknowledged. For
    active download windows it reissues the original deadline. It keeps any
-   closure date found in the capture or in the target database. Core sends no
+   closure date found in the capture or in the target database. If the dates
+   disagree, replay stops before writing. Reconcile both against the original
+   closure evidence, correct the wrong source, and recapture if needed. Never
+   choose a date just because it is earlier. Core sends no
    `account_closed_at` for an account only if neither has the date. If you
    restored Drive, [add the missing dates](#add-a-missing-closure-date) from
    the evidence in step 2 before you let Drive poll. Windows that are still
@@ -368,8 +371,11 @@ again, and check that the deployed `ACCOUNTS_DB` is still `$closure_core_id`. Se
      WHERE account_id = ?1 AND account_closed_at IS NOT CAST(?2 AS INTEGER)" "$account_id" "$closed_at"
    ```
 
-5. After a restore, also run `verify` again with the original manifest and
-   receipt. It must exit 0.
+5. After a restore, repeat the original verification command with
+   `verify-closures` in place of `verify`. Keep the same manifest, receipt
+   and flags. It must exit 0. This checks closures and acknowledgements after
+   sign-in resumes. It skips the global session and sign-in flow checks, so
+   always run the full `verify` before reopening service.
 
 Declare the purge complete only after all of these checks pass. A `verify` that
 passed while the window was open does not count. If there is no evidence for the
@@ -390,6 +396,20 @@ the closure again and `reconcile-dates` both leave a stored date as it is.
    ```sh
    d1_sql "$closure_core_id" "UPDATE account_closures SET account_closed_at = CAST(?3 AS INTEGER)
      WHERE id = ?1 AND account_closed_at = CAST(?2 AS INTEGER) RETURNING id" "$closure_id" "$wrong_date" "$right_date"
+   ```
+
+   If the saved replay evidence shows Core reconstructed this purge from
+   an erased account with no known purge time, the closure date also supplied
+   the placeholder purge time. Confirm the ID matches the recovery script's
+   `purge_id(sub)` and the original replay had no stored purge or window.
+   Only in that case, use this command **instead** of the update above.
+   Equal timestamps alone do not prove reconstruction.
+
+   ```sh
+   d1_sql "$closure_core_id" "UPDATE account_closures SET account_closed_at = CAST(?3 AS INTEGER),
+     closed_at = CAST(?3 AS INTEGER)
+     WHERE id = ?1 AND account_closed_at = CAST(?2 AS INTEGER) AND closed_at = account_closed_at
+     RETURNING id" "$closure_id" "$wrong_date" "$right_date"
    ```
 
 2. Correct Drive's records. This also applies after Core has finished the purge.
