@@ -307,3 +307,12 @@ fn metering_after_consent_prorates_the_month_and_ignores_prior_overage() {
         Err(BillingError::EventOutsidePeriod)
     );
 }
+
+#[test]
+fn account_id_matches_the_restore_script() {
+    let id = AccountId::from_oidc("https://accounts.example.test", &"s".repeat(43));
+    assert_eq!(
+        id.as_str(),
+        "5c3105c89676067a39d18b150a6136a24c6d6cfb1ba0be8e98c1b4efc2ba7497"
+    );
+}

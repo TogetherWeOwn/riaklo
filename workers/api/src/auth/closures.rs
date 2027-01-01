@@ -14,6 +14,7 @@ use super::{
 
 const RECENT_SIGNIN: u64 = 10 * 60;
 const DOWNLOAD_WINDOW: u64 = 30 * 24 * 60 * 60;
+const PAGE: usize = 100;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -27,6 +28,8 @@ struct Closure {
     id: String,
     sub: String,
     closed_at: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    account_closed_at: Option<u64>,
 }
 
 #[derive(Deserialize)]
@@ -34,6 +37,7 @@ struct Delivery {
     id: String,
     sub: String,
     delete_after: u64,
+    account_closed_at: Option<u64>,
     phase: String,
 }
 
@@ -75,13 +79,36 @@ impl Auth<'_> {
 
         let id = random_token()?;
         let time = now();
+        let account_closed_at = match params.get("account_closed_at").map(|date| date.parse()) {
+            None => time,
+            Some(Ok(date)) if (1..=time).contains(&date) => date,
+            Some(_) => return self.api_error("invalid_account_closed_at", 400),
+        };
+        if params.contains_key("account_closed_at")
+            && self
+                .db
+                .scalar::<u64>(
+                    "SELECT created_at FROM accounts WHERE sub = ? AND created_at > ?",
+                    &[sub.as_str().into(), epoch(account_closed_at)],
+                    "created_at",
+                )
+                .await?
+                .is_some()
+        {
+            return self.api_error("invalid_account_closed_at", 400);
+        }
         let mut statements = vec![
             self.db.statement(
-                "INSERT INTO account_closures (id, sub, closed_at)
-                 SELECT ?1, sub, ?2 FROM accounts WHERE sub = ?3
+                "INSERT INTO account_closures (id, sub, closed_at, account_closed_at)
+                 SELECT ?1, sub, ?2, ?4 FROM accounts WHERE sub = ?3
                  AND NOT EXISTS (SELECT 1 FROM account_closure_windows w WHERE w.sub = ?3)
                  ON CONFLICT(sub) DO NOTHING",
-                &[id.as_str().into(), epoch(time), sub.as_str().into()],
+                &[
+                    id.as_str().into(),
+                    epoch(time),
+                    sub.as_str().into(),
+                    epoch(account_closed_at),
+                ],
             )?,
             self.db.statement(
                 "DELETE FROM auth_sessions WHERE sub = ?
@@ -97,7 +124,7 @@ impl Auth<'_> {
             )?);
         }
         statements.push(self.db.statement(
-            "SELECT id, sub, closed_at FROM account_closures WHERE sub = ?",
+            "SELECT id, sub, closed_at, account_closed_at FROM account_closures WHERE sub = ?",
             &[sub.as_str().into()],
         )?);
         statements.push(self.db.statement(
@@ -141,8 +168,8 @@ impl Auth<'_> {
         let id = random_token()?;
         let time = now();
         let mut statements = vec![self.db.statement(
-            "INSERT INTO account_closure_windows (id, sub, delete_after)
-             SELECT ?1, s.sub, ?2 FROM auth_sessions s WHERE s.token_hash = ?3
+            "INSERT INTO account_closure_windows (id, sub, delete_after, account_closed_at)
+             SELECT ?1, s.sub, ?2, ?5 FROM auth_sessions s WHERE s.token_hash = ?3
                 AND s.sub = ?4 AND s.expires_at > ?5
                 AND NOT EXISTS (SELECT 1 FROM account_closures c WHERE c.sub = ?4)
              ON CONFLICT(sub) DO NOTHING",
@@ -286,7 +313,7 @@ impl Auth<'_> {
         let closures = self
             .db
             .statement(
-                "SELECT c.id, c.sub, c.closed_at FROM account_closure_deliveries d
+                "SELECT c.id, c.sub, c.closed_at, c.account_closed_at FROM account_closure_deliveries d
              JOIN account_closures c ON c.id = d.closure_id
              WHERE d.client_id = ? ORDER BY c.closed_at, c.id LIMIT 100",
                 &[client.into()],
@@ -329,28 +356,47 @@ impl Auth<'_> {
         let deliveries = self
             .db
             .statement(
-                "SELECT w.id, w.sub, w.delete_after, 'window' AS phase
+                "SELECT w.id, w.sub, w.delete_after, w.account_closed_at, 'window' AS phase, 0 AS last_sent_at
              FROM account_closure_window_deliveries d JOIN account_closure_windows w ON w.id = d.closure_id
              WHERE d.client_id = ?1 AND d.announced = 0 AND w.delete_after > ?2
              UNION ALL
-             SELECT c.id, c.sub, c.closed_at AS delete_after, 'purge' AS phase
+             SELECT c.id, c.sub, c.closed_at AS delete_after, c.account_closed_at, 'purge' AS phase, d.last_sent_at
              FROM account_closure_deliveries d JOIN account_closures c ON c.id = d.closure_id
              WHERE d.client_id = ?1
-             ORDER BY phase DESC, delete_after, id LIMIT 100",
-                &[client.into(), epoch(time)],
+             ORDER BY phase DESC, last_sent_at, delete_after, id LIMIT ?3",
+                &[client.into(), epoch(time), epoch(PAGE as u64)],
             )?
             .all()
             .await?
             .results::<Delivery>()?;
+        if deliveries.len() == PAGE {
+            let sent: Vec<_> = deliveries.iter().map(|event| &event.id).collect();
+            self.db
+                .statement(
+                    "UPDATE account_closure_deliveries SET last_sent_at = ?1
+                     WHERE client_id = ?2 AND closure_id IN (SELECT value FROM json_each(?3))",
+                    &[
+                        epoch(time),
+                        client.into(),
+                        serde_json::to_string(&sent)?.into(),
+                    ],
+                )?
+                .run()
+                .await?;
+        }
         let closures: Vec<_> = deliveries
             .into_iter()
             .map(|event| {
-                json!({
+                let mut delivery = json!({
                     "id": event.id,
                     "account_id": AccountId::from_oidc(&self.settings.issuer, &event.sub).as_str(),
                     "delete_after": event.delete_after,
                     "phase": event.phase,
-                })
+                });
+                if let Some(date) = event.account_closed_at {
+                    delivery["account_closed_at"] = date.into();
+                }
+                delivery
             })
             .collect();
         Response::from_json(&json!({ "closures": closures }))

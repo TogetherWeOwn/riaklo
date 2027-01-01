@@ -32,9 +32,11 @@ ACCOUNT = tomllib.loads((ROOT / "workers/api/wrangler.toml").read_text())["env"]
 DB = "11111111-2222-4333-8444-555555555555"
 OTHER = "aaaaaaaa-2222-4333-8444-555555555555"
 RUNS = "https://api.github.com/repos/owner/repo/actions/runs"
-FIRST_WRITES = ["web upload", "create database", "migrate to 14", "api publish", "attach api", "web upload",
+MIGRATION_COUNT = len(list((ROOT / "workers/api/migrations").glob("*.sql")))
+MIGRATE = f"migrate to {MIGRATION_COUNT}"
+FIRST_WRITES = ["web upload", "create database", MIGRATE, "api publish", "attach api", "web upload",
                 "attach web"]
-UPGRADE_WRITES = ["migrate to 14", "api publish", "web upload"]
+UPGRADE_WRITES = [MIGRATE, "api publish", "web upload"]
 JOURNAL = """
 const [file, action, saved, run, lost] = process.argv.slice(1);
 const statuses = JSON.parse(saved);
@@ -367,7 +369,7 @@ class ReleaseFlowTest(unittest.TestCase):
                                      ([], [], []))
 
     def test_a_failed_upgrade_leaves_the_old_web_and_waits_for_an_explicit_resume(self):
-        for fault, applied in (("migrate", 11), ("api-publish", 14), ("api-smoke", 14), ("web-publish", 14)):
+        for fault, applied in (("migrate", 11), ("api-publish", MIGRATION_COUNT), ("api-smoke", MIGRATION_COUNT), ("web-publish", MIGRATION_COUNT)):
             with self.subTest(fault=fault):
                 account = self.account(live=True)
                 code, output = account.release(FAULT=fault)
@@ -388,7 +390,7 @@ class ReleaseFlowTest(unittest.TestCase):
                 code, output = account.release(CORE_API_RELEASE_RESUME=original["run"])
                 self.assertEqual(code, 0, output)
                 self.assertIsNone(account.open_entry())
-                self.assertEqual(account.world["databases"][DB]["applied"], 14)
+                self.assertEqual(account.world["databases"][DB]["applied"], MIGRATION_COUNT)
 
     def test_a_failed_web_smoke_keeps_the_original_versions_for_rollback(self):
         account = self.account(live=True)
@@ -789,19 +791,19 @@ class ReleaseFlowTest(unittest.TestCase):
                 self.assertIsNone(account.open_entry())
                 self.assert_both_hosts(account)
                 self.assertEqual(account.world["workers"][API]["db"], entry["db"])
-                self.assertEqual(account.world["databases"][entry["db"]]["applied"], 14)
+                self.assertEqual(account.world["databases"][entry["db"]]["applied"], MIGRATION_COUNT)
                 attach = [] if kind in ("restored", "attached") else ["attach web"]
                 self.assertEqual(account.world["writes"][len(writes):],
-                                 ["migrate to 14", "api publish", "attach api", "web upload", *attach])
+                                 [MIGRATE, "api publish", "attach api", "web upload", *attach])
 
     def test_a_worker_changed_during_a_release_keeps_its_version_and_stops_the_release(self):
         published = FIRST_WRITES[:5]
         for live, point, service, writes, retry in (
-                (True, "support check", WEB, ["migrate to 14", "api publish"], UPGRADE_WRITES),
-                (True, "migrate", API, ["migrate to 14"], UPGRADE_WRITES),
-                (False, "api smoke", WEB, published, ["migrate to 14", "api publish", "web upload", "attach web"]),
-                (False, "api smoke", API, published, ["migrate to 14", "api publish", "web upload", "attach web"]),
-                (None, "support check", WEB, [], ["migrate to 14", "api publish", "attach api", "web upload",
+                (True, "support check", WEB, [MIGRATE, "api publish"], UPGRADE_WRITES),
+                (True, "migrate", API, [MIGRATE], UPGRADE_WRITES),
+                (False, "api smoke", WEB, published, [MIGRATE, "api publish", "web upload", "attach web"]),
+                (False, "api smoke", API, published, [MIGRATE, "api publish", "web upload", "attach web"]),
+                (None, "support check", WEB, [], [MIGRATE, "api publish", "attach api", "web upload",
                                                   "attach web"])):
             with self.subTest(live=live, point=point, service=service):
                 if live is None:
@@ -1320,7 +1322,7 @@ class ReleaseFlowTest(unittest.TestCase):
                       "and the release writes nothing more to the database.", output)
         self.assertEqual(account.world["workers"][API]["version"], f"{API}-restored")
         self.assertEqual(members(), ["kept", "later"])
-        self.assertEqual(account.world["databases"][DB]["applied"], 14)
+        self.assertEqual(account.world["databases"][DB]["applied"], MIGRATION_COUNT)
         self.assertFalse([call for call in account.world["calls"] if "d1/" in call])
         with sqlite3.connect(path) as db:
             db.execute("INSERT INTO accounts VALUES ('after', 'after@example.test', 4)")
@@ -1385,9 +1387,9 @@ class ReleaseFlowTest(unittest.TestCase):
                         account.world["domains"] = {SITE: WEB, ACCOUNT: API}
                         code, output = account.release()
                         self.assertEqual(code, 0, output)
-                        self.assertEqual(account.world["writes"][-3:], ["migrate to 14", "api publish", "web upload"])
+                        self.assertEqual(account.world["writes"][-3:], [MIGRATE, "api publish", "web upload"])
                     self.assertEqual(list(account.world["databases"]), [database])
-                    self.assertEqual(account.world["databases"][database]["applied"], 14)
+                    self.assertEqual(account.world["databases"][database]["applied"], MIGRATION_COUNT)
                     with sqlite3.connect(path) as db:
                         self.assertEqual(sorted(row[0] for row in db.execute("SELECT sub FROM accounts")),
                                          ["kept", "later"])
@@ -1468,7 +1470,7 @@ class ReleaseFlowTest(unittest.TestCase):
     def test_an_incomplete_history_stops_before_the_next_write(self):
         """Each kind of deployment list that is not the whole history, or that nobody can tell is, at every read a
         release makes. The list is right in every other way, so only what result_info says can stop the release."""
-        upgrade = [("planning", [], {}), ("publication", [], {}), ("after the migrations", ["migrate to 14"], {}),
+        upgrade = [("planning", [], {}), ("publication", [], {}), ("after the migrations", [MIGRATE], {}),
                    *((f"after the {role} upload", UPGRADE_WRITES[:writes], {"BROKEN": f"upload|{{kind}}|{service}"})
                      for service, role, writes in ((API, "API", 2), (WEB, "web", 3))),
                    *((f"after the {role} put-back", UPGRADE_WRITES[:writes] + [f"put back {role.lower()}"],
@@ -1553,7 +1555,7 @@ class ReleaseFlowTest(unittest.TestCase):
             with self.subTest(live=live, kind=kind, name=name):
                 account = self.account(live=live)
                 if kind == "rebind":
-                    account.world["databases"][OTHER] = {"name": "riaklo-core-accounts", "applied": 14}
+                    account.world["databases"][OTHER] = {"name": "riaklo-core-accounts", "applied": MIGRATION_COUNT}
                 code, output = account.release(DRIFT=f"web smoke|{kind}|{name}")
                 self.assertNotEqual(code, 0, output)
                 self.assertNotIn("Release verified", output)
@@ -2846,7 +2848,7 @@ class InspectionJournalTest(unittest.TestCase):
         rule allows once that upgrade has completed. Every row stays, and the oldest release can no longer read them."""
         account = self.account(live=True)
         path = account.tree / "accounts.sqlite"
-        account.world["databases"][DB].update(sqlite=str(path), applied=14)
+        account.world["databases"][DB].update(sqlite=str(path), applied=MIGRATION_COUNT)
 
         def ship(number, sql):
             (account.tree / f"workers/api/migrations/{number:04}_lab.sql").write_text(sql)

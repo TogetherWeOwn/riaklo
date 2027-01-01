@@ -242,8 +242,9 @@ test("manage sessions, rotate or revoke app grants, and deliver closure events",
   t.after(() => request.dispose());
   t.after(() => browser.close());
   await assertSessions(request, issuer, fixture, sessionPageChecks(browser, issuer, true));
-  assert.deepEqual(readRows("SELECT sub FROM account_tombstones"), [{ sub: fixture.sub }]);
-  assert.deepEqual(readRows("SELECT sub FROM accounts ORDER BY sub"), [{ sub: fixture.otherSub }]);
+  const rows = (...subs) => subs.sort().map((sub) => ({ sub }));
+  assert.deepEqual(readRows("SELECT sub FROM account_tombstones ORDER BY sub"), rows(fixture.sub, fixture.undatedSub));
+  assert.deepEqual(readRows("SELECT sub FROM accounts ORDER BY sub"), rows(fixture.otherSub, fixture.windowedSub));
   assert.deepEqual(readRows(`SELECT sub FROM account_closures WHERE sub = '${fixture.sub}'`), []);
 });
 
