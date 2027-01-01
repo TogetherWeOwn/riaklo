@@ -145,10 +145,11 @@ than `delete_after`. A database trigger copies it from a window to its purge,
 so the date survives a rollback of the Worker. Core leaves the field out when
 it does not know the date. Do not derive a missing date from `delete_after` or
 `closed_at`. An app that needs the date keeps its record and does not
-acknowledge the purge. Each response lists windows first, then purges. When more
-deliveries are pending than fit in one response, the purges sent least recently
-come first among the purges, so a held purge does not block a later one. A
-response full of windows has no purges until the app acknowledges the windows.
+acknowledge the purge. Each response lists windows first, then purges.
+Core sorts purges by `last_sent_at` (oldest first), then by `delete_after`
+and closure ID. Only a full page updates the send time of its purges.
+Send times have one-second precision, so polls in the same second can
+repeat the same page. A page full of windows leaves no room for purges.
 To add a date from evidence, follow the
 [restore runbook](../operations/d1-restore.md#add-a-missing-closure-date).
 
