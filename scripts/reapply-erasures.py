@@ -156,11 +156,16 @@ def replay(db, closures, clients, core_restored, now):
 
         deliveries = clients | set(row["purge_clients"]) | set(row["window_clients"])
         if deliveries:
-            if row["phase"] == "erased":
-                db.query("""INSERT INTO account_closures (id, sub, closed_at)
-                            SELECT coalesce(w.id, ?), erased.sub, coalesce(w.delete_after, ?)
+            if row["phase"] == "erased" or row["id"] == purge_id(sub):
+                date = row.get("account_closed_at")
+                db.query("""INSERT INTO account_closures (id, sub, closed_at, account_closed_at)
+                            SELECT coalesce(w.id, ?), erased.sub, coalesce(w.delete_after, ?),
+                                   coalesce(w.account_closed_at, ?)
                             FROM (SELECT ? AS sub) erased LEFT JOIN account_closure_windows w ON w.sub = erased.sub
-                            WHERE true ON CONFLICT(sub) DO NOTHING""", purge_id(sub), UNKNOWN_PURGE_TIME, sub)
+                            WHERE true ON CONFLICT(sub) DO UPDATE SET
+                              account_closed_at = coalesce(account_closed_at, excluded.account_closed_at),
+                              closed_at = CASE WHEN closed_at = 1 THEN coalesce(excluded.account_closed_at, 1) ELSE closed_at END""",
+                         purge_id(sub), date or UNKNOWN_PURGE_TIME, date, sub)
             else:
                 db.query(f"""INSERT INTO account_closures (id, sub, closed_at, account_closed_at)
                              VALUES (?, ?, ?, ?) ON CONFLICT(sub) DO UPDATE SET

@@ -113,6 +113,24 @@ class ReapplyErasures(unittest.TestCase):
             with self.assertRaises(ValueError):
                 recovery.main(["verify-closures", *args, "--consumer", "other"])
 
+    def test_recaptured_purge_preserves_original_window_and_purge_times(self):
+        source = Database()
+        source.query("DELETE FROM accounts WHERE sub = ?", SUB)
+        recovery.replay(source, recovery.capture(source)["closures"], {"drive"}, False, 400)
+        for date in (None, 100):
+            if date:
+                source.query("UPDATE account_closures SET account_closed_at = ?, closed_at = ?", date, date)
+            rows = recovery.capture(source)["closures"]
+            for table in ("account_closures", "account_closure_windows"):
+                with self.subTest(table=table, date=date):
+                    restored = Database()
+                    restored.query(f"INSERT INTO {table} VALUES (?, ?, 300, 100)", ID, SUB)
+                    for _ in range(2):
+                        recovery.replay(restored, rows, {"drive"}, True, 400)
+                        self.assertEqual(restored.query("SELECT id, closed_at, account_closed_at FROM account_closures"),
+                                         [{"id": ID, "closed_at": 300, "account_closed_at": 100}])
+                    restored.query("UPDATE account_closures SET account_closed_at = 200")
+
     def test_pending_purge_keeps_its_id_and_known_closure_date(self):
         def pending(db):
             db.query("INSERT INTO account_closures VALUES (?, ?, 300, 100)", ID, SUB)
